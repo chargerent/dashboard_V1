@@ -1,3 +1,4 @@
+import {isClientWorkspaceStation} from '../utils/clientStationWorkspace.js';
 // src/pages/DashboardPage.jsx
 import { useState, useEffect, useMemo, useCallback, useRef, useLayoutEffect } from 'react';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
@@ -5,6 +6,7 @@ import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import FilterPanel from '../components/Dashboard/FilterPanel';
 import SshConnectivityPanel from '../components/Dashboard/SshConnectivityPanel';
 import KioskPanel from '../components/kiosk/kioskPanel';
+import { resolveKioskManagedDevice } from '../utils/kioskManagedDevice.js';
 import KioskDetailPanel from '../components/kiosk/KioskDetailPanel';
 import KioskEditPanel from '../components/kiosk/KioskEditPanel';
 import ConfirmationModal from '../components/UI/ConfirmationModal';
@@ -14,7 +16,7 @@ import InitialStatusPage from '../components/UI/InitialStatusPage';
 import SoldOutKiosksModal from '../components/UI/SoldOutKiosksModal.jsx';
 import FirmwareUpdateModal from '../components/UI/FirmwareUpdateModal.jsx';
 import InactivityModal from '../components/InactivityModal';
-import { filterProvisionedStations, filterStationsForClient, isKioskOnline, isKioskActive, isModuleOnline, isNewSchemaKiosk, isStationProvisioned } from '../utils/helpers';
+import { filterProvisionedStations, filterStationsForClient, isKioskOnline, isKioskActive, isModuleOnline, isNewSchemaKiosk, isStationProvisioned, isV2Kiosk } from '../utils/helpers';
 import GlobalRentalActivity from '../components/Dashboard/GlobalRentalActivity';
 import LocationSummary from '../components/Dashboard/LocationSummary';
 import CommandStatusToast from '../components/UI/CommandStatusToast';
@@ -29,7 +31,6 @@ import { db } from '../firebase-config';
 
 const EMPTY_RENTALS = Object.freeze([]);
 const EMPTY_INCIDENTS = Object.freeze([]);
-const EMPTY_STATION_IDS = new Set();
 const EMPTY_PHONE_DEVICE_MAP = new Map();
 const MOBILE_KIOSK_PREVIEW_LIMIT = 4;
 const DESKTOP_KIOSK_PREVIEW_LIMIT = 8;
@@ -114,7 +115,7 @@ const buildStationStatusIssues = (kiosk, referenceTime) => {
     return issues;
 };
 
-export default function DashboardPage({ _token, onLogout, clientInfo, t, language, setLanguage, onNavigateToAdmin, onNavigateToAiBooths, onNavigateToDemos, onNavigateToBinding, onNavigateToRentals, onNavigateToChargers, onNavigateToActivity, onNavigateToPhoneControl, onNavigateToCustomerSupport, assignedPhoneStationIds = EMPTY_STATION_IDS, assignedPhoneDevicesByStationId = EMPTY_PHONE_DEVICE_MAP, onNavigateToReporting, onNavigateToTesting, rentalData, rentalDashboardStatsByStationId, useRentalDashboardSummaries = false, allStationsData, _setAllStationsData, onCommand, commandStatus, setCommandStatus, firestoreError, initialStatusCheck, setInitialStatusCheck, serverFlowVersion, serverUiVersion, pendingSlots, _setPendingSlots, ejectingSlots, setEjectingSlots, failedEjectSlots, lockingSlots, _ignoredKiosksRef, ngrokModalOpen, setNgrokModalOpen, ngrokInfo, _setNgrokInfo, manageIgnoredKiosk, kiosksReady, sshConnectivityByStation = {}, ngrokConnectivityByStation = {}, initialSearch = '', sessionWarningOpen = false, sessionCountdown = 60, onStayLoggedIn, operationalActivityEnabled = false }) {
+export default function DashboardPage({ _token, onLogout, clientInfo, t, language, setLanguage, onNavigateToAdmin, onNavigateToAiBooths, onNavigateToBinding, onNavigateToRentals, onNavigateToChargers, onNavigateToActivity, onNavigateToPhoneControl, onNavigateToCustomerSupport, assignedDeviceAssignmentsByStationId = EMPTY_PHONE_DEVICE_MAP, assignedPhoneDevicesByStationId = EMPTY_PHONE_DEVICE_MAP, onNavigateToReporting, onNavigateToTesting, onNavigateToUiProfiles, rentalData, rentalDashboardStatsByStationId, useRentalDashboardSummaries = false, allStationsData, _setAllStationsData, onCommand, commandStatus, setCommandStatus, firestoreError, initialStatusCheck, setInitialStatusCheck, serverFlowVersion, serverUiVersion, pendingSlots, _setPendingSlots, ejectingSlots, setEjectingSlots, failedEjectSlots, lockingSlots, _ignoredKiosksRef, ngrokModalOpen, setNgrokModalOpen, ngrokInfo, _setNgrokInfo, manageIgnoredKiosk, kiosksReady, sshConnectivityByStation = {}, ngrokConnectivityByStation = {}, initialSearch = '', sessionWarningOpen = false, sessionCountdown = 60, onStayLoggedIn, operationalActivityEnabled = false }) {
     const [loading, setLoading] = useState(!kiosksReady);
     const [urgentIncidents, setUrgentIncidents] = useState([]);
     const [unresolvedSupportCount, setUnresolvedSupportCount] = useState(0);
@@ -144,7 +145,7 @@ export default function DashboardPage({ _token, onLogout, clientInfo, t, languag
     const hasReportingAccess = clientInfo?.features?.reporting === true || isAdminUser;
     const hasBindingAccess = clientInfo?.username === 'chargerent' || clientInfo?.features?.binding === true || clientInfo?.commands?.binding === true;
     const hasTestingAccess = clientInfo?.username === 'chargerent' || clientInfo?.features?.testing === true;
-    const canOpenAdminTools = isAdminUser || clientInfo?.commands?.['client edit'] === true || clientInfo?.features?.media === true || clientInfo?.features?.ui_editor === true;
+    const canOpenAdminTools = isAdminUser || clientInfo?.features?.demos === true || clientInfo?.commands?.['client edit'] === true || clientInfo?.features?.media === true || clientInfo?.features?.ui_editor === true;
     const hasPhoneControlAccess = isAdminUser || clientInfo?.features?.phone_control === true;
     const canUseCustomerSupport = isAdminUser && typeof onNavigateToCustomerSupport === 'function';
     const visibleStationIds = useMemo(() => new Set(
@@ -281,7 +282,18 @@ export default function DashboardPage({ _token, onLogout, clientInfo, t, languag
         setExpandedKioskId(prevId => (prevId === stationid ? null : stationid));
     }, []);
 
+    const editNavigationRef = useRef({stations: visibleStationsData, assignments: assignedDeviceAssignmentsByStationId, devices: assignedPhoneDevicesByStationId, navigate: onNavigateToUiProfiles});
+    useLayoutEffect(() => {
+        editNavigationRef.current = {stations: visibleStationsData, assignments: assignedDeviceAssignmentsByStationId, devices: assignedPhoneDevicesByStationId, navigate: onNavigateToUiProfiles};
+    }, [visibleStationsData, assignedDeviceAssignmentsByStationId, assignedPhoneDevicesByStationId, onNavigateToUiProfiles]);
     const handleToggleEditMode = useCallback((stationid) => {
+        const context = editNavigationRef.current;
+        const kiosk = context.stations.find(station => station.stationid === stationid);
+        const device = resolveKioskManagedDevice(context.assignments.get(stationid), context.devices.get(stationid));
+        if (isClientWorkspaceStation(kiosk, device) && context.navigate) {
+            context.navigate({initialClientId: kiosk.info?.client || kiosk.info?.clientId || '', initialSection: 'stationSettings', initialStationId: stationid});
+            return;
+        }
         setExpandedKioskId(null);
         setEditingKioskId(prevId => (prevId === stationid ? null : stationid));
     }, []);
@@ -403,10 +415,9 @@ export default function DashboardPage({ _token, onLogout, clientInfo, t, languag
             kiosks = kiosks.filter(k => k.info.locationtype === 'EVENT');
         }
 
-        const V2_TYPES = ['CT3', 'CT4', 'CT8', 'CT12', 'CK24', 'CK48'];
         if (!showV1 || !showV2) {
             kiosks = kiosks.filter(k => {
-                const isV2 = V2_TYPES.includes(k.hardware?.type);
+                const isV2 = isV2Kiosk(k);
                 if (!showV1 && !isV2) return false;
                 if (!showV2 && isV2) return false;
                 return true;
@@ -772,7 +783,6 @@ return (
                         />
                     </div>
                     <div className="mt-3 flex flex-wrap items-center justify-end gap-2 sm:gap-4">
-                    {isAdminUser && onNavigateToDemos && <button onClick={onNavigateToDemos} className="rounded-md bg-blue-100 px-3 py-2 text-sm font-semibold text-blue-800 hover:bg-blue-200" type="button">Demos</button>}
                     {hasStatusAccess && (
                         <button
                             onClick={() => setShowInitialStatus(true)}
@@ -977,13 +987,17 @@ return (
                                                     )
                                                     : null;
 
+                                                const managedDevice = resolveKioskManagedDevice(
+                                                    assignedDeviceAssignmentsByStationId.get(kiosk.stationid),
+                                                    assignedPhoneDevicesByStationId.get(kiosk.stationid),
+                                                );
                                                 return (
                                                 <div key={kiosk.stationid}>
-                                                    <KioskPanel kiosk={kiosk} isExpanded={isExpanded || isEditing} onToggle={handleToggleDetails} onToggleEdit={handleToggleEditMode} mockNow={latestTimestamp} rentalData={stationRentalData} rentalDashboardStats={stationRentalDashboardTotals} clientInfo={clientInfo} t={t} onCommand={handleGeneralCommand} onShowRentalDetails={handleShowRentalDetails} urgentIncidents={urgentIncidentsByStation.get(kiosk.stationid) || EMPTY_INCIDENTS} onNavigateToActivity={onNavigateToActivity} serverFlowVersion={serverFlowVersion} hasAssignedPhone={assignedPhoneStationIds.has(kiosk.stationid) || assignedPhoneDevicesByStationId.has(kiosk.stationid)} phoneDevice={assignedPhoneDevicesByStationId.get(kiosk.stationid) || null} onNavigateToPhoneControl={onNavigateToPhoneControl} />
+                                                    <KioskPanel kiosk={kiosk} isExpanded={isExpanded || isEditing} onToggle={handleToggleDetails} onToggleEdit={handleToggleEditMode} mockNow={latestTimestamp} rentalData={stationRentalData} rentalDashboardStats={stationRentalDashboardTotals} clientInfo={clientInfo} t={t} onCommand={handleGeneralCommand} onShowRentalDetails={handleShowRentalDetails} urgentIncidents={urgentIncidentsByStation.get(kiosk.stationid) || EMPTY_INCIDENTS} onNavigateToActivity={onNavigateToActivity} serverFlowVersion={serverFlowVersion} managedDevice={managedDevice} onNavigateToPhoneControl={onNavigateToPhoneControl} />
                                                     {isEditing && kioskToEdit ? (
                                                         <KioskEditPanel kiosk={kioskToEdit} onSave={handleKioskSave} clientInfo={clientInfo} isVisible={editingKioskId === kiosk.stationid} t={t} onCommand={handleGeneralCommand} />
                                                     ) : (
-                                                        clientInfo.features.details && isExpanded && <KioskDetailPanel kiosk={kiosk} isVisible={true} onSlotClick={handleSlotClick} onLockSlot={handleLockSlotClick} pendingSlots={pendingSlots} ejectingSlots={ejectingSlots} failedEjectSlots={failedEjectSlots} lockingSlots={lockingSlots} t={t} onCommand={handleGeneralCommand} onNavigateToChargers={onNavigateToChargers} clientInfo={clientInfo} mockNow={latestTimestamp} serverFlowVersion={serverFlowVersion} serverUiVersion={serverUiVersion} />
+                                                        clientInfo.features.details && isExpanded && <KioskDetailPanel kiosk={kiosk} managedDevice={managedDevice} isVisible={true} onSlotClick={handleSlotClick} onLockSlot={handleLockSlotClick} pendingSlots={pendingSlots} ejectingSlots={ejectingSlots} failedEjectSlots={failedEjectSlots} lockingSlots={lockingSlots} t={t} onCommand={handleGeneralCommand} onNavigateToChargers={onNavigateToChargers} clientInfo={clientInfo} mockNow={latestTimestamp} serverFlowVersion={serverFlowVersion} serverUiVersion={serverUiVersion} />
                                                     )}
                                                 </div>
                                             )})}

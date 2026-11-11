@@ -4,28 +4,44 @@ import test from 'node:test';
 
 import {defaultStripeUi, stripeText, validateStripeUi} from '../src/integrated-media/stripeUi.js';
 import {checkoutUsesColumns, floatingCheckoutGeometry, directTapCheckoutGeometry, checkoutScreenTimeoutMs, checkoutInactivityTimeoutMs, refreshCheckoutNotice, normalizeCheckoutReturnNotice} from '../src/integrated-media/checkoutFlow.js';
+import {checkoutHowItWorksGeometry} from '../src/integrated-media/howItWorks.js';
+import {selectScreenTemplate} from '../src/integrated-media/screenTemplates.js';
 
 const editor = fs.readFileSync(new URL('../src/integrated-media/StripeProfileEditor.jsx', import.meta.url), 'utf8');
 const preview = fs.readFileSync(new URL('../src/integrated-media/CheckoutPreview.jsx', import.meta.url), 'utf8');
 const styles = fs.readFileSync(new URL('../src/integrated-media/media-studio.css', import.meta.url), 'utf8');
 
-test('the dashboard uses the selected height from 15% to 50% in both orientations', () => {
-  for(const [width,height] of [[1080,1920],[540,960],[1920,1080]])for(let percent=15;percent<=50;percent++){
+test('the dashboard preserves readable cards across Android viewport sizes', () => {
+  for(const [width,height] of [[1280,800],[1080,1920],[540,960],[1920,1080]])for(let percent=15;percent<=50;percent++){
     const geometry=floatingCheckoutGeometry(width,height,percent/100);
-    assert.equal(geometry.expandedHeight,Math.round(height*percent/100));
-    assert.ok(geometry.contentScale>0 && geometry.contentScale<=1);
+    assert.ok(geometry.expandedHeight>=Math.round(height*percent/100));
+    assert.equal(geometry.contentScale,1);
   }
-  assert.equal(floatingCheckoutGeometry(1080,1920,.10).expandedHeight,288);
+  assert.equal(floatingCheckoutGeometry(1080,1920,.10).expandedHeight,384);
 });
 
-test('no-touch panel sizing responds below 20% and scales its contents to fit',()=>{
-  for(const [width,height] of [[1080,1920],[540,960],[1920,1080]])for(const stage of ['touch_ready','returned'])for(let percent=15;percent<=50;percent++){
+test('the dashboard How it works preview reflects CK24 popup height changes',()=>{
+  const width=1080,height=1920;
+  const template=selectScreenTemplate(width,height,{kioskModel:'CK24'});
+  for(const [fraction,pixels] of [[.10,384],[.16,384],[.25,480]]){
+    const base=floatingCheckoutGeometry(width,height,fraction,1,template);
+    const geometry=checkoutHowItWorksGeometry(base,width,height,'information');
+    assert.equal(geometry.expandedHeight,pixels);
+    assert.equal(directTapCheckoutGeometry(geometry,width,height,'information',true).expandedHeight,pixels);
+  }
+});
+
+test('no-touch cards grow enough to keep customer copy readable',()=>{
+  for(const [width,height] of [[1280,800],[1080,1920],[540,960],[1920,1080]])for(const stage of ['touch_ready','returned'])for(let percent=15;percent<=50;percent++){
     const geometry=directTapCheckoutGeometry(floatingCheckoutGeometry(width,height,percent/100),width,height,stage,true);
-    assert.equal(geometry.expandedHeight,Math.round(height*percent/100));
-    assert.ok(geometry.contentScale>0 && geometry.contentScale<=1);
+    assert.ok(geometry.expandedHeight>=Math.round(height*percent/100));
+    assert.equal(geometry.contentScale,1);
   }
   const compact=directTapCheckoutGeometry(floatingCheckoutGeometry(1080,1920,.15),1080,1920,'touch_ready',true);
-  assert.equal(compact.contentScale,288/392);
+  assert.equal(compact.expandedHeight,392);
+  const station=directTapCheckoutGeometry(floatingCheckoutGeometry(1280,800,.16),1280,800,'authorizing',true);
+  assert.equal(station.expandedHeight,386);
+  assert.equal(station.contentScale,1);
 });
 
 test('column choice uses the native effective panel height at the selected height', () => {
@@ -85,7 +101,8 @@ test('checkout cards omit branding and keep language in the top-right corner', (
 });
 
 test('help is QR-only on Rent Return, Sold out, and Out of order', () => {
-  assert.match(preview, /const showHelpQr=!currentPage && \(unavailableScreen \|\| \(directTap\?tapToRent:stage==='ready' \|\| stage==='sold_out'\)\) && !!helpLink/);
+  assert.match(preview, /const compactSupport=sharedCardStyle && \['sold_out','failed','declined','cancelled'\]\.includes\(stage\)/);
+  assert.match(preview, /const showHelpQr=!currentPage && \(unavailableScreen \|\| compactSupport \|\| \(directTap\?tapToRent:stage==='ready' \|\| stage==='sold_out'\)\) && !!helpLink/);
   assert.match(preview, /data-help-url=\{helpLink\}/);
   assert.match(preview, /text\(directTap\?'helpTermsTitle':'helpTitle'\)/);
   assert.match(preview, /text\('helpScan'\)/);
@@ -96,13 +113,13 @@ test('help is QR-only on Rent Return, Sold out, and Out of order', () => {
 });
 
 test('the Rent Return help QR uses the soft support card without changing actions', () => {
-  assert.match(styles, /\.ms-checkout-panel\.ready \.ms-checkout-main\{display:block;padding-bottom:0/);
+  assert.match(styles, /\.ms-checkout-panel\.ready \.ms-checkout-main\{display:block;padding-top:0;padding-bottom:0/);
   assert.match(styles, /\.ms-checkout-panel\.compact[^\n]+grid-template-columns:minmax\(0,1\.15fr\) minmax\(0,1fr\)[^\n]+gap:calc\(var\(--checkout-pixel\) \* 32\)/);
   assert.match(styles, /\.ms-checkout-panel\.compact \.ms-checkout-actions button[^\n]+height:calc\(var\(--checkout-pixel\) \* 80\)/);
   assert.match(styles, /\.ms-checkout-panel\.compact:not\(\.start\) \.ms-checkout-actions\{padding-top:0;justify-content:center\}/);
   assert.match(styles, /\.ms-checkout-panel\.ready\.compact\.help-column,\.ms-checkout-panel\.out_of_order\.compact\.help-column\{grid-template-columns:minmax\(0,\.78fr\) calc\(var\(--checkout-pixel\) \* 220\) minmax\(0,1fr\)/);
   assert.match(styles, /\.ms-checkout-panel\.ready\.compact\.help-column \.ms-checkout-help-zone \.ms-checkout-help[^\n]*\{position:static/);
-  assert.match(preview, /\(helpInOwnColumn \|\| portraitTap\) && <div className="ms-checkout-help-zone">\{helpCard\}<\/div>/);
+  assert.match(preview, /\(helpInOwnColumn \|\| portraitTap \|\| sectionedReceipt \|\| sectionedLink\) && <div className="ms-checkout-help-zone">/);
   assert.match(styles, /\.ms-checkout-panel\.ready \.ms-checkout-actions>button[^\n]+width:60%/);
   assert.match(styles, /background:var\(--checkout-background\);border:[^\n]+border-radius:[^\n]+box-shadow:/);
   assert.match(styles, /\.ms-checkout-panel \.ms-checkout-help-qr[^\n]+width:calc\(var\(--checkout-pixel\) \* 160\);height:calc\(var\(--checkout-pixel\) \* 160\)/);
@@ -123,7 +140,8 @@ test('the Rent Return help QR accepts an HTTPS URL with the station variable', (
 
 test('the standalone Receipt page is removed while vend and return share transaction receipt configuration', () => {
   assert.doesNotMatch(preview, /button\('receipt'|showInformation\('receipt'\)/);
-  assert.match(preview, /if\(stage==='returned' \|\| stage==='succeeded'\)return .*ms-return-receipt/);
+  assert.match(preview, /function renderReceipt\(\)\{return <div className="ms-return-receipt"/);
+  assert.match(preview, /if\(stage==='returned' \|\| stage==='succeeded'\)return .*renderReceipt\(\)/);
   assert.doesNotMatch(preview, /'terms','map','receipt'/);
   assert.doesNotMatch(editor, /\{key:'receipt',label:'Receipt'/);
   assert.doesNotMatch(editor, /label="Return receipt URL"|draft\.links\?\.receipt/);

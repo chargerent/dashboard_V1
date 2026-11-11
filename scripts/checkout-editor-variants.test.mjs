@@ -4,6 +4,7 @@ import {createRequire} from 'node:module';
 import {defaultStripeUi,validateStripeUi,RENT_RETURN_PLANS,rentReturnOverrides,stripeRentReturnText,directTapFooterKeys} from '../src/integrated-media/stripeUi.js';
 import {howItWorksOfferFromKiosk} from '../src/integrated-media/howItWorks.js';
 import {editorPreviewOffer,editorPreviewStage,rentReturnEditorKeys} from '../src/integrated-media/checkoutEditorPreview.js';
+import {checkoutMoney,checkoutReviewPriceSummary} from '../src/integrated-media/checkoutFlow.js';
 
 const {resolveKioskOffer}=createRequire(import.meta.url)('../functions/kioskTerminal.js');
 const kiosk={stationid:'US8012',hardware:{gateway:'STRIPE',gatewayoptions:'FULLPRICE'},pricing:{text:'EVENT - SIMPLE',touch:false,currency:'US',buyprice:55,authamount:1,dailyprice:55,initialperiod:24,overdue:30}};
@@ -36,10 +37,27 @@ test('preview mode and pricing tabs never mutate the selected kiosk or payment o
 test('each rate tab renders the same price lines as the real terminal offer',()=>{
   for(const {key} of RENT_RETURN_PLANS){
     const preview=editorPreviewOffer(howItWorksOfferFromKiosk(kiosk),{plan:key});
-    const actual=resolveKioskOffer({stripeMode:'live',stripeAccountCountry:'US'},{hardware:{gatewayoptions:preview.gatewayOption},pricing:preview.pricingSnapshot});
+    const actual=resolveKioskOffer({stripeMode:'live',stripeAccountCountry:'US'},{hardware:{gatewayoptions:preview.gatewayOption},pricing:preview.pricingSnapshot},{allowComp:key==='EVENT_COMP'});
     assert.deepEqual(preview.pricingLines,actual.pricingLines,key);
     assert.equal(preview.amountCents,actual.paymentAmountCents,key);
   }
+});
+
+test('Lease Simple Daily preview matches one-day and multi-day terminal wording',()=>{
+  for(const overdue of [1,'2',3]){
+    const pricing={...kiosk.pricing,text:'LEASE - SIMPLE DAILY',currency:'EUR',overdue};
+    const preview=editorPreviewOffer(howItWorksOfferFromKiosk({...kiosk,pricing}));
+    const actual=resolveKioskOffer({stripeMode:'live',stripeAccountCountry:'FR'},{hardware:kiosk.hardware,pricing});
+    assert.deepEqual(preview.pricingLines,actual.pricingLines);
+  }
+});
+
+test('SBM rental review uses the exact live offer summary instead of profile fallback text',()=>{
+  const pricing={...kiosk.pricing,text:'LEASE - SIMPLE DAILY',currency:'EUR',overdue:1,authamount:50,buyprice:50,dailyprice:50};
+  const offer=editorPreviewOffer(howItWorksOfferFromKiosk({...kiosk,stationid:'FR8015',pricing}));
+  const summary=checkoutReviewPriceSummary({liveTerminalEnabled:true,offer,deposit:checkoutMoney(offer.amountCents,offer.currency,'en'),fallback:'unused fallback'});
+  assert.equal(summary,'€50.00 deposit · Free for the first 24 hours · €50.00 if not returned within 24 hours');
+  assert.equal(checkoutReviewPriceSummary({offer,deposit:'€50.00',fallback:'fallback'}),'fallback');
 });
 
 test('rate copy survives validation and stays isolated by plan, touch mode and language',()=>{
@@ -47,6 +65,7 @@ test('rate copy survives validation and stays isolated by plan, touch mode and l
   input.rentReturn={EVENT_SIMPLE:{noTouch:{en:{touchBorrowTitle:'Event card reader',eventLateDays:'{eventCharge} after {overdueDays} days'},fr:{touchBorrowTitle:'Événement'}}},PURCHASE_SIMPLE_DAILY:{noTouch:{en:{touchBorrowTitle:'Purchase reader',pricing:'Rates:\n{rateSummary}'}}}};
   const profile=validateStripeUi(JSON.parse(JSON.stringify(input)));
   assert.equal(stripeRentReturnText(profile,'en','touchBorrowTitle','EVENT_SIMPLE',false),'Event card reader');
+  assert.equal(stripeRentReturnText(profile,'en','touchBorrowTitle','EVENT_COMP',false),'Event card reader');
   assert.equal(stripeRentReturnText(profile,'fr','touchBorrowTitle','EVENT_SIMPLE',false),'Événement');
   assert.equal(stripeRentReturnText(profile,'es','touchBorrowTitle','EVENT_SIMPLE',false),profile.locales.es.touchBorrowTitle);
   assert.equal(stripeRentReturnText(profile,'en','touchBorrowTitle','EVENT_SIMPLE',true),profile.locales.en.touchBorrowTitle);

@@ -964,9 +964,9 @@ test("selects only region-supported mobile Stripe readers", () => {
   assert.throws(() => terminalReaderType("US", "bbpos_wisepad3"), /not supported.*US/);
 });
 
-test("rejects live Stripe mode outside the approved French WisePad path", () => {
+test("accepts US M2 live mode and keeps unsupported Canadian live mode blocked", () => {
   const usKiosk = {
-    id: "id-us-live-rejected",
+    id: "id-us-live-approved",
     data: () => ({
       info: {
         address: "1 Main Street",
@@ -989,10 +989,16 @@ test("rejects live Stripe mode outside the approved French WisePad path", () => 
       modules: [{moduleid: "module-us", slots: [{position: 1}]}],
     }),
   };
-  assert.throws(
-      () => terminalConfigForKiosk("US8004", usKiosk, {stripeMode: "live"}),
-      /limited to French integrated kiosks using WisePad 3/,
-  );
+  const config = terminalConfigForKiosk("US8012", usKiosk, {stripeMode: "live"});
+  assert.equal(config.stripeMode, "live");
+  assert.equal(config.stripeAccountCountry, "US");
+  assert.equal(config.stripeReaderType, "stripe_m2");
+  assert.equal(config.currency, "usd");
+  const caData = usKiosk.data();
+  caData.info.country = "CA";
+  caData.pricing.currency = "CA";
+  assert.throws(() => terminalConfigForKiosk("CA8019", {...usKiosk, data: () => caData},
+      {stripeMode: "live"}), /requires US Stripe M2 or French WisePad 3/);
 });
 
 test("requires a boolean always-on hotspot setting", () => {

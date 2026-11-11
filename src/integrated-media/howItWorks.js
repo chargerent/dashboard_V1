@@ -1,3 +1,4 @@
+import {fitCheckoutContent} from './checkoutSizing.js';
 // Structured kiosk pricing supplies amounts and payment facts. Event Simple
 // uses the approved plan-specific display copy; this module never sets charges.
 import {checkoutGatewayStep} from './checkoutGateway.js';
@@ -47,7 +48,7 @@ export function howItWorksCopy(offer={},language='en',gateway='rent'){
   const upfrontKind=paymentMode==='charged' && paymentCents!==null && capCents!==null && capCents>0 && paymentCents===capCents?'deposit':'upfront_payment';
   const knownPayment=amount!==null && paymentCents>0,firstAmount=validTiers?formatPricingMoney(tiers[0].totalCents,currency,lang):null;
   const title=({card:words.tap,scanner:words.scan,phone:words.phone})[gateway] || words.rent;
-  if(planCode==='EVENT_SIMPLE'){
+  if(planCode==='EVENT_SIMPLE' || planCode==='EVENT_COMP'){
     // The plan selects Event Simple's display policy, including legacy stations
     // with empty rate arrays. The actual quote and billing facts stay intact.
     const showDeposit=knownPayment && paymentMode!=='unknown';
@@ -92,8 +93,13 @@ export function howItWorksOfferFromKiosk(kiosk={}){
   return {stationId:kiosk.stationid || kiosk.stationId,touch:pricing.touch!==false,paymentRequired:pricing.offline!==true,planCode:typeof pricing.text==='string'?pricing.text.trim().toUpperCase().replace(/[^A-Z0-9]+/g,'_'):'',currency:currencyCode(pricing.currency).toLowerCase(),gateway:hardware.gateway || '',scannerOnly:hardware.scannerOnly===true,gatewayOption,paymentAmountCents,amountCents:paymentAmountCents,buyPriceCents,initialAmountCents,pricingSnapshot:{...pricing},canRent:true,availableCount:4,reader:{status:'ready'}};
 }
 
-// Fit the three priced columns within the selected card height.
+// The instruction body can scroll within the selected popup height.
 export function checkoutHowItWorksGeometry(base,width,height,stage){
   if(stage!=='information')return base;
-  return {...base,contentScale:Math.min(base.contentScale ?? 1,base.expandedHeight/((height>width?640:560)*base.scale))};
+  if(base.template.recognized===false){
+    const expandedHeight=base.requestedHeight;
+    return {...base,expandedHeight,contentScale:Math.min(1,expandedHeight/base.referenceHeight)};
+  }
+  const accessibility=base.template.card.heightPolicy==='fixed-fraction'?1:Math.max(1,base.fontScale ?? 1);
+  return fitCheckoutContent(base,height,base.template.card.informationHeight*base.scale*accessibility);
 }

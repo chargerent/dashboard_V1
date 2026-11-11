@@ -272,14 +272,26 @@ function KioskControlPanel({ kiosk, t, onCommand, serverUiVersion, serverFlowVer
         >
             <div className="grid grid-cols-2 gap-2">
                 {clientInfo.commands.reload && (
-                    <ControlButton debugAction="reload ui" debugContext={debugContext} onClick={() => onCommand(kiosk.stationid, 'reload ui')} disabled={disabled} label={t('reload_ui')} className="bg-orange-100 hover:bg-orange-200 text-orange-800" icon={<svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3" /></svg>} />
+                    <ControlButton debugAction="reload ui" debugContext={debugContext} onClick={() => onCommand(kiosk.stationid, 'reload ui')} disabled={disabled} label={t('reload_ui')} subLabel={kiosk.hardware?.checkoutExecution === 'local' ? (kiosk.localController?.readerRecovery === true ? 'Also reconnects card reader' : 'Reader restart requires app update') : null} className="bg-orange-100 hover:bg-orange-200 text-orange-800" icon={<svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3" /></svg>} />
+                )}
+                {clientInfo.commands.reload && kiosk.hardware?.checkoutExecution === 'local' && (
+                    <div className="col-span-2 grid grid-cols-2 gap-2">
+                    <ControlButton debugAction="recover reader" debugContext={debugContext}
+                        onClick={() => onCommand(kiosk.stationid, 'recover reader')}
+                        disabled={disabled || kiosk.localController?.readerRecovery !== true || (kiosk.localController?.pending === true && kiosk.localController?.idleCardCollection !== true)}
+                        label="Recover card reader" className="bg-amber-100 hover:bg-amber-200 text-amber-900" />
+                    <ControlButton debugAction="exit app" debugContext={debugContext}
+                        onClick={() => onCommand(kiosk.stationid, 'exit app')}
+                        disabled={disabled || kiosk.localController?.appExit !== true || (kiosk.localController?.pending === true && kiosk.localController?.idleCardCollection !== true)}
+                        label="Exit app" className="bg-slate-100 hover:bg-slate-200 text-slate-800" />
+                    </div>
                 )}
                 {clientInfo.commands.disable && (                    
                     <ControlButton 
                         onClick={() => onCommand(kiosk.stationid, kiosk.disabled ? 'enable' : 'disable')}
                         debugAction={kiosk.disabled ? 'enable' : 'disable'}
                         debugContext={debugContext}
-                        disabled={disabled} 
+                        disabled={disabled && kiosk.hardware?.checkoutExecution !== 'local'}
                         label={kiosk.disabled ? t('enable') : t('disable')}
                         status={kiosk.disabled} statusColor="red"
                         className="bg-red-100 hover:bg-red-200 text-red-800" 

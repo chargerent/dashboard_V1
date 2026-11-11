@@ -38,17 +38,17 @@ test('new-schema kiosk cards omit legacy flow badges and show module firmware he
 });
 
 test('assigned-phone icon opens Phone Control filtered to its kiosk', async ({ page }) => {
-  const phoneButton = page.getByRole('button', { name: `Open phone assigned to ${TARGET_STATION_ID}`, exact: true });
+  const phoneButton = page.locator(`[data-kiosk-phone-link="${TARGET_STATION_ID}"]`);
   const placeRow = page.locator(`[data-kiosk-place-row="${TARGET_STATION_ID}"]`);
   await expect(placeRow).toContainText('TEST STATION 1');
-  await expect(placeRow.getByRole('button', { name: `Open phone assigned to ${TARGET_STATION_ID}`, exact: true })).toHaveCount(1);
+  await expect(placeRow.locator(`[data-kiosk-phone-link="${TARGET_STATION_ID}"]`)).toHaveCount(1);
   await expect(phoneButton).toBeVisible();
   await phoneButton.tap();
   await expect.poll(() => page.evaluate(() => window.__phoneControlNavigationTarget)).toBe(TARGET_STATION_ID);
 
   const search = page.getByRole('textbox', { name: /search by location/i });
   await search.fill('US9002');
-  await expect(page.getByRole('button', { name: 'Open phone assigned to US9002', exact: true })).toHaveCount(0);
+  await expect(page.locator('[data-kiosk-phone-link="US9002"]')).toHaveCount(0);
 });
 
 test('desktop-only reporting and analytics controls are absent on mobile', async ({ page }) => {
@@ -126,6 +126,58 @@ test('touch confirmation opens and cancels promptly during heartbeat churn', asy
   console.log(`[ui-resilience] touch timing ${JSON.stringify(touchTiming)}`);
   expect.soft(touchTiming.maxOpenDuration).toBeLessThan(200);
   expect.soft(touchTiming.maxCancelDuration).toBeLessThan(200);
+});
+
+test('local controller exposes a transaction reset with confirmation and sends only the selected station reload', async ({ page }) => {
+  await page.evaluate(() => window.__dashboardHarness.setTargetLocalController());
+  await openTargetKiosk(page);
+  const resetButton = page.getByRole('button', {name: 'Reload transaction flow', exact: true});
+  await expect(resetButton).toBeVisible();
+  await resetButton.tap();
+  await expect(page.getByText('Reload the transaction flow and return to the start screen?', {exact: false})).toBeVisible();
+  await page.getByRole('button', {name: 'Cancel', exact: true}).tap();
+  expect(await page.evaluate(() => window.__dashboardLastCommand)).toBeUndefined();
+  await resetButton.tap();
+  await page.getByRole('button', {name: 'Confirm', exact: true}).tap();
+  await expect.poll(() => page.evaluate(() => window.__dashboardLastCommand?.slice(0, 2)))
+    .toEqual([TARGET_STATION_ID, 'reload ui']);
+});
+
+test('local rental Disable and Enable require confirmation and switch the saved setting in both directions', async ({ page }) => {
+  await page.evaluate(() => window.__dashboardHarness.setTargetLocalController());
+  await openTargetKiosk(page);
+  await page.getByRole('button', {name: 'Disable', exact: true}).tap();
+  await expect(page.getByText('Disable new rentals?', {exact: false})).toBeVisible();
+  await expect(page.getByText('Returns remain available', {exact: false})).toBeVisible();
+  await page.getByRole('button', {name: 'Cancel', exact: true}).tap();
+  expect(await page.evaluate(() => window.__dashboardRentalSetting)).toBeUndefined();
+  await expect(page.getByRole('button', {name: 'Disable', exact: true})).toBeVisible();
+
+  await page.getByRole('button', {name: 'Disable', exact: true}).tap();
+  await page.getByRole('button', {name: 'Confirm', exact: true}).tap();
+  await expect.poll(() => page.evaluate(() => window.__dashboardRentalSetting))
+    .toEqual({stationid: TARGET_STATION_ID, enabled: false, disabled: true});
+  await expect(page.getByRole('button', {name: 'Enable', exact: true})).toBeVisible();
+
+  await page.getByRole('button', {name: 'Enable', exact: true}).tap();
+  await expect(page.getByText('Enable new rentals?', {exact: false})).toBeVisible();
+  await page.getByRole('button', {name: 'Confirm', exact: true}).tap();
+  await expect.poll(() => page.evaluate(() => window.__dashboardRentalSetting))
+    .toEqual({stationid: TARGET_STATION_ID, enabled: true, disabled: false});
+  await expect(page.getByRole('button', {name: 'Disable', exact: true})).toBeVisible();
+});
+
+test('an offline local station can save Disable for its next sync while legacy Disable stays offline-blocked', async ({ page }) => {
+  await page.evaluate(() => window.__dashboardHarness.setTargetOffline());
+  await openTargetKiosk(page);
+  await expect(page.getByRole('button', {name: 'Disable', exact: true})).toBeDisabled();
+  await page.evaluate(() => window.__dashboardHarness.setTargetLocalController());
+  await expect(page.getByRole('button', {name: 'Disable', exact: true})).toBeEnabled();
+  await page.getByRole('button', {name: 'Disable', exact: true}).tap();
+  await expect(page.getByText('next online sync', {exact: false})).toBeVisible();
+  await page.getByRole('button', {name: 'Confirm', exact: true}).tap();
+  await expect.poll(() => page.evaluate(() => window.__dashboardRentalSetting?.enabled)).toBe(false);
+  await expect(page.getByRole('button', {name: 'Enable', exact: true})).toBeEnabled();
 });
 
 test('a confirmation remains the only active blocking modal', async ({ page }) => {

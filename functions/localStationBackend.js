@@ -1,3 +1,4 @@
+const {stationAtRentalTime} = require('./clientStationWorkspace');
 /* eslint-env node */
 // The station owns checkout and the motor. This service only accepts durable
 // observations, projects them into the existing dashboard DB, and owns billing.
@@ -7,6 +8,15 @@ const {createFirestoreKioskTerminalStore, resolveKioskOffer, validateInstallatio
 const {returnCharge, millis} = require('./ctf7Rental');
 const {normalizeStationBrand} = require('./stationBrand');
 const {offlinePolicy, enableLocationOffline} = require('./localStationOfflinePayments');
+const {createStripeReceiptObserver} = require('./rentalReceipt');
+const {paymentDescription, statementDescriptorSuffix, annotatePayment} = require('./transactionReference');
+const diagnostics = require('./localCheckoutDiagnostics');
+const {createLocalStationActivity} = require('./localStationActivity');
+const {createCustomerReferenceRegistry} = require('./customerReferenceRegistry');
+const {inventoryAbsenceProven} = require('./localVendProof');
+const {phoneCheckoutPolicy, readClientMessagingPolicy, createPhoneCheckout, createRentalSms} = require('./phoneCheckout');
+const {createBarcodeCheckout} = require('./barcodeCheckout');
+const {createLibraryItemBarcodes} = require('./libraryItemBarcodes');
 const OWNER = 'local_station_v1';
 const fail = (status, code, message) => { throw new KioskTerminalError(status, code, message); };
 const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -45,7 +55,8 @@ function verifyPayment(intent, event, pricing, installation) {
     m.chargerent_station_id !== installation.stationId || m.chargerent_provision_id !== installation.provisionId ||
     m.chargerent_pricing_version !== event.pricingVersion || intent.amount !== pricing.paymentAmountCents ||
     intent.currency !== pricing.currency || intent.livemode !== (installation.stripeMode === 'live') ||
-    intent.capture_method !== (pricing.gatewayOption === 'FULLPRICE' ? 'manual' : 'automatic')) {
+    intent.capture_method !== (pricing.gatewayOption === 'FULLPRICE' ? 'manual' : 'automatic') ||
+    event.customerReference && intent.statement_descriptor_suffix !== event.customerReference) {
     fail(409, 'payment-mismatch', 'Stripe payment does not match the station transaction.');
   }
   if (event.type === 'rental' && intent.status !== (pricing.gatewayOption === 'FULLPRICE' ? 'requires_capture' : 'succeeded')) {
@@ -53,17 +64,66 @@ function verifyPayment(intent, event, pricing, installation) {
   }
 }
 // Only a server-issued immutable pricing snapshot may authorize a free rental.
-function resolveLocalOffer(installation, kiosk) {
+function resolveLocalOffer(installation, kiosk, messagingPolicy = {}, method = null) {
+  const comp = String(kiosk.pricing?.text || '').trim().toUpperCase() === 'EVENT - COMP' &&
+    (!Array.isArray(kiosk.pricing?.checkoutMethods) || kiosk.pricing.checkoutMethods.includes('card'));
   const touch = kiosk.pricing?.touch !== false;
-  if (kiosk.pricing?.offline !== true) return {...resolveKioskOffer(installation, kiosk), ...offlinePolicy(kiosk.pricing), touch, offline: false, paymentMode: 'paid'};
+  const phoneEnabled = !comp && kiosk.pricing?.phoneCheckout === true;
+  const barcodeEnabled = !comp && kiosk.pricing?.barcodeCheckout === true;
+  const configuredMethods = kiosk.pricing?.checkoutMethods;
+  if (configuredMethods !== undefined && (!Array.isArray(configuredMethods) || !configuredMethods.length ||
+      configuredMethods.some(value => !['card', 'phone', 'barcode', 'rfid', 'qr', 'button'].includes(value)) ||
+      new Set(configuredMethods).size !== configuredMethods.length || configuredMethods.includes('button') && configuredMethods.length !== 1))
+    fail(409, 'checkout-method', 'The station checkout configuration needs review.');
+  const cardEnabled = comp || (configuredMethods ? configuredMethods.includes('card') : phoneEnabled || barcodeEnabled ? kiosk.pricing?.cardCheckout !== false : kiosk.pricing?.offline !== true);
+  const buttonEnabled = configuredMethods ? configuredMethods.includes('button') : kiosk.pricing?.offline === true;
+  const selectedMethod = method || (cardEnabled ? 'card' : phoneEnabled ? 'phone' : barcodeEnabled ? 'barcode' : buttonEnabled ? 'offline' : configuredMethods?.includes('rfid') ? 'rfid' : 'qr');
+  if (selectedMethod === 'rfid') fail(409, 'rfid-checkout-unavailable', 'RFID checkout requires the supported reader integration. No charger was released.');
+  if (selectedMethod === 'qr') fail(409, 'qr-checkout-unavailable', 'QR-only checkout needs the mobile checkout flow. Direct-control checkout is not available.');
+  if (selectedMethod === 'barcode' && !barcodeEnabled || selectedMethod === 'phone' && !phoneEnabled || selectedMethod === 'card' && !cardEnabled ||
+    !['phone', 'card', 'offline', 'barcode'].includes(selectedMethod) || selectedMethod === 'offline' && (phoneEnabled || cardEnabled || barcodeEnabled))
+    fail(409, 'checkout-method', 'This checkout method is not enabled at this station.');
+  const phonePolicy = phoneCheckoutPolicy({phoneCheckout: selectedMethod === 'phone',
+    phoneReminderMinutes: messagingPolicy.phoneReminderMinutes, phoneRemindersEnabled: messagingPolicy.phoneRemindersEnabled});
+  if (phoneEnabled && !touch) fail(409, 'touch-required', 'Phone checkout requires Touch to be on.');
+  if (selectedMethod === 'card') {
+    const offer = resolveKioskOffer(installation, kiosk, {allowComp: comp});
+    if (['EVENT_SIMPLE', 'EVENT_COMP'].includes(offer.planCode) && offer.gatewayOption === 'INITIALPRICE') {
+      // The configured option selects the authorization amount. Existing native
+      // clients use FULLPRICE as the manual-capture contract, independently of
+      // that amount. Keep the small initial hold without capturing it at vend.
+      offer.configuredGatewayOption = offer.gatewayOption;
+      offer.initialAuthorizationOnly = true;
+      offer.gatewayOption = 'FULLPRICE';
+      offer.depositAmountCents = offer.paymentAmountCents;
+      offer.paymentTerms = [
+        `I accept the ${offer.paymentAmount} temporary card authorization, applicable rental charges, and the Terms and Conditions.`,
+        'Only the final rental charge is collected; the unused authorization is released.',
+      ];
+    }
+    if (comp) {
+      // Existing kiosk apps already implement Event Simple's card flow and
+      // screen copy. The immutable pricing snapshot retains the comp marker
+      // for backend-only zero settlement.
+      offer.billingPlanCode = 'EVENT_COMP';
+      offer.planCode = 'EVENT_SIMPLE';
+      offer.planLabel = 'EVENT - SIMPLE';
+    }
+    return {...offer, ...offlinePolicy(kiosk.pricing), stripeOfflinePayments: comp ? false : kiosk.pricing?.stripeOfflinePayments === true,
+      ...(comp ? {pricingSnapshot: {...offer.pricingSnapshot, offline: false, phoneCheckout: false,
+        cardCheckout: true, stripeOfflinePayments: false}} : {}),
+      touch, offline: false, paymentMode: 'paid', checkoutMethod: 'card'};
+  }
   if (!touch) fail(409, 'touch-required', 'No-card rental mode requires Touch to be on.');
   const configuredCurrency = normalizeKioskCurrency(kiosk.pricing.currency);
   const currency = terminalPaymentCurrency(installation, configuredCurrency);
   const pricingSnapshot = {...kiosk.pricing, offline: true, paymentMode: 'offline',
     currency: currency.toUpperCase(), authamount: 0, dailyprice: 0, buyprice: 0, leaseamount: 0,
-    taxrate: 0, rate: [{time: 1440, price: 0}]};
+    taxrate: 0, stripeOfflinePayments: false, phoneCheckout: false, cardCheckout: false,
+    rate: [{time: 1440, price: 0}]};
   delete pricingSnapshot.valid;
   return {stationId: installation.stationId, source: 'kiosk', touch, offline: true, paymentMode: 'offline', stripeOfflinePayments: false,
+    ...phonePolicy, checkoutMethod: selectedMethod, barcodeApprovalRequired: selectedMethod === 'barcode',
     planCode: 'EVENT_SIMPLE', planLabel: 'Payment-free rental', gatewayOption: 'OFFLINE',
     currency, configuredCurrency, kioskCurrency: currency.toUpperCase(), symbol: kiosk.pricing.symbol || '',
     paymentAmountCents: 0, paymentAmount: '0.00', depositAmountCents: null,
@@ -73,7 +133,33 @@ function resolveLocalOffer(installation, kiosk) {
 const paymentFree = pricing => pricing?.offline === true && pricing?.paymentMode === 'offline';
 const freeRental = rental => rental?.paymentMode === 'offline';
 const zeroSettlement = at => ({state: 'completed', targetCents: 0, paymentRequired: false, completedAt: at});
-function createLocalStationBackend({db, getStripeClient, receiptService = null, now = Date.now,
+const purchaseCutoff = rental => {
+  const days = Number(rental?.pricingSnapshot?.overdue);
+  return Number.isFinite(days) && days > 0 ? millis(rental.rentalTime) + days * 86400000 : 0;
+};
+const purchasePriceCents = rental => Math.round(returnCharge({
+  ...rental.pricingSnapshot, rate: [{time: 0, price: Number(rental.pricingSnapshot?.buyprice)}],
+}, 1).totalCharged * 100);
+const confirmedPurchase = rental => {
+  if (rental?.purchaseCharge?.state === 'captured') return true;
+  if (rental?.status !== 'purchased' || rental?.paymentSettlement?.status !== 'completed') return false;
+  try {
+    const gross = purchasePriceCents(rental);
+    return gross > 0 && rental.paymentSettlement.finalChargeCents + Number(rental.manualRefundCents || 0) === gross;
+  } catch { return false; }
+};
+const returnPurchaseFields = (rental, returnedAt) => {
+  const cutoff = purchaseCutoff(rental);
+  const late = cutoff > 0 && millis(returnedAt) > cutoff && confirmedPurchase(rental);
+  return {status: late ? 'purchased' : 'returned', returnedAfterPurchaseCutoff: late,
+    physicalReturnStatus: 'returned', ...(late ? {
+      purchaseCutoffAt: new Date(cutoff).toISOString(),
+      purchaseCharge: rental.purchaseCharge || {state: 'captured', amountCents: purchasePriceCents(rental),
+        currency: rental.currency, gateway: 'STRIPE', paymentIntentId: rental.finalPaymentIntentId || rental.paymentIntentId,
+        capturedAt: rental.purchaseTime || rental.paymentSettlement?.settledAt || null, cutoffAt: new Date(cutoff).toISOString()},
+    } : {})};
+};
+function createLocalStationBackend({db, getStripeClient, receiptService = null, barcodeInvoke, phoneVerify = null, sendRentalSms = null, fetchRentalSms = null, now = Date.now,
   allowedStationIds = null, allowedStripeModes = null}) {
   const stationAllowed = stationId => allowedStationIds === null || allowedStationIds.includes(stationId);
   const scopeAllowed = (stationId, mode) => stationAllowed(stationId) &&
@@ -89,6 +175,24 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
   const rentals = db.collection('rentals');
   const jobs = db.collection('localStationBillingJobs');
   const presence = db.collection('localStationPresence');
+  const activity = createLocalStationActivity({db, now});
+  const references = createCustomerReferenceRegistry({db, now, fail});
+  const barcodeCheckout = createBarcodeCheckout({db, now, invoke: barcodeInvoke});
+  const libraryItemBarcodes = createLibraryItemBarcodes({db, now});
+  const phoneCheckout = createPhoneCheckout({db, verify: phoneVerify, now});
+  const rentalSms = createRentalSms({db, sendMessage: sendRentalSms, fetchMessage: fetchRentalSms, receiptService, now,
+    allowRental: rental => scopeAllowed(rental.rentalStationid, rental.stripeMode)});
+  async function recoveryLog(doc, state, error = null) {
+    const eventId = `backend-${hash({id: doc.id, state, code: error?.code || error?.type || error?.name || null}).slice(0, 40)}`;
+    await activity.record({id: doc.installationId, stationId: doc.event.stationId, provisionId: doc.event.provisionId}, {events: [{
+      eventId, state, sequence: 0, occurredAt: new Date(now()).toISOString(), transactionId: doc.event.transactionId,
+      ...(doc.event.customerReference ? {customerReference: doc.event.customerReference} : {}),
+      chargerId: doc.event.chargerId || '', paymentIntentId: doc.paymentIntentId || doc.event.paymentIntentId || '',
+      ...(error ? {failure: {stage: error.stage || 'backend_reconciliation', code: error.code || error.type || error.name,
+        category: error.category || 'backend', causes: error.causes || [],
+        message: diagnostics.safeText(error.message), at: error.at || new Date(now()).toISOString()}} : {}),
+    }]}, 'backend').catch(error => console.warn('local-checkout-activity', {eventId, code: diagnostics.safeText(error.code || error.name, 80)}));
+  }
   const accounts = new Map();
   const offlineLocations = new Map();
   async function account(installation) {
@@ -118,7 +222,8 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
   async function configuration(installation, kiosk) {
     assertScope(installation);
     if (kiosk.enabled === false || kiosk.disabled === true) fail(409, 'disabled', 'This station is disabled for new rentals.');
-    const pricing = resolveLocalOffer(installation, kiosk);
+    const messagingPolicy = kiosk.pricing?.phoneCheckout === true && kiosk.pricing?.text !== 'EVENT - COMP' ? await readClientMessagingPolicy(db, kiosk.info?.client || kiosk.info?.clientId) : {};
+    const pricing = resolveLocalOffer(installation, kiosk, messagingPolicy);
     // Validate the immutable rate table before accepting paid rentals.
     if (!paymentFree(pricing)) returnCharge(pricing.pricingSnapshot, 1);
     if (pricing.stripeOfflinePayments) {
@@ -132,15 +237,37 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
     const pricingVersion = hash({pricing, topology, installationId: installation.id});
     await put(db, db.collection('localStationPricing').doc(pricingVersion), {pricing,
       installationId: installation.id, stationId: installation.stationId, provisionId: installation.provisionId, topology});
+    let phoneOffer = null;
+    if (kiosk.pricing?.phoneCheckout === true && pricing.billingPlanCode !== 'EVENT_COMP' && pricing.checkoutMethod !== 'phone') {
+      const phonePricing = resolveLocalOffer(installation, kiosk, messagingPolicy, 'phone');
+      const phoneVersion = hash({pricing: phonePricing, topology, installationId: installation.id});
+      await put(db, db.collection('localStationPricing').doc(phoneVersion), {pricing: phonePricing,
+        installationId: installation.id, stationId: installation.stationId, provisionId: installation.provisionId, topology});
+      phoneOffer = {pricing: phonePricing, pricingVersion: phoneVersion};
+    }
+    let barcodeOffer = null;
+    if (kiosk.pricing?.barcodeCheckout === true) {
+      const selected = await barcodeCheckout.policy(kiosk);
+      const barcodePricing = {...resolveLocalOffer(installation, kiosk, messagingPolicy, 'barcode'),
+        barcodeReady: selected.ready, barcodeTitle: selected.title, barcodePrompt: selected.prompt,
+        barcodeClientId: selected.clientId};
+      const version = hash({pricing: barcodePricing, topology, installationId: installation.id});
+      await put(db, db.collection('localStationPricing').doc(version), {pricing: barcodePricing,
+        installationId: installation.id, stationId: installation.stationId, provisionId: installation.provisionId, topology});
+      barcodeOffer = {pricing: barcodePricing, pricingVersion: version};
+    }
+    const primaryOffer = pricing.checkoutMethod === 'barcode' ? barcodeOffer : {pricing, pricingVersion};
     return {stationId: installation.stationId, provisionId: installation.provisionId,
       stationBrand: normalizeStationBrand(kiosk.stationBrand),
-      pricing, pricingVersion, hardware: localHardware(kiosk), billingOwner: OWNER, topology,
+      checkoutMethods: [...new Set([pricing.checkoutMethod, ...(phoneOffer ? ['phone'] : []), ...(barcodeOffer ? ['barcode'] : [])])], ...(phoneOffer ? {phoneOffer} : {}), ...(barcodeOffer && pricing.checkoutMethod !== 'barcode' ? {barcodeOffer} : {}),
+      ...primaryOffer, hardware: localHardware(kiosk), billingOwner: OWNER, topology,
       slotPolicy: (kiosk.modules || []).flatMap((module, index) => (module.slots || []).map(slot => ({board: topology.aggregate ? Math.floor((Number(slot.position) - 1) / localHardware(kiosk).slotsPerBoard) + 1 : index + 1,
         slot: topology.aggregate ? (Number(slot.position) - 1) % localHardware(kiosk).slotsPerBoard + 1 : Number(slot.position), locked: Boolean(slot.locked || slot.lock || slot.abnormal || slot.quarantined)})))};
   }
   async function ingest(installation, kiosk, input) {
     assertScope(installation);
     const event = {...input};
+    if ('barcode' in event) fail(400, 'barcode-privacy', 'Do not include scanned codes in station events.');
     id(event.eventId); id(event.transactionId || event.eventId);
     if (['rental', 'failed', 'uncertain'].includes(event.type)) id(event.transactionId);
     if (event.rentalTransactionId) id(event.rentalTransactionId);
@@ -160,7 +287,7 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
       return {ack: event.eventId, state: previous.state, receipt: previous.receipt || null};
     }
     if (event.type === 'heartbeat' && (!Array.isArray(event.modules) || event.modules.length > localHardware(kiosk).boardCount || event.modules.some(m => !Array.isArray(m.slots) || m.slots.length > localHardware(kiosk).slotsPerBoard))) fail(400, 'inventory', 'Invalid inventory.');
-    let pricing, intent;
+    let pricing, intent, phoneContact;
     let topology = localTopology(kiosk, installation);
     if (event.type === 'return' && (!Number.isInteger(event.board) || event.board < 1 || event.board > localHardware(kiosk).boardCount || !Number.isInteger(event.slot) || event.slot < 1 || event.slot > localHardware(kiosk).slotsPerBoard)) fail(400, 'slot', 'Invalid returned slot.');
     if (event.type !== 'heartbeat') serial(event.chargerId || (['failed', 'uncertain'].includes(event.type) ? 'unknown' : null));
@@ -168,6 +295,8 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
       const snapshot = (await db.collection('localStationPricing').doc(id(event.pricingVersion)).get()).data();
       if (!snapshot || snapshot.installationId !== installation.id) fail(409, 'pricing', 'Unknown pricing snapshot.');
       pricing = snapshot.pricing; topology = snapshot.topology;
+      phoneContact = await phoneCheckout.rentalContact(installation, event, pricing);
+      await references.claim(installation, event);
       const free = paymentFree(pricing);
       if (event.stripeOffline === true && (free || pricing.stripeOfflinePayments !== true || pricing.paymentAmountCents > pricing.stripeOfflineMaxTransactionCents)) fail(409, 'offline-payment-disabled', 'This snapshot does not allow offline card payments.');
       if (free && (event.paymentMode !== 'offline' || event.paymentIntentId)) fail(409, 'payment-mode', 'Payment-free rentals must not contain a Stripe payment.');
@@ -177,7 +306,9 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
         intent = await stripe(installation).paymentIntents.retrieve(event.paymentIntentId, {expand: ['latest_charge']});
         verifyPayment(intent, event.stripeOffline === true ? {...event, type: 'deferred'} : event, pricing, installation);
       } else if (event.type === 'rental' && !free && event.stripeOffline !== true) fail(400, 'payment', 'A successful rental requires a Stripe payment.');
-      if (event.type === 'rental' && ((!['correlated_ack_and_absence', 'physical_inspection'].includes(event.proof) || (event.proof === 'physical_inspection' && (!event.resolvesEventId || event.physicallyVerified !== true))) || !Number.isInteger(event.slot) || event.slot < 1 ||
+      if (event.type === 'rental' && ((!['correlated_ack_and_absence', 'correlated_inventory_absence', 'physical_inspection'].includes(event.proof) ||
+        (event.proof === 'correlated_inventory_absence' && !inventoryAbsenceProven(event)) ||
+        (event.proof === 'physical_inspection' && (!event.resolvesEventId || event.physicallyVerified !== true))) || !Number.isInteger(event.slot) || event.slot < 1 ||
         !Number.isInteger(event.board) || event.board < 1 || event.board > localHardware(kiosk).boardCount ||
         event.slot > localHardware(kiosk).slotsPerBoard || !Array.isArray(event.attempts) || !event.attempts.length)) {
         fail(400, 'vend-proof', 'A correlated release and fresh inventory proof are required.');
@@ -187,11 +318,17 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
     const rentalId = event.type === 'rental' ? (free ? `free_${hash({installationId: installation.id, transactionId: event.transactionId})}` : event.stripeOffline === true ? `local_${hash({installationId: installation.id, transactionId: event.transactionId})}` : intent.id) : null;
     const stripeAccountId = !free && pricing ? await account(installation) : null;
     const charge = typeof intent?.latest_charge === 'object' ? intent.latest_charge : null;
+    if (event.type === 'rental' && intent) {
+      await annotatePayment(stripe(installation), intent, event.transactionId, installation.stationId, event.customerReference);
+    }
     const receipt = event.type === 'rental' && receiptService ? receiptService.link({rentalId, rental: {status: 'rented', transactionid: rentalId,
       rentalModuleid: topology.moduleIds[event.board - 1], rentalSlotid: topology.slotOffsets[event.board - 1] + event.slot, chargerid: event.chargerId,
+      ...(event.customerReference ? {customerReference: event.customerReference} : {}),
       rentalEvents: [{eventtype: 'vend_succeeded', occurredat: event.occurredAt}]}}) : null;
     await db.runTransaction(async tx => {
       const old = (await tx.get(eventRef)).data();
+      const assignmentHistory = kiosk.clientAssignment?.assignedAt
+        ? (await tx.get(db.collection('kioskClientAssignments').doc(installation.provisionId))).data()?.history || [] : [];
       const rentalRef = rentalId ? rentals.doc(rentalId) : null;
       const existing = rentalRef ? (await tx.get(rentalRef)).data() : null;
       const txnRef = db.collection('localStationTransactions').doc(hash({installationId: installation.id, transactionId: event.transactionId || event.eventId}));
@@ -203,28 +340,46 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
       if (resolutionRef && (!unresolved || unresolved.state !== 'verification_pending' || txn?.state !== 'uncertain' || txn.eventId !== event.resolvesEventId || unresolved.event.type !== 'uncertain' || unresolved.event.transactionId !== event.transactionId ||
         !['rental', 'failed'].includes(event.type) || event.physicallyVerified !== true)) fail(409, 'resolution', 'Inspection must resolve this exact uncertain rental.');
       if (checkoutEvent && (existing || (txn && !resolutionRef))) fail(409, 'rental-reused', 'This payment or transaction already has a rental outcome.');
+      const applyPhoneOutcome = checkoutEvent ? await phoneCheckout.prepareOutcome(tx, installation, event, phoneContact, rentalId) : () => {};
+      const barcodeOutcome = checkoutEvent ? await barcodeCheckout.prepareOutcome(tx, installation, event, pricing) : {apply: () => {}, rentalFields: {}};
+      applyPhoneOutcome(); barcodeOutcome.apply();
       if (checkoutEvent) tx.set(txnRef, {state: event.type, eventId: event.eventId, rentalId: rentalId || null});
       if (event.type === 'rental') {
+        const rentalStation = stationAtRentalTime({...kiosk, clientAssignment: {...kiosk.clientAssignment, history: assignmentHistory}}, {rentalTime: event.occurredAt});
+        rentalSms.schedule(tx, rentalId, {rentalTime: event.occurredAt}, phoneContact, pricing);
         if (!free) tx.create(jobs.doc(rentalId), {rentalId, dueAt: new Date(event.stripeOffline === true ? now() : at + pricing.overdueDays * 86400000)});
         tx.create(rentalRef, {paymentIntentId: intent?.id || null, transactionid: rentalId, orderid: rentalId,
           paymentMode: free ? 'offline' : 'paid', offline: free, paymentRequired: !free,
+          checkoutMethod: pricing.checkoutMethod || (free ? 'offline' : 'card'),
+          ...(pricing.barcodeApprovalRequired ? {barcodeAuthorizationId: event.barcodeAuthorizationId, barcodeClientId: pricing.barcodeClientId} : {}),
+          ...barcodeOutcome.rentalFields,
+          ...(phoneContact ? {checkoutMethod: 'phone', phoneVerificationId: phoneContact.phoneVerificationId,
+            guestPhone: phoneContact.phone, guestPhoneMasked: phoneContact.maskedPhone, smsConsent: true, smsConsentVersion: phoneContact.consentVersion,
+            smsConsentAt: phoneContact.consentAt} : {}),
           stripeOffline: event.stripeOffline === true, paymentResolution: event.stripeOffline === true ? 'pending' : free ? 'not_required' : pricing.gatewayOption === 'FULLPRICE' ? 'authorized' : 'captured',
           localTransactionId: event.transactionId, installationId: installation.id, billingOwner: OWNER,
+          ...(event.customerReference ? {customerReference: event.customerReference} : {}),
           transport: event.vendor, gateway: free ? 'NONE' : 'STRIPE', gatewayoptions: pricing.gatewayOption,
+          configuredGatewayOption: pricing.configuredGatewayOption || pricing.gatewayOption,
+          initialAuthorizationOnly: pricing.initialAuthorizationOnly === true,
           stripeMode: installation.stripeMode, stripeAccountCountry: installation.stripeAccountCountry, stripeAccountId,
           pricingVersion: event.pricingVersion,
           chargerid: event.chargerId, sn: event.chargerId, rentalStationid: installation.stationId,
+          clientId: rentalStation?.info?.client || rentalStation?.info?.clientId || '',
+          rentalLocation: rentalStation?.info?.location || '', rentalPlace: rentalStation?.info?.place || '',
           rentalProvisionid: installation.provisionId, rentalModuleid: topology.moduleIds[event.board - 1],
           rentalSlotid: topology.slotOffsets[event.board - 1] + event.slot, rentalTime: event.occurredAt, pricing: pricing.pricingSnapshot,
           pricingSnapshot: pricing.pricingSnapshot, currency: pricing.currency, symbol: pricing.symbol,
           amountCents: pricing.paymentAmountCents, status: 'rented', vendState: 'dispensed',
-          vendConfirmationSource: 'local_correlated_ack_and_absence', vendAttempts: event.attempts,
+          vendConfirmationSource: event.proof === 'correlated_inventory_absence' ? 'local_correlated_inventory_absence' : 'local_correlated_ack_and_absence', vendAttempts: event.attempts,
           rentalEvents: [{eventtype: 'vend_succeeded', occurredat: event.occurredAt, moduleid: topology.moduleIds[event.board - 1],
             slotnumber: topology.slotOffsets[event.board - 1] + event.slot, chargerid: event.chargerId}], paymentAmountCents: pricing.paymentAmountCents,
           card_last4: charge?.payment_method_details?.card_present?.last4 || '',
           card_type: charge?.payment_method_details?.card_present?.brand || '',
           reusablePaymentMethod: charge?.payment_method_details?.card_present?.generated_card || null,
           customerId: typeof intent?.customer === 'string' ? intent.customer : intent?.customer?.id || null,
+          ...(!free && event.stripeOffline !== true && pricing.gatewayOption === 'FULLPRICE' ?
+            {totalCharged: 0, totalCaptured: 0, totalRefunded: 0, totalReleased: 0} : {}),
           ...(free ? {totalCharged: 0, totalRefunded: 0, paymentResolution: 'not_required',
             paymentSettlement: {status: 'completed', finalChargeCents: 0, refundCents: 0, releasedCents: 0, settledAt: new Date(now()).toISOString()}} : {}),
           localSettlement: free ? zeroSettlement(new Date(now()).toISOString()) : {state: event.stripeOffline === true ? 'awaiting_forwarding' : 'awaiting_return'}, createdAt: new Date(now()).toISOString()});
@@ -233,6 +388,7 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
       tx.create(eventRef, {event, fingerprint, installationId: installation.id, stripeMode: installation.stripeMode,
         stripeAccountCountry: installation.stripeAccountCountry, pricing: pricing || null,
         state: event.type === 'uncertain' ? 'verification_pending' : event.type === 'rental' || event.type === 'heartbeat' || free && event.type === 'failed' ? 'completed' : 'pending', receipt,
+        ...(rentalId ? {rentalId, rentalRecoveryPending: true} : {}),
         returnModuleId: event.type === 'return' ? topology.moduleIds[event.board - 1] || '' : null,
         returnSlotId: event.type === 'return' ? (topology.slotOffsets[event.board - 1] || 0) + event.slot : null,
         receivedAt: new Date(now()).toISOString()});
@@ -253,13 +409,17 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
       if (complete && event.modules.some((module, index) => module.position !== index + 1 || module.slots.some((slot, s) => slot.position !== s + 1 ||
         (slot.present === true && (typeof slot.chargerId !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(slot.chargerId)))))) fail(400, 'inventory', 'Inventory positions or serials are invalid.');
       if (!complete && event.online === true) fail(400, 'inventory', 'An online heartbeat requires complete inventory.');
+      const libraryItems = complete ? await libraryItemBarcodes.prepareInventory(tx, installation, current, event) :
+        {byCharger: new Map(), status: null, apply: () => {}};
       const reports = !complete ? [] : topology.aggregate ? [{...event.modules[0], slots: event.modules.flatMap((module, index) => module.slots.map(slot => ({...slot, position: index * hardware.slotsPerBoard + slot.position})))}] : event.modules;
       const modules = !complete ? current.modules.map(m => ({...m, online: false, output: false, heartbeatOutput: false})) : reports.map((module, index) => {
         const old = (current.modules || [])[index] || {};
         if (!Array.isArray(module.slots) || module.slots.length > hardware.slotsPerBoard * (topology.aggregate ? hardware.boardCount : 1)) fail(400, 'inventory', 'Invalid module slots.');
         return {...old, ...module, id: old.id || module.id, moduleid: old.moduleid || old.id || module.id,
           slots: module.slots.map(slot => { const previous = (old.slots || []).find(s => Number(s.position) === Number(slot.position)) || {};
+            const libraryItem = libraryItems.byCharger.get(slot.chargerId);
             return {...previous, ...slot, locked: previous.locked ?? previous.lock ?? false, sn: slot.chargerId || '',
+              libraryItemBarcode: libraryItem?.itemBarcode || null, libraryItemBarcodeState: libraryItem?.state || null,
               s: slot.present === true ? 1 : 0, status: slot.present === true ? 1 : 0, power: slot.batteryLevel, rented: false, lock: previous.lock ?? previous.locked ?? false}; }),
           online: event.online === true && module.online !== false, output: event.online === true && module.online !== false, heartbeatOutput: event.online === true && module.online !== false, lastupdate: event.occurredAt};
       });
@@ -267,12 +427,19 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
       const available = modules.filter(m => m.online !== false && m.operationalEnabled !== false).flatMap(m => m.slots || []).filter(s =>
         s.present === true && !s.lock && !s.locked && !s.fault && !s.abnormal && !s.quarantined && Number(s.batteryLevel) >= hardware.minimumBattery);
       const full = banks.filter(s => Number(s.batteryLevel) >= hardware.minimumBattery).length;
+      libraryItems.apply();
       tx.set(presence.doc(installation.provisionId), {observedAt: event.occurredAt, dueAt: new Date(now() + 60000)});
       tx.set(ref, {...current, modules, count: available.length, chargers: available.length || 'soldout', slotscount: slots.length,
+        libraryBarcodeInventory: libraryItems.status,
         total: banks.length, full, empty: banks.length - full, slot: slots.length - banks.length,
         lockcount: slots.filter(s => s.lock || s.locked).length, online: event.online === true, mqtt: event.online === true, timestamp: new Date(now()), lastseen: event.occurredAt,
         lastSeen: event.occurredAt, lastupdate: event.occurredAt, localHeartbeatAt: event.occurredAt, localController: {
           vendor: event.vendor, pending: event.pending === true, outboxCount: event.outboxCount || 0,
+          maintenanceHandoff: event.maintenanceHandoff === true,
+          transactionFlowReset: event.transactionFlowReset === true,
+          readerRecovery: event.readerRecovery === true,
+          appExit: event.appExit === true,
+          idleCardCollection: event.maintenanceHandoff === true && event.pending === true && event.idleCardCollection === true,
           appVersion: event.appVersion || '', billingOwner: OWNER}});
     });
   }
@@ -287,23 +454,91 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
       .sort((a, b) => millis(b.rentalTime) - millis(a.rentalTime));
     const candidate = candidates[0];
     if (!candidate) return; // An offline station may upload its rental after this return.
+    const contact = candidate.phoneVerificationId ? (await db.collection('phoneCheckoutSessions').doc(candidate.phoneVerificationId).get()).data() : null;
     await db.runTransaction(async tx => {
       const ref = rentals.doc(candidate.id), eventRef = events.doc(doc.id);
       const rental = (await tx.get(ref)).data(), currentEvent = (await tx.get(eventRef)).data();
       if (currentEvent.state !== 'pending' || rental.billingOwner !== OWNER) return;
-      if (rental.returnTime) {
+      const replacesEstimate = rental.returnTimeEstimated === true && rental.returnRecovery?.type === 'rented_again' &&
+        millis(event.occurredAt) <= millis(rental.returnTime);
+      if (rental.returnTime && !replacesEstimate) {
         // A later physical return can belong to an offline rental that has not
         // uploaded yet. Keep it pending rather than discarding that observation.
         if (millis(event.occurredAt) <= millis(rental.returnTime)) tx.set(eventRef, {...currentEvent, state: 'duplicate_return'});
         return;
       }
+      const releasePhone = await phoneCheckout.prepareReturn(tx, candidate.id, rental, event.occurredAt);
+      releasePhone(); barcodeCheckout.returned(tx, rental, event);
       tx.set(ref, {...rental, returnTime: event.occurredAt, returnStationid: event.stationId,
         returnProvisionid: event.provisionId, returnModuleid: doc.returnModuleId || event.moduleId || '', returnSlotid: doc.returnSlotId || event.slot,
-        status: 'returned', billingOperationStartedAt: rental.localSettlement?.state === 'completed' ? null : rental.billingOperationStartedAt || null,
+        ...(replacesEstimate ? {returnTimeEstimated: false, returnTimeSource: 'physical-return-event'} : {}),
+        ...returnPurchaseFields(rental, event.occurredAt),
+        billingOperationStartedAt: rental.localSettlement?.state === 'completed' ? null : rental.billingOperationStartedAt || null,
         localSettlement: freeRental(rental) ? zeroSettlement(new Date(now()).toISOString()) : ['processing', 'awaiting_forwarding', 'payment_failed', 'verification_pending'].includes(rental.localSettlement?.state) ? rental.localSettlement : {state: 'pending'}});
       tx.set(eventRef, {...currentEvent, state: 'completed', rentalId: candidate.id});
+      rentalSms.returned(tx, candidate.id, rental, contact?.smsConsent === true ? contact.phone : null);
       if (freeRental(rental)) tx.delete(jobs.doc(candidate.id));
       else if (!['payment_failed', 'verification_pending'].includes(rental.localSettlement?.state)) tx.set(jobs.doc(candidate.id), {rentalId: candidate.id, dueAt: new Date(now())});
+    });
+  }
+  // A later proven dispense establishes that the same charger was back in stock.
+  // Reconcile the physical rental chain, not upload order. Keep each old rental's
+  // original financial owner and minimum price; never bill the unobserved gap.
+  async function recoverRerentedCharger(doc) {
+    const source = (await rentals.doc(doc.rentalId).get()).data();
+    const proven = r => r?.billingOwner === OWNER && scopeAllowed(r.rentalStationid, r.stripeMode) &&
+      r.vendState === 'dispensed' && ['local_correlated_ack_and_absence', 'local_correlated_inventory_absence'].includes(r.vendConfirmationSource) &&
+      Boolean(r.localTransactionId) && millis(r.rentalTime) > 0;
+    if (!proven(source)) return;
+    const snapshot = await rentals.where('chargerid', '==', source.chargerid).get();
+    const chain = snapshot.docs.map(s => ({...s.data(), id: s.id})).filter(r => proven(r) &&
+      r.transport === source.transport && r.stripeMode === source.stripeMode &&
+      r.stripeAccountCountry === source.stripeAccountCountry).sort((a, b) => millis(a.rentalTime) - millis(b.rentalTime));
+    for (const older of chain) {
+      const syntheticLegacyReturn = ['sweep-return', 'vend-reset'].includes(older.returnType);
+      if (older.returnTime && !syntheticLegacyReturn) continue;
+      if (!['rented', 'purchased', 'returned'].includes(older.status)) continue;
+      const newer = chain.find(r => millis(r.rentalTime) > millis(older.rentalTime) && r.localTransactionId !== older.localTransactionId);
+      if (!newer) continue;
+      if (older.returnRecovery?.type === 'rented_again' &&
+        (!older.returnTimeEstimated || millis(newer.rentalTime) >= millis(older.returnTime))) continue;
+      await db.runTransaction(async tx => {
+        const oldRef = rentals.doc(older.id), newRef = rentals.doc(newer.id);
+        const old = (await tx.get(oldRef)).data(), next = (await tx.get(newRef)).data();
+        if (!proven(old) || !proven(next) || old.chargerid !== next.chargerid || old.transport !== next.transport ||
+          old.stripeMode !== next.stripeMode || old.stripeAccountCountry !== next.stripeAccountCountry ||
+          millis(old.rentalTime) >= millis(next.rentalTime) || old.localTransactionId === next.localTransactionId ||
+          old.returnTime && !['sweep-return', 'vend-reset'].includes(old.returnType) ||
+          !['rented', 'purchased', 'returned'].includes(old.status)) return;
+        const refining = old.returnRecovery?.type === 'rented_again';
+        if (refining && (!old.returnTimeEstimated || millis(next.rentalTime) >= millis(old.returnTime))) return;
+        const recoveredAt = new Date(now()).toISOString();
+        const preserve = refining || ['processing', 'awaiting_forwarding', 'payment_failed', 'verification_pending'].includes(old.localSettlement?.state);
+        const earlierProof = !old.returnTime || millis(next.rentalTime) < millis(old.returnTime);
+        const releasePhone = await phoneCheckout.prepareReturn(tx, older.id, old, next.rentalTime, 'next_confirmed_rental');
+        releasePhone();
+        tx.set(oldRef, {...old, status: confirmedPurchase(old) ? 'purchased' : 'returned',
+          returnTime: earlierProof ? next.rentalTime : old.returnTime, returnTimeEstimated: true,
+          returnedAfterPurchaseCutoff: false, physicalReturnStatus: 'inferred',
+          returnTimeSource: earlierProof ? 'next-confirmed-rental' : old.returnTimeSource || 'legacy-estimated-return',
+          returnStationid: earlierProof ? next.rentalStationid : old.returnStationid || next.rentalStationid,
+          returnProvisionid: earlierProof ? next.rentalProvisionid : old.returnProvisionid || next.rentalProvisionid,
+          returnModuleid: earlierProof ? next.rentalModuleid : old.returnModuleid || next.rentalModuleid,
+          returnSlotid: earlierProof ? next.rentalSlotid : old.returnSlotid || next.rentalSlotid,
+          returnType: 'vend-reset', autoClose: true, returnDetectedAt: recoveredAt,
+          returnRecovery: {type: 'rented_again', policy: 'original_minimum', nextRentalId: newer.id,
+            nextRentalTime: next.rentalTime, recoveredAt},
+          billingOperationStartedAt: old.localSettlement?.state === 'completed' ? null : old.billingOperationStartedAt || null,
+          localSettlement: freeRental(old) ? zeroSettlement(recoveredAt) : preserve ? old.localSettlement : {state: 'pending'}});
+        if (freeRental(old)) tx.delete(jobs.doc(older.id));
+        else if (!['payment_failed', 'verification_pending'].includes(old.localSettlement?.state) && !(refining && old.localSettlement?.state === 'completed')) {
+          tx.set(jobs.doc(older.id), {rentalId: older.id, dueAt: new Date(now())});
+        }
+      });
+    }
+    await db.runTransaction(async tx => {
+      const ref = events.doc(doc.id), current = (await tx.get(ref)).data();
+      if (current?.rentalId === doc.rentalId) tx.set(ref, {...current, rentalRecoveryPending: false});
     });
   }
   // Receipt lookup is scoped to the reporting installation and exact return event.
@@ -327,7 +562,7 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
       scopeAllowed(rental.rentalStationid, rental.stripeMode) && rental.chargerid === doc.event.chargerId &&
       rental.returnTime === doc.event.occurredAt && rental.returnProvisionid === installation.provisionId ?
       receiptService.link({rentalId: doc.rentalId, rental}) : null;
-    return {ack: eventId, state: doc.state, receipt};
+    return {ack: eventId, state: doc.state, receipt, noMatchingRental: !receipt && doc.state === 'pending'};
   }
   // Read the exact failed checkout's completed cleanup, including outcomes
   // ingested before the station learned its PaymentIntent ID. No payment or
@@ -348,6 +583,10 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
         attempts.some(a => !['failed', 'not_dispensed'].includes(a.status)) || doc.state !== 'completed' || event.stripeOffline === true) return response;
     if (paymentFree(doc.pricing)) return {...response, money: 'not_required'};
     const paymentIntentId = doc.paymentIntentId || event.paymentIntentId;
+    if (!paymentIntentId && doc.paymentResolution?.kind === 'payment_not_created' &&
+        doc.paymentResolution.transactionId === event.transactionId && doc.paymentResolution.eventId === eventId && attempts.length === 0) {
+      return {...response, money: 'not_created', paymentResolution: doc.paymentResolution};
+    }
     if (!paymentIntentId || (await rentals.doc(paymentIntentId).get()).exists ||
         (await rentals.where('paymentIntentId', '==', paymentIntentId).get()).docs.length) return response;
     const pi = await stripe(installation).paymentIntents.retrieve(paymentIntentId, {expand: ['latest_charge']});
@@ -358,12 +597,84 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
       charge.amount_refunded >= pi.amount_received ? 'refunded' : 'pending';
     return {...response, paymentIntentId, money};
   }
+  async function reportCheckoutDiagnostics(installation, eventId, input) {
+    assertScope(installation);
+    let report;
+    try { report = diagnostics.diagnostic(input, now()); } catch { fail(400, 'diagnostics', 'Invalid checkout diagnostic identity or clock.'); }
+    const ref = events.doc(hash({installationId: installation.id, eventId: id(eventId)}));
+    const doc = await db.runTransaction(async tx => {
+      const current = (await tx.get(ref)).data();
+      if (!current || current.installationId !== installation.id || current.event.type !== 'failed' ||
+          current.event.stationId !== installation.stationId || current.event.provisionId !== installation.provisionId ||
+          current.stripeMode !== installation.stripeMode || current.stripeAccountCountry !== installation.stripeAccountCountry ||
+          report.transactionId !== current.event.transactionId || report.eventId !== eventId) fail(404, 'not-found', 'Failed checkout not found for these diagnostics.');
+      const next = {...current, diagnostics: {...report, receivedAt: new Date(now()).toISOString()}};
+      if (millis(current.diagnostics?.observedAt) > millis(report.observedAt)) return {id: ref.id, ...current};
+      if (!diagnostics.absenceEligible(next, now())) delete next.absenceEvidence;
+      // Re-arm only the old missing-PI retry-window case, never an uncertain motor or an owned/mismatched payment.
+      if (next.state === 'verification_pending' && diagnostics.absenceEligible(next, now()) &&
+          next.reason === 'Payment retry window expired; inspect Stripe before another attempt.') next.state = 'pending';
+      tx.set(ref, next); return {id: ref.id, ...next};
+    });
+    if (report.failure) await recoveryLog(doc, 'diagnostic_recovered', {...report.failure, name: report.failure.code});
+    if (doc.state === 'pending') await cleanup(doc);
+    return failedCheckoutStatus(installation, eventId);
+  }
+  async function discoverMissingPayment(doc, client) {
+    if (!diagnostics.absenceEligible(doc, now())) return {eligible: false};
+    if (doc.absenceEvidence?.lastCheckedAt && now() - millis(doc.absenceEvidence.lastCheckedAt) < 60000) return {waiting: true};
+    await recoveryLog(doc, 'payment_checking');
+    const lower = Math.floor((Math.min(millis(doc.diagnostics.createdAt), millis(doc.event.occurredAt)) - 120000) / 1000);
+    const upper = Math.floor(now() / 1000), matches = [];
+    let cursor;
+    for (let page = 0; page < 20; page++) {
+      const result = await client.paymentIntents.list({limit: 100, created: {gte: lower, lte: upper}, ...(cursor ? {starting_after: cursor} : {})});
+      if (!Array.isArray(result.data) || typeof result.has_more !== 'boolean') return {waiting: true};
+      for (const pi of result.data) if (pi.metadata?.chargerent_local_transaction === doc.event.transactionId) matches.push(pi);
+      if (result.has_more === false) {
+        if (matches.length === 1) return {paymentIntentId: matches[0].id};
+        if (matches.length) return {ambiguous: true};
+        const accountId = await account(doc);
+        const ref = events.doc(doc.id);
+        const completed = await db.runTransaction(async tx => {
+          const current = (await tx.get(ref)).data();
+          if (current?.state !== 'pending' || !diagnostics.absenceEligible(current, now())) return false;
+          const old = current.absenceEvidence;
+          if (old?.lastCheckedAt && now() - millis(old.lastCheckedAt) < 60000) return false;
+          const firstCheckedAt = old?.accountId === accountId ? old.firstCheckedAt : new Date(now()).toISOString();
+          const checks = old?.accountId === accountId ? old.checks + 1 : 1;
+          const evidence = {accountId, firstCheckedAt, lastCheckedAt: new Date(now()).toISOString(), checks, lower, upper, complete: true};
+          const resolved = checks >= 2 && now() - millis(firstCheckedAt) >= 120000;
+          tx.set(ref, {...current, absenceEvidence: evidence, ...(resolved ? {state: 'completed', paymentResolution: {
+            kind: 'payment_not_created', transactionId: current.event.transactionId, eventId: current.event.eventId,
+            checkedAt: evidence.lastCheckedAt, accountId, source: 'stripe_complete_list_and_station_journal',
+          }} : {})}); return resolved;
+        });
+        await recoveryLog(doc, completed ? 'payment_not_created' : 'payment_absence_wait');
+        return {waiting: !completed, completed};
+      }
+      const next = result.data.at(-1)?.id;
+      if (!next || next === cursor) break;
+      cursor = next;
+    }
+    // A partial scan never proves absence.
+    await recoveryLog(doc, 'verification_pending'); return {waiting: true};
+  }
   async function cleanup(doc) {
     if (!scopeAllowed(doc.event.stationId, doc.stripeMode)) return;
     if (doc.event.type !== 'failed') return;
     if (paymentFree(doc.pricing)) { await put(db, events.doc(doc.id), {...doc, state: 'completed'}); return; }
     let paymentIntentId = doc.forwardedPaymentIntentId || doc.event.paymentIntentId;
     const client = stripe(doc);
+    if (!paymentIntentId && diagnostics.absenceEligible(doc, now())) {
+      const found = await discoverMissingPayment(doc, client);
+      if (found.ambiguous) {
+        await put(db, events.doc(doc.id), {...doc, state: 'verification_pending', reason: 'More than one matching Stripe payment.'});
+        await recoveryLog(doc, 'verification_pending'); return;
+      }
+      if (!found.paymentIntentId) return;
+      paymentIntentId = found.paymentIntentId;
+    }
     if (doc.cleanupStartedAt && now() - millis(doc.cleanupStartedAt) > 23 * 3600000) {
       await put(db, events.doc(doc.id), {...doc, state: 'verification_pending', reason: 'Payment retry window expired; inspect Stripe before another attempt.'}); return;
     }
@@ -374,7 +685,7 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
       const found = await client.paymentIntents.search({query: `metadata['chargerent_local_transaction']:'${id(doc.event.transactionId)}'`});
       const matches = found.data.filter(pi => pi.metadata.chargerent_station_id === doc.event.stationId &&
         pi.metadata.chargerent_provision_id === doc.event.provisionId);
-      if (matches.length !== 1) return;
+      if (found.has_more || matches.length !== 1) return;
       paymentIntentId = matches[0].id;
     }
     const pi = await client.paymentIntents.retrieve(paymentIntentId);
@@ -389,6 +700,7 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
       if (refund.status !== 'succeeded') throw new Error('Failed checkout refund is still pending'); }
     else if (pi.status !== 'canceled') await client.paymentIntents.cancel(pi.id, {}, {idempotencyKey: `local-cancel-${pi.id}`});
     await put(db, events.doc(doc.id), {...doc, state: 'completed', paymentIntentId});
+    await recoveryLog({...doc, paymentIntentId}, pi.status === 'succeeded' ? 'payment_refunded' : 'payment_voided');
   }
   async function reconcileOffline(rentalId, forwardedId = null) {
     const ref = rentals.doc(rentalId), r = (await ref.get()).data();
@@ -412,10 +724,11 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
     }
     if (!paymentIntentId) { await put(db, jobs.doc(rentalId), {rentalId, dueAt: new Date(now() + 60000)}); return; }
     const pi = await client.paymentIntents.retrieve(paymentIntentId, {expand: ['latest_charge']});
-    verifyPayment(pi, {type: 'deferred', paymentIntentId, transactionId: r.localTransactionId, pricingVersion: r.pricingVersion},
+    verifyPayment(pi, {type: 'deferred', paymentIntentId, transactionId: r.localTransactionId, pricingVersion: r.pricingVersion, customerReference: r.customerReference},
       {paymentAmountCents: r.amountCents, currency: r.currency, gatewayOption: r.gatewayoptions},
       {stationId: r.rentalStationid, provisionId: r.rentalProvisionid, stripeMode: r.stripeMode});
     if (await account(r) !== r.stripeAccountId) throw new Error('Stripe offline account changed');
+    await annotatePayment(client, pi, r.localTransactionId, r.rentalStationid, r.customerReference);
     const accepted = pi.status === (r.gatewayoptions === 'FULLPRICE' ? 'requires_capture' : 'succeeded');
     const declined = ['requires_payment_method', 'canceled'].includes(pi.status);
     const charge = typeof pi.latest_charge === 'object' ? pi.latest_charge : null;
@@ -460,6 +773,9 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
     const ref = rentals.doc(rentalId), lease = crypto.randomUUID();
     const rental = await db.runTransaction(async tx => {
       const r = (await tx.get(ref)).data();
+      // A dashboard refund reserves the finalized payments until Stripe has
+      // resolved them. Return reporting still proceeds independently.
+      if (r?.stripeRefund?.activeRequestId) return null;
       if (r && r.billingOwner === OWNER && scopeAllowed(r.rentalStationid, r.stripeMode) && freeRental(r)) {
         tx.delete(jobs.doc(rentalId));
         tx.set(ref, {...r, totalCharged: 0, totalRefunded: 0, localSettlement: zeroSettlement(new Date(now()).toISOString())}); return null;
@@ -473,9 +789,12 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
         tx.delete(jobs.doc(rentalId)); return null;
       }
       const pricing = r.pricingSnapshot;
-      const charge = r.returnTime ? returnCharge(pricing, millis(r.returnTime) - millis(r.rentalTime)) :
+      const comp = String(pricing.text || '').trim().toUpperCase() === 'EVENT - COMP';
+      const charge = r.returnTime ? returnCharge(pricing, r.returnRecovery?.policy === 'original_minimum' ? 1 : millis(r.returnTime) - millis(r.rentalTime)) :
         returnCharge({...pricing, rate: [{time: 0, price: Number(pricing.buyprice)}]}, 1);
-      const targetCents = Math.round(charge.totalCharged * 100);
+      const targetCents = comp ? 0 : Math.max(0, Math.round(charge.totalCharged * 100) - (r.manualRefundCents || 0));
+      charge.totalCharged = targetCents / 100;
+      if (comp) Object.assign(charge, {subtotal: 0, tax: 0, initialCharge: 0, overageCharge: 0});
       tx.set(ref, {...r, billingOperationStartedAt: r.billingOperationStartedAt || new Date(now()).toISOString(), localSettlement: {state: 'processing', lease, leaseUntil: new Date(now() + 120000).toISOString(), targetCents}});
       return {...r, targetCents, charge};
     });
@@ -485,13 +804,19 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
     try {
       const pi = await client.paymentIntents.retrieve(paymentIntentId);
       if (await account(rental) !== rental.stripeAccountId) throw new Error('Stripe settlement account changed');
-      verifyPayment(pi, {type: 'failed', paymentIntentId, transactionId: rental.localTransactionId, pricingVersion: rental.pricingVersion},
+      verifyPayment(pi, {type: 'failed', paymentIntentId, transactionId: rental.localTransactionId, pricingVersion: rental.pricingVersion, customerReference: rental.customerReference},
         {paymentAmountCents: rental.amountCents, currency: rental.currency, gatewayOption: rental.gatewayoptions},
         {stationId: rental.rentalStationid, provisionId: rental.rentalProvisionid, stripeMode: rental.stripeMode});
       const target = rental.targetCents;
       if (!Number.isSafeInteger(target) || target < 0 || pi.amount !== rental.amountCents || pi.currency !== rental.currency) throw new Error('Settlement payment mismatch');
       let finalPaymentIntentId = rental.finalPaymentIntentId || null;
-      async function savedCardCharge(amount) {
+      const description = paymentDescription(rental.localTransactionId, rental.rentalStationid, rental.customerReference);
+      const suffix = statementDescriptorSuffix(rental.localTransactionId, rental.customerReference);
+      // Old in-flight billing retries must retain their exact Stripe request
+      // parameters/idempotency keys. Only reference-enabled payments opt in.
+      const referenceEnabled = pi.description === description;
+      const statement = referenceEnabled && suffix ? {statement_descriptor_suffix: suffix} : {};
+      const savedCardCharge = async (amount) => {
         if (!rental.reusablePaymentMethod) throw new Error('Card cannot be charged again; customer action is required');
         let customerId = rental.customerId;
         if (!customerId) {
@@ -508,6 +833,7 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
         if (!final) {
           final = await client.paymentIntents.create({amount, currency: pi.currency,
             customer: customerId, payment_method: rental.reusablePaymentMethod, off_session: true, confirm: true,
+            ...(referenceEnabled ? {description, ...statement} : {}),
             metadata: {chargerent_rental: rentalId, billing_owner: OWNER}}, {idempotencyKey: `local-overage-${rentalId}`});
           finalPaymentIntentId = final.id;
           await db.runTransaction(async tx => { const current = (await tx.get(ref)).data();
@@ -518,11 +844,45 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
           final.livemode !== (rental.stripeMode === 'live') || final.metadata?.chargerent_rental !== rentalId) {
           throw new Error('Final charge needs reconciliation or customer action');
         }
-      }
-      if (rental.gatewayoptions === 'FULLPRICE') {
-        if (target > pi.amount) throw new Error('Final charge exceeds the card authorization');
+      };
+      if (rental.manualRefundCents > 0) {
+        // A later physical return must retain the courtesy credit, and must
+        // subtract refunds already sent rather than refunding the gross twice.
+        const observe = createStripeReceiptObserver({getStripeClientForAccount: async () => client});
+        const currentPayment = await observe({rentalId, rental: {...rental, finalPaymentIntentId}});
+        if (currentPayment.state !== 'settled' || currentPayment.finalChargeCents < target) {
+          throw new Error('Manual refund settlement needs reconciliation; do not recharge this customer');
+        }
+        let remaining = currentPayment.finalChargeCents - target;
+        for (const id of [finalPaymentIntentId, paymentIntentId].filter(Boolean)) {
+          if (!remaining) break;
+          const payment = await client.paymentIntents.retrieve(id, {expand: ['latest_charge']});
+          if (payment.status === 'canceled' && payment.amount_received === 0) continue;
+          let charge = payment.latest_charge;
+          if (typeof charge === 'string') charge = await client.charges.retrieve(charge);
+          if (payment.status !== 'succeeded' || !charge || !Number.isSafeInteger(charge.amount_refunded)) {
+            throw new Error('Manual refund payment balance is unavailable');
+          }
+          const amount = Math.min(remaining, payment.amount_received - charge.amount_refunded);
+          if (amount > 0) {
+            const refund = await client.refunds.create({payment_intent: id, amount},
+              {idempotencyKey: `local-after-manual-${rentalId}-${target}-${id}`});
+            if (refund.status !== 'succeeded') throw new Error('Late return refund is still pending');
+            remaining -= amount;
+          }
+        }
+        if (remaining) throw new Error('Manual refund balance changed');
+      } else if (rental.gatewayoptions === 'FULLPRICE') {
+        if (target > pi.amount && rental.initialAuthorizationOnly !== true) throw new Error('Final charge exceeds the card authorization');
         if (pi.status === 'requires_capture') {
-          if (target) { const captured = await client.paymentIntents.capture(paymentIntentId, {amount_to_capture: target}, {idempotencyKey: `local-final-${rentalId}`});
+          if (target > pi.amount) {
+            // A $1 verification hold cannot cover a $55 overdue fee. Charge the
+            // saved card only when due, then release the original hold. Retrying
+            // uses the same final payment and cancellation idempotency keys.
+            await savedCardCharge(target);
+            const canceled = await client.paymentIntents.cancel(paymentIntentId, {}, {idempotencyKey: `local-zero-${rentalId}`});
+            if (canceled.status !== 'canceled') throw new Error('Cancellation needs reconciliation');
+          } else if (target) { const captured = await client.paymentIntents.capture(paymentIntentId, {amount_to_capture: target, ...statement}, {idempotencyKey: `local-final-${rentalId}`});
             if (captured.status !== 'succeeded' || captured.amount_received !== target) throw new Error('Capture needs reconciliation'); }
           else { const canceled = await client.paymentIntents.cancel(paymentIntentId, {}, {idempotencyKey: `local-zero-${rentalId}`});
             if (canceled.status !== 'canceled') throw new Error('Cancellation needs reconciliation'); }
@@ -554,18 +914,44 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
           if (refund.status !== 'succeeded') throw new Error('Refund is still pending'); }
         if (target > paid) await savedCardCharge(target - pi.amount);
       }
+      // Refresh processor evidence after financial operations. A zero rental
+      // charge alone cannot tell a released hold from a captured/refunded $1.
+      const observe = createStripeReceiptObserver({getStripeClientForAccount: async () => client});
+      const payment = await observe({rentalId, rental: {...rental, finalPaymentIntentId}});
+      if (payment.state !== 'settled' || payment.finalChargeCents !== target) throw new Error('Final Stripe totals need reconciliation');
+      const settledAt = new Date(now()).toISOString();
       await db.runTransaction(async tx => {
         const current = (await tx.get(ref)).data();
         if (current.localSettlement?.lease !== lease) return;
-        if (current.returnTime !== rental.returnTime) {
+        if (current.returnTime !== rental.returnTime || current.returnRecovery?.policy !== rental.returnRecovery?.policy) {
           // A return arrived during the Stripe operation. Save the financial
           // result and reconcile its physical time in a separate operation.
           tx.set(jobs.doc(rentalId), {rentalId, dueAt: new Date(now())});
           tx.set(ref, {...current, finalPaymentIntentId, billingOperationStartedAt: null, localSettlement: {state: 'pending'}}); return;
         }
         tx.delete(jobs.doc(rentalId));
-        tx.set(ref, {...current, finalPaymentIntentId, status: current.returnTime ? 'returned' : 'purchased', ...rental.charge, currency: rental.currency,
-          localSettlement: {state: 'completed', targetCents: target, completedAt: new Date(now()).toISOString()},
+        const cutoff = purchaseCutoff(current);
+        const gross = purchasePriceCents(current);
+        const comp = String(current.pricingSnapshot?.text || '').trim().toUpperCase() === 'EVENT - COMP';
+        const purchased = !comp && cutoff > 0 && gross > 0 && target + Number(current.manualRefundCents || 0) === gross &&
+          (!current.returnTime || millis(current.returnTime) > cutoff && cutoff > 0) &&
+          (payment.finalChargeCents + payment.refundedCents >= gross);
+        const returnedLate = purchased && Boolean(current.returnTime) && current.returnTimeEstimated !== true;
+        tx.set(ref, {...current, finalPaymentIntentId, status: purchased ? 'purchased' : current.returnTime ? 'returned' : comp ? 'rented' : 'purchased', ...rental.charge, currency: rental.currency,
+          returnedAfterPurchaseCutoff: returnedLate,
+          ...(current.returnTime ? {physicalReturnStatus: current.returnTimeEstimated === true ? 'inferred' : 'returned'} : {}),
+          ...(purchased ? {purchaseTime: current.purchaseTime || settledAt,
+            purchaseCutoffAt: new Date(cutoff).toISOString(),
+            purchaseCharge: {state: 'captured', amountCents: gross, currency: rental.currency,
+              gateway: 'STRIPE', paymentIntentId: finalPaymentIntentId || paymentIntentId,
+              capturedAt: current.purchaseTime || settledAt, cutoffAt: new Date(cutoff).toISOString()}} : {purchaseCharge: null}),
+          totalCaptured: (payment.finalChargeCents + payment.refundedCents) / 100,
+          totalRefunded: payment.refundedCents / 100, totalReleased: payment.releasedCents / 100,
+          paymentResolution: target > 0 ? 'captured' : payment.refundedCents > 0 ? 'refunded' : 'released',
+          ...(payment.refundedCents > 0 ? {refundStatus: 'refunded', refundAmount: payment.refundedCents / 100, refundDate: settledAt} : {}),
+          paymentSettlement: {status: 'completed', finalChargeCents: target, refundCents: payment.refundedCents,
+            releasedCents: payment.releasedCents, settledAt},
+          localSettlement: {state: 'completed', targetCents: target, completedAt: settledAt},
           stripeReturnSettlement: {status: 'completed', owner: OWNER, totalCharged: target / 100}});
       });
     } catch (error) {
@@ -594,17 +980,70 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
     for (const snapshot of pending) {
       try { const doc = {id: snapshot.id, ...snapshot.data()};
         if (doc.event.type === 'return') await processReturn(doc); else await cleanup(doc);
-      } catch { failed++; }
+      } catch (error) { failed++;
+        const doc = {id: snapshot.id, ...snapshot.data()};
+        console.warn('local-station-reconciliation', {stationId: doc.event.stationId, eventId: doc.event.eventId,
+          code: diagnostics.safeText(error.code || error.type || error.name, 80)});
+        if (doc.event.type === 'failed') await recoveryLog(doc, 'verification_pending', error);
+      }
+    }
+    const recoveries = (await events.where('rentalRecoveryPending', '==', true).get()).docs;
+    for (const snapshot of recoveries) {
+      try { await recoverRerentedCharger({id: snapshot.id, ...snapshot.data()}); }
+      catch (error) { failed++; console.warn('local-station-rerental-recovery', {
+        eventId: snapshot.data().event.eventId, code: diagnostics.safeText(error.code || error.name, 80)}); }
     }
     const all = (await jobs.where('dueAt', '<=', new Date(now())).limit(100).get()).docs;
-    for (const snapshot of all) { try { await settle(snapshot.id); } catch { failed++; } }
+    for (const snapshot of all) {
+      const before = (await rentals.doc(snapshot.id).get()).data();
+      try {
+        await settle(snapshot.id);
+        const after = (await rentals.doc(snapshot.id).get()).data();
+        if (after && before?.localSettlement?.state !== after.localSettlement?.state && after.localSettlement?.state === 'completed') {
+          await billingLog(snapshot.id, after, 'settlement_completed');
+        }
+      } catch (error) { failed++; if (before) await billingLog(snapshot.id, before, 'settlement_retry', error); }
+    }
+    await rentalSms.tick();
+    try { await barcodeCheckout.drain(); } catch (_) { failed++; }
     return {failed};
+  }
+  async function billingLog(rentalId, rental, state, error = null) {
+    if (!rental.localTransactionId || !scopeAllowed(rental.rentalStationid, rental.stripeMode)) return;
+    await recoveryLog({id: rentalId, installationId: rental.installationId, paymentIntentId: rental.paymentIntentId,
+      event: {transactionId: rental.localTransactionId, stationId: rental.rentalStationid, provisionId: rental.rentalProvisionid,
+        chargerId: rental.chargerid}}, state, error);
   }
   async function handle(req) {
     const {installation, kiosk} = await authorize(req);
     const path = (req.path || req.url || '').split('?')[0];
-    if (['/v1/config', '/v1/terminal/connection-token'].includes(path) && (kiosk.active === false || kiosk.enabled === false || kiosk.disabled === true)) fail(409, 'disabled', 'Rentals are disabled for this station.');
-    if (req.method === 'GET' && path === '/v1/config') return configuration(installation, kiosk);
+    if (['/v1/config', '/v1/reference-block', '/v1/terminal/connection-token'].includes(path) && (kiosk.active === false || kiosk.enabled === false || kiosk.disabled === true)) fail(409, 'disabled', 'Rentals are disabled for this station.');
+    if (req.method === 'GET' && path === '/v1/config') {
+      if (kiosk.pricing?.barcodeCheckout === true && req.headers?.['x-chargerent-barcode-checkout'] !== '1')
+        fail(409, 'app-update', 'Update the kiosk app before enabling barcode checkout.');
+      const phoneCapability = req.headers?.['x-chargerent-phone-checkout'];
+      const supportsPhone = phoneCapability === '2' || phoneCapability === '1' && kiosk.pricing?.cardCheckout === false;
+      if (kiosk.pricing?.phoneCheckout === true && !supportsPhone)
+        fail(409, 'app-update', 'Update the kiosk app before enabling phone verification checkout.');
+      return configuration(installation, kiosk);
+    }
+    if (req.method === 'POST' && path === '/v1/barcode/authorize') return barcodeCheckout.authorize(installation, kiosk, req.body || {});
+    if (req.method === 'POST' && path.startsWith('/v1/phone/')) {
+      if (!phoneVerify) fail(503, 'phone-unavailable', 'Phone verification is unavailable.');
+      const action = path.slice('/v1/phone/'.length);
+      if (!['send', 'check', 'authorize', 'cancel'].includes(action)) fail(404, 'not-found', 'Phone checkout route not found.');
+      return phoneCheckout[action](installation, kiosk, req.body || {});
+    }
+    if (req.method === 'POST' && path === '/v1/reference-block') {
+      if (!receiptService?.prepareReference) fail(503, 'receipt-preparation', 'Receipt preparation is unavailable.');
+      const block = await references.allocateBlock(installation, req.body?.requestId);
+      const receipts = {};
+      for (let number = block.start; number <= block.end; number++) {
+        const reference = `R${String(number).padStart(7, '0')}`;
+        receipts[reference] = receiptService.prepareReference(reference).receiptUrl;
+      }
+      return {...block, receipts};
+    }
     if (req.method === 'POST' && path === '/v1/terminal/connection-token') {
       const token = await stripe(installation).terminal.connectionTokens.create({location: installation.stripeLocationId});
       return {secret: token.secret};
@@ -620,11 +1059,23 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
     if (req.method === 'POST' && /^\/v1\/commands\/[A-Za-z0-9_-]+\/result$/.test(path)) return commands.complete(installation, path.split('/')[3], req.body);
     if (req.method === 'POST' && path === '/v1/payments/forwarded') return forwardedPayment(installation, req.body || {});
     if (req.method === 'POST' && path === '/v1/events') return ingest(installation, kiosk, req.body);
+    if (req.method === 'POST' && path === '/v1/activity') {
+      try {
+        const bound = new Set();
+        for (const event of (Array.isArray(req.body?.events) ? req.body.events : [])) {
+          const key = `${event.transactionId}:${event.customerReference}:${event.referenceLeaseId}`;
+          if (!bound.has(key)) { await references.claim(installation, event); bound.add(key); }
+        }
+        return await activity.record(installation, req.body);
+      }
+      catch (error) { fail(400, 'activity', diagnostics.safeText(error.message)); }
+    }
+    if (req.method === 'POST' && /^\/v1\/events\/[A-Za-z0-9_-]{8,120}\/diagnostics$/.test(path)) return reportCheckoutDiagnostics(installation, path.split('/')[3], req.body);
     if (req.method === 'GET' && /^\/v1\/events\/[A-Za-z0-9_-]{8,120}\/status$/.test(path)) return failedCheckoutStatus(installation, path.split('/')[3]);
     if (req.method === 'GET' && /^\/v1\/events\/[A-Za-z0-9_-]{8,120}\/receipt$/.test(path)) return returnReceipt(installation, path.split('/')[3]);
     fail(404, 'not-found', 'Local station route not found.');
   }
-  return {handle, ingest, configuration, tick, settle, reconcileOffline, forwardedPayment, processReturn, returnReceipt, failedCheckoutStatus, commands};
+  return {handle, ingest, configuration, tick, settle, reconcileOffline, forwardedPayment, processReturn, returnReceipt, failedCheckoutStatus, reportCheckoutDiagnostics, activity, commands, references, phoneCheckout, rentalSms, barcodeCheckout};
 }
 function createLocalStationHandler(service) {
   return async (req, res) => {

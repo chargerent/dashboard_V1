@@ -7,6 +7,7 @@ import {
   ComputerDesktopIcon,
   CreditCardIcon,
   EyeIcon,
+  IdentificationIcon,
   MagnifyingGlassIcon,
   PaintBrushIcon,
   SignalIcon,
@@ -372,7 +373,7 @@ export default function PayterPage({
           </div>
           <nav className="payter-nav" aria-label="Payter pages">
             <button type="button" className={`payter-nav-button ${activeView === 'admin' ? 'active' : ''}`} onClick={() => setActiveView('admin')}><ComputerDesktopIcon />Terminals</button>
-            <button type="button" className={`payter-nav-button ${activeView === 'editor' ? 'active' : ''}`} onClick={() => previewMode ? setActiveView('editor') : onNavigateToProfiles?.()}><PaintBrushIcon />{previewMode ? 'UI preview' : 'Edit client profiles'}</button>
+            <button type="button" className={`payter-nav-button ${activeView === 'editor' ? 'active' : ''}`} onClick={() => previewMode ? setActiveView('editor') : onNavigateToProfiles?.()}>{previewMode ? <PaintBrushIcon aria-hidden="true" /> : <IdentificationIcon aria-hidden="true" />}{previewMode ? 'UI preview' : 'Edit client profiles'}</button>
           </nav>
         </section>
         {!previewMode && !runtime.stateBridgeReady && <div className="payter-migration-note"><strong>Safe migration mode:</strong> live state and controls activate only after the new bridge is validated. Existing Node-RED callbacks are unchanged.</div>}

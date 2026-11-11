@@ -1,6 +1,11 @@
+import ClientStationEditor, {StationPlaceEditor} from '../components/profiles/ClientStationEditor.jsx';
+import StationLocationEditor from '../components/profiles/StationLocationEditor.jsx';
+import {applyKioskPricingOverride, hasPricingTouchSetting} from '../../functions/clientStationSettings.mjs';
+import AssignClientStationModal from '../components/profiles/AssignClientStationModal.jsx';
+import {isClientWorkspaceStation, canEditClientStation} from '../utils/clientStationWorkspace.js';
 import ClientCampaigns from '../components/media/ClientCampaigns.jsx';
 import ClientCampaignWorkspace from './ClientCampaignWorkspace.jsx';
-import StationBrandBackground from '../integrated-media/StationBrandBackground.jsx';
+import StationBrandControl from '../components/profiles/StationBrandControl.jsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowPathIcon,
@@ -8,6 +13,7 @@ import {
   BoltIcon,
   ChevronRightIcon,
   CreditCardIcon,
+  IdentificationIcon,
   LockClosedIcon,
   MapPinIcon,
   MagnifyingGlassIcon,
@@ -21,16 +27,21 @@ import CommandStatusToast from '../components/UI/CommandStatusToast.jsx';
 import DashboardPageActions from '../components/UI/DashboardPageActions.jsx';
 import TerminalProfileEditor from '../components/profiles/TerminalProfileEditor.jsx';
 import StripeProfileEditor from '../integrated-media/StripeProfileEditor.jsx';
-import {PROFILE_SECTIONS, getProfileDeviceTypes, getTerminalProfileCopy, hasStationScreen, isProfileSectionTarget, mergeProfileSection} from '../../functions/uiProfileSections.mjs';
-import {STATION_BRANDS, stationBrand} from '../utils/stationBrand.js';
+import {PROFILE_SECTIONS, getProfileDeviceTypes, getTerminalProfileCopy, isProfileSectionTarget, mergeProfileSection} from '../../functions/uiProfileSections.mjs';
+import {clientStationBrandDraftKey, readClientStationBrandDraft, saveClientStationBrandDraft, sharedStationBrand} from '../utils/stationBrand.js';
 import {getApolloScreenFlowError} from '../../functions/apolloScreens.mjs';
-import {isProfileDeviceSectionAvailable, profileDeviceStatus, profileSectionContent} from '../utils/profileDevices.js';
+import {isProfileDeviceSectionAvailable, profileDeviceStatus, profileSectionContent, resolveProfileKiosks} from '../utils/profileDevices.js';
 import {createProfilePreviewApi, PROFILE_PREVIEW_KIOSKS} from '../utils/profilePreview.js';
 import LoadingSpinner from '../components/UI/LoadingSpinner.jsx';
 import { callFunctionWithAuth } from '../utils/callableRequest.js';
 import { formatDateTime } from '../utils/dateFormatter.js';
 import { isKioskOnline } from '../utils/helpers.js';
 import {normalizeChargerentAppProfile, chargerentAppProfileForService, readChargerentAppProfile, writeChargerentAppProfile} from '../utils/chargerentAppProfile.js';
+import CheckoutMethodCards from '../components/profiles/CheckoutMethodCards.jsx';
+import SierraIntegrationToggle from '../components/profiles/SierraIntegrationToggle.jsx';
+import LibrarySierraSettings from '../components/profiles/LibrarySierraSettings.jsx';
+import useLibrarySierra from '../hooks/useLibrarySierra.js';
+import {checkoutMethodsDraftKey} from '../utils/checkoutMethods.js';
 import {receiptLogoUploadInput} from '../utils/receiptLogo.js';
 import {
   DEFAULT_KIOSK_UI,
@@ -515,17 +526,59 @@ export default function UiProfilesPage({
   allStationsData: suppliedStations = [],
   initialClientId = '',
   initialSection = '',
+  initialStationId = '',
   previewMode = false,
   allowCampaignManager = false,
   campaignApi,
   campaignDevices,
+  profileApi,
   referenceTime,
   onCommand,
+  onStationUpdated,
   t,
 }) {
-  const allStationsData = previewMode ? PROFILE_PREVIEW_KIOSKS : suppliedStations;
+  const [stationOverrides, setStationOverrides] = useState({});
+  const sourceStations = previewMode ? PROFILE_PREVIEW_KIOSKS : suppliedStations;
+  const allStationsData = useMemo(() => sourceStations.map(station => {
+    const override = stationOverrides[station.stationid];
+    return override && Number(station.clientAssignment?.version || 0) <= Number(override.clientAssignment?.version || 0) ? {...station, ...override} : station;
+  }), [sourceStations, stationOverrides]);
+  const stationDrafts = useRef(new Map());
+  const placeDrafts = useRef(new Map());
+  const sierraDrafts = useRef(new Map());
+  const dirtyStations = useRef(new Set());
+  const [stationDirtyCount, setStationDirtyCount] = useState(0);
+  const [profileDraftsDirty, setProfileDraftsDirty] = useState(false);
+  const [stationBusy, setStationBusy] = useState(false);
+  const [showAssignStation, setShowAssignStation] = useState(false);
+  const [changeClientStation, setChangeClientStation] = useState(null);
+  const [selectedStationId, setSelectedStationId] = useState(initialStationId);
+  const markStationDirty = useCallback((key, dirty) => {
+    if (dirtyStations.current.has(key) === dirty) return;
+    if (dirty) dirtyStations.current.add(key); else dirtyStations.current.delete(key);
+    setStationDirtyCount(dirtyStations.current.size);
+  }, []);
+  const updateStation = useCallback(kiosk => {
+    if (onStationUpdated) onStationUpdated(kiosk);
+    else setStationOverrides(previous => ({...previous, [kiosk.stationid]: kiosk}));
+  }, [onStationUpdated]);
+  useEffect(() => {
+    setStationOverrides(previous => {
+      const next = {...previous}; let changed = false;
+      for (const [id, value] of Object.entries(previous)) {
+        const source = sourceStations.find(station => station.stationid === id);
+        if (!source) continue;
+        const same = (expected, actual) => expected && typeof expected === 'object'
+          ? Object.entries(expected).every(([key, child]) => same(child, actual?.[key])) : expected === actual;
+        if (['info', 'wifi', 'hardware', 'pricing', 'ui', 'clientAssignment', 'clientSettingsOverrides'].every(key => value[key] === undefined || same(value[key], source[key]))) {delete next[id]; changed = true;}
+      }
+      return changed ? next : previous;
+    });
+  }, [sourceStations]);
   const [previewApi] = useState(() => previewMode ? createProfilePreviewApi() : null);
-  const profileRequest = useCallback((name, data) => previewMode ? previewApi(name, data) : callFunctionWithAuth(name, data), [previewMode, previewApi]);
+  const profileRequest = useCallback((name, data) => profileApi ? profileApi(name, data) : previewMode ? previewApi(name, data) : callFunctionWithAuth(name, data), [profileApi, previewMode, previewApi]);
+  const listPreviewDevices = useCallback(() => campaignDevices ? campaignDevices() : previewMode ? Promise.resolve({devices:[]}) :
+    callFunctionWithAuth('phoneControl_listDevices', {deviceKind:'integrated_kiosk'}, {timeoutMs:10000}), [campaignDevices, previewMode]);
   const draftCache = useRef(new Map());
   const [capabilities, setCapabilities] = useState({});
   const [deviceSection, setDeviceSection] = useState(initialSection);
@@ -549,30 +602,17 @@ export default function UiProfilesPage({
   const [saveStatus, setSaveStatus] = useState(null);
   const [publishingStationId, setPublishingStationId] = useState('');
   const [publishingAll, setPublishingAll] = useState(false);
+  const [publishSelection, setPublishSelection] = useState({key: '', stationIds: []});
   const [publishedAtOverrides, setPublishedAtOverrides] = useState({});
-  const [stationBrandOverrides, setStationBrandOverrides] = useState({});
-  const [savingBrand, setSavingBrand] = useState(null);
+  const [clientBrandDrafts, setClientBrandDrafts] = useState({});
   const requestedProfileLoadKeysRef = useRef(new Set());
   const profileLoadSequenceRef = useRef(0);
   const isDesktopViewport = useDesktopViewport();
 
-  useEffect(() => {
-    setStationBrandOverrides((previous) => {
-      const next = {...previous};
-      let changed = false;
-      for (const [stationId, override] of Object.entries(previous)) {
-        const incoming = allStationsData.find((kiosk) => kiosk.stationid === stationId);
-        if (!incoming || stationBrand(incoming.stationBrand).value !== override.base) {
-          delete next[stationId];
-          changed = true;
-        }
-      }
-      return changed ? next : previous;
-    });
-  }, [allStationsData]);
-
-  const canUseUiEditor = currentUser?.isAdmin || currentUser?.username === 'chargerent' || currentUser?.features?.ui_editor === true || currentUser?.commands?.['client edit'] === true;
-  const canLoadUiEditor = canUseUiEditor && isDesktopViewport;
+  const canUseProfileEditor = currentUser?.isAdmin || currentUser?.username === 'chargerent' || currentUser?.features?.ui_editor === true || currentUser?.commands?.['client edit'] === true;
+  const canUseStationEditor = currentUser?.isAdmin || currentUser?.username === 'chargerent' || currentUser?.commands?.edit === true || currentUser?.commands?.['client edit'] === true;
+  const canUseUiEditor = canUseProfileEditor || canUseStationEditor;
+  const canLoadUiEditor = canUseUiEditor && (isDesktopViewport || canUseStationEditor);
   const isAdmin = currentUser?.isAdmin || currentUser?.role === 'admin' || currentUser?.username === 'chargerent';
   const canManageCampaigns = allowCampaignManager || isAdmin;
   const userClientId = normalizeClientId(currentUser?.clientId);
@@ -592,46 +632,61 @@ export default function UiProfilesPage({
     ? `${isAdmin ? 'admin' : 'client'}:${clientOptions.join(',') || defaultProfileClientId || 'default'}`
     : 'disabled';
   const visibleProfiles = useMemo(() => [...profiles]
-    .filter((profile) => isAdmin || normalizeClientId(profile.clientId) === userClientId)
-    .sort((a, b) => profileSortValue(a).localeCompare(profileSortValue(b))), [isAdmin, profiles, userClientId]);
+    .filter((profile) => isAdmin || normalizeClientId(profile.clientId) === userClientId || canUseStationEditor && clientOptions.includes(normalizeClientId(profile.clientId)))
+    .sort((a, b) => profileSortValue(a).localeCompare(profileSortValue(b))), [isAdmin, profiles, userClientId, canUseStationEditor, clientOptions]);
   const profileClientId = normalizeClientId(draftProfile?.clientId || userClientId);
+  const checkoutDraftKey = checkoutMethodsDraftKey(currentUser?.uid || currentUser?.username || currentUser?.clientId || 'local', `${previewMode ? 'preview' : 'dashboard'}:${selectedProfileId}`);
+  const clientBrandKey = clientStationBrandDraftKey(currentUser?.uid || currentUser?.username || currentUser?.clientId || 'local', profileClientId, previewMode);
+  const storedClientBrand = useMemo(() => {
+    try {return {value: readClientStationBrandDraft(window.localStorage, clientBrandKey), error: false};}
+    catch {return {error: true};}
+  }, [clientBrandKey]);
+  const clientBrandDraft = clientBrandDrafts[clientBrandKey] || storedClientBrand;
   const savedProfile = profiles.find(({id}) => id === selectedProfileId);
-  const integratedKioskStationIds = useMemo(() => new Set(
-    (Array.isArray(capabilities.integratedKioskStationIds) ? capabilities.integratedKioskStationIds : [])
-      .map((stationId) => normalizeClientId(stationId)),
-  ), [capabilities.integratedKioskStationIds]);
-  const matchingKiosks = useMemo(() => allStationsData
+  const profileStations = useMemo(() => resolveProfileKiosks(allStationsData, capabilities), [allStationsData, capabilities.integratedKioskStationIds]);
+  const matchingKiosks = useMemo(() => profileStations
     .filter((kiosk) => {
       const kioskClientId = normalizeClientId(kiosk?.info?.client || kiosk?.info?.clientId);
-      return profileClientId ? kioskClientId === profileClientId : true;
+      return Boolean(profileClientId) && kioskClientId === profileClientId;
     })
-    .map((kiosk) => {
-      const override = stationBrandOverrides[kiosk.stationid];
-      return override && stationBrand(kiosk.stationBrand).value === override.base
-        ? {...kiosk, stationBrand: override.value} : kiosk;
-    })
-    .map((kiosk) => integratedKioskStationIds.has(normalizeClientId(kiosk.stationid || kiosk.stationId))
-      ? {...kiosk, profileCapabilities: {...kiosk.profileCapabilities, chargerentApp: true}}
-      : kiosk)
-    .sort((a, b) => String(a.stationid || '').localeCompare(String(b.stationid || ''))), [allStationsData, integratedKioskStationIds, profileClientId, stationBrandOverrides]);
+    .sort((a, b) => Number(isClientWorkspaceStation(b)) - Number(isClientWorkspaceStation(a)) || String(a.stationid || '').localeCompare(String(b.stationid || ''))), [profileStations, profileClientId]);
+  const selectedOwnerBrand = clientBrandDraft.value ?? sharedStationBrand(matchingKiosks);
 
-  const deviceSections = [...PROFILE_SECTIONS.filter(({key}) => (
-    isProfileDeviceSectionAvailable(key, capabilities, matchingKiosks, savedProfile)
-  )), ...(canManageCampaigns ? [{key:'campaigns',label:'Campaigns'}] : [])];
+  const editableKiosks = matchingKiosks.filter(kiosk => isClientWorkspaceStation(kiosk) && canEditClientStation(currentUser, kiosk));
+  const selectedStation = editableKiosks.find(kiosk => kiosk.stationid === selectedStationId) || editableKiosks[0];
+  const libraryIntegration = useLibrarySierra({clientId: profileClientId,
+    available: !previewMode && capabilities.librarySierraSettings === 1 && canUseProfileEditor && (isAdmin || profileClientId === userClientId),
+    request: profileRequest, onBusy: setStationBusy});
+  const barcodeIntegrationControl = <SierraIntegrationToggle integration={libraryIntegration} clientId={profileClientId} disabled={stationBusy || loading} />;
+  const deviceSections = [
+    ...(canUseStationEditor && (editableKiosks.length || isAdmin) ? [{key: 'stationSettings', label: 'Station settings'}] : []),
+    ...(canUseProfileEditor && isDesktopViewport && (isAdmin || profileClientId === userClientId) ? PROFILE_SECTIONS.filter(({key}) => (
+      isProfileDeviceSectionAvailable(key, capabilities, matchingKiosks)
+    )) : []), ...(canManageCampaigns && isDesktopViewport ? [{key:'campaigns',label:'Campaigns'}] : []),
+    ...(canUseProfileEditor && isDesktopViewport && (isAdmin || profileClientId === userClientId) ? [{key: 'branding', label: 'Brand'}] : []),
+    ...(libraryIntegration.value?.selected ? [{key: 'sierra', label: 'Sierra SIP2'}] : [])];
   const activeDevice = deviceSections.find(({key}) => key === deviceSection)?.key || deviceSections[0]?.key || '';
   const deviceLabel = deviceSections.find(({key}) => key === activeDevice)?.label || 'No compatible profile';
-  const targetKiosks = activeDevice === 'campaigns' ? matchingKiosks : activeDevice ? matchingKiosks.filter((kiosk) => isProfileSectionTarget(kiosk, activeDevice)) : [];
+  const targetKiosks = activeDevice === 'stationSettings' ? editableKiosks : ['campaigns', 'branding', 'sierra'].includes(activeDevice) ? matchingKiosks : activeDevice ? matchingKiosks.filter((kiosk) => isProfileSectionTarget(kiosk, activeDevice)) : [];
+  const isProfileSection = Boolean(activeDevice) && !['campaigns', 'stationSettings', 'branding', 'sierra'].includes(activeDevice);
   const isTerminal = ['apollo', 'p68'].includes(activeDevice);
-  const isClientWide = ['apollo', 'p68', 'chargerentApp'].includes(activeDevice);
-  const busy = saving || publishingAll || Boolean(publishingStationId) || apolloTesting || Boolean(savingBrand) || receiptLogoChecking;
+  const isClientWide = ['apollo', 'p68'].includes(activeDevice);
+  const appKioskPublishing = capabilities.chargerentAppKioskPublishing === 1;
+  const selectionKey = `${selectedProfileId}:${activeDevice}`;
+  const selectedPublishKiosks = publishSelection.key === selectionKey ? targetKiosks.filter(kiosk => publishSelection.stationIds.includes(kiosk.stationid)) : [];
+  const togglePublishKiosk = (stationId, checked) => setPublishSelection(previous => {
+    const ids = previous.key === selectionKey ? previous.stationIds : [];
+    return {key: selectionKey, stationIds: checked ? [...new Set([...ids, stationId])] : ids.filter(id => id !== stationId)};
+  });
+  const busy = stationBusy || saving || publishingAll || Boolean(publishingStationId) || apolloTesting || receiptLogoChecking;
   const sectionAllowed = activeDevice !== 'apollo' || isAdmin;
   const apolloFlow = activeDevice === 'apollo' ? getTerminalProfileCopy(draftProfile, 'apollo').screenFlow : undefined;
   const apolloFlowError = getApolloScreenFlowError(apolloFlow);
   const screenServiceReady = apolloFlow === undefined || capabilities.apolloScreens === 1;
   const removalServiceReady = !apolloFlow?.removedEstablishedScreenIds?.length || capabilities.apolloEstablishedScreenRemoval === 1;
-  const canSave = Boolean(activeDevice) && activeDevice !== 'campaigns' && capabilities.scopedProfiles === 1 && screenServiceReady && removalServiceReady && !loading && sectionAllowed;
+  const canSave = isProfileSection && canUseProfileEditor && capabilities.scopedProfiles === 1 && screenServiceReady && removalServiceReady && !loading && sectionAllowed;
   const canPublish = canSave && activeDevice !== 'apollo' && !previewMode && targetKiosks.length > 0;
-  const dirty = activeDevice
+  const dirty = ['stationSettings', 'sierra'].includes(activeDevice) ? stationDirtyCount > 0 : isProfileSection
     ? activeDevice === 'chargerentApp' && Boolean(receiptLogoFiles[profileClientId]) || JSON.stringify(profileSectionContent(draftProfile, activeDevice)) !== JSON.stringify(profileSectionContent(savedProfile, activeDevice))
     : false;
   const allowedApolloTestIds = new Set((Array.isArray(capabilities.apolloTestStationIds) ? capabilities.apolloTestStationIds : []).map((stationId) => String(stationId || '').trim().toUpperCase()));
@@ -650,7 +705,11 @@ export default function UiProfilesPage({
 
   useEffect(() => {
     if (draftProfile?.id) draftCache.current.set(draftProfile.id, draftProfile);
-  }, [draftProfile]);
+    setProfileDraftsDirty(profiles.some(profile => {
+      const draft = draftCache.current.get(profile.id);
+      return draft && JSON.stringify(draft) !== JSON.stringify(profile);
+    }));
+  }, [draftProfile, profiles]);
 
   const selectProfile = (id) => {
     if (campaignDirty && !window.confirm('Discard unsaved campaign changes?')) return;
@@ -668,7 +727,6 @@ export default function UiProfilesPage({
   const loadProfiles = useCallback(async () => {
     const sequence = ++profileLoadSequenceRef.current;
     setLoading(true);
-    setSaveStatus(null);
     try {
       const payload = await profileRequest('uiProfile_list', {});
       if (sequence !== profileLoadSequenceRef.current) return;
@@ -677,12 +735,12 @@ export default function UiProfilesPage({
       const loadedClientIds = new Set(loadedProfiles.map((profile) => normalizeClientId(profile.clientId)));
       const testProfile = loadedProfiles.find((profile) => normalizeClientId(profile.clientId) === 'TEST');
       // Opening Profiles is read-only. Missing clients get an unsaved draft.
-      const newDrafts = clientOptions.filter((clientId) => !loadedClientIds.has(clientId)).map((clientId) => ({
+      const newDrafts = [...new Set([...clientOptions, ...(isAdmin && Array.isArray(payload?.clients) ? payload.clients : [])])].filter((clientId) => !loadedClientIds.has(clientId)).map((clientId) => ({
         ...createKioskUiProfileFromTemplate(clientId, testProfile), id: clientProfileDocumentId(clientId), version: 0,
       }));
       const nextProfiles = oneProfilePerClient([...loadedProfiles, ...newDrafts]).map((profile) => ({...profile, languages: normalizeKioskLanguages(profile.languages)}));
       setProfiles(nextProfiles);
-      const preferredClient = initialClientId || (initialSection && allStationsData.find((kiosk) => isProfileSectionTarget(kiosk, initialSection))?.info?.client);
+      const preferredClient = initialClientId || (initialSection && resolveProfileKiosks(allStationsData, payload.capabilities).find((kiosk) => isProfileSectionTarget(kiosk, initialSection))?.info?.client);
       const firstProfile = nextProfiles.find((profile) => profile.id === selectedProfileId)
         || nextProfiles.find((profile) => profile.clientId === normalizeClientId(preferredClient))
         || nextProfiles.find((profile) => profile.clientId === defaultProfileClientId) || nextProfiles[0];
@@ -696,6 +754,38 @@ export default function UiProfilesPage({
       if (sequence === profileLoadSequenceRef.current) setLoading(false);
     }
   }, [clientOptions, defaultProfileClientId, profileRequest]);
+
+  const createClientProfile = async clientId => {
+    let payload;
+    if (capabilities.clientProfileCreation === 1) {
+      payload = await profileRequest('uiProfile_createClient', {clientId});
+    } else {
+      // Compatibility for localhost and staged frontends using the previous
+      // profile service. Re-read before the legacy create so an existing
+      // client or normalized document-id collision cannot be overwritten.
+      const latest = await profileRequest('uiProfile_list', {});
+      const latestProfiles = Array.isArray(latest?.profiles) ? latest.profiles : [];
+      const normalizedClientId = normalizeClientId(clientId);
+      const profileId = clientProfileDocumentId(normalizedClientId);
+      const existingClientIds = new Set([
+        ...latestProfiles.map(profile => normalizeClientId(profile.clientId)),
+        ...(Array.isArray(latest?.clients) ? latest.clients.map(normalizeClientId) : []),
+      ]);
+      if (existingClientIds.has(normalizedClientId) || latestProfiles.some(profile => profile.id === profileId)) {
+        throw new Error('That client already exists. Choose it from the client list.');
+      }
+      const testProfile = latestProfiles.find(profile => normalizeClientId(profile.clientId) === 'TEST')
+        || profiles.find(profile => normalizeClientId(profile.clientId) === 'TEST');
+      if (!testProfile) throw new Error('The default TEST profile is unavailable. Restore it before creating a client.');
+      payload = await profileRequest('uiProfile_upsert', {
+        profile: {...createKioskUiProfileFromTemplate(normalizedClientId, testProfile), id: profileId, version: 0},
+      });
+    }
+    if (!payload?.profile) throw new Error('The server did not return the new client profile.');
+    const profile = {...payload.profile, languages: normalizeKioskLanguages(payload.profile.languages)};
+    setProfiles(previous => oneProfilePerClient([...previous.filter(item => item.id !== profile.id), profile]));
+    return profile;
+  };
 
   useEffect(() => {
     if (!canLoadUiEditor) {setLoading(false); return;}
@@ -790,9 +880,10 @@ export default function UiProfilesPage({
     } finally {setSaving(false);}
   };
 
-  const publishProfile = async (stationId = '') => {
+  const publishProfile = async (stationId = '', selectedOnly = false) => {
     if (!canPublish || busy) return;
-    const targets = stationId ? targetKiosks.filter((kiosk) => kiosk.stationid === stationId) : targetKiosks;
+    const targets = stationId ? targetKiosks.filter((kiosk) => kiosk.stationid === stationId) : selectedOnly ? selectedPublishKiosks : targetKiosks;
+    if (activeDevice === 'chargerentApp' && !appKioskPublishing && targets.length !== targetKiosks.length) return;
     if (!targets.length) return;
     setPublishingStationId(stationId);
     setPublishingAll(!stationId);
@@ -810,31 +901,19 @@ export default function UiProfilesPage({
       }
       setPublishedAtOverrides((previous) => ({...previous, ...Object.fromEntries(updated.map((kiosk) => [`${activeDevice}:${kiosk.stationid}`, kiosk.ui?.profileSections?.[activeDevice]?.appliedAt]))}));
       setSaveStatus({state: 'success', message: activeDevice === 'chargerentApp'
-        ? `${deviceLabel} published for ${profileClientId}. ${updated.length} enrolled app${updated.length === 1 ? '' : 's'} will download it while connected.`
+        ? `${deviceLabel} published to ${updated.map(kiosk => kiosk.stationid).join(', ')}. Awaiting kiosk confirmation.`
         : `${deviceLabel} update requested for ${updated.length} kiosk${updated.length === 1 ? '' : 's'}. Awaiting device confirmation.`});
     } catch (error) {
       setSaveStatus({state: 'error', message: error?.message || 'Could not publish profile.'});
     } finally {setPublishingStationId(''); setPublishingAll(false);}
   };
 
-  const changeStationBrand = async (kiosk, value) => {
-    if (busy || capabilities.stationBranding !== 1 || !hasStationScreen(kiosk)) return;
-    const brand = stationBrand(value);
-    const previous = stationBrand(kiosk.stationBrand).value;
-    if (brand.value === previous) return;
-    setSavingBrand({stationId: kiosk.stationid, value: brand.value});
+  const changeClientBrand = value => {
+    if (busy || !canUseProfileEditor || !isAdmin && profileClientId !== userClientId) return;
     try {
-      const payload = await profileRequest('uiProfile_setStationBrand', {
-        stationid: kiosk.stationid, stationBrand: brand.value, expectedStationBrand: previous,
-      });
-      if (payload?.kiosk?.stationid !== kiosk.stationid || payload.kiosk.stationBrand !== brand.value)
-        throw new Error('The server did not confirm this station brand. Reload before trying again.');
-      const base = stationBrand(allStationsData.find((station) => station.stationid === kiosk.stationid)?.stationBrand).value;
-      setStationBrandOverrides((current) => ({...current, [kiosk.stationid]: {value: brand.value, base}}));
-      setSaveStatus({state: 'success', message: `${kiosk.stationid} brand saved as ${brand.label}${previewMode ? ' in this preview' : '. The updated station app will refresh its owner background and Android wallpaper while connected'}.`});
-    } catch (error) {
-      setSaveStatus({state: 'error', message: error?.message || 'Could not save station brand.'});
-    } finally {setSavingBrand(null);}
+      saveClientStationBrandDraft(window.localStorage, clientBrandKey, value);
+      setClientBrandDrafts(previous => ({...previous, [clientBrandKey]: {value, error: false}}));
+    } catch {setClientBrandDrafts(previous => ({...previous, [clientBrandKey]: {value, error: true}}));}
   };
 
   const startApolloTest = async () => {
@@ -857,6 +936,18 @@ export default function UiProfilesPage({
     }
   };
 
+  const hasUnsavedWorkspace = stationDirtyCount > 0 || campaignDirty || profileDraftsDirty;
+  useEffect(() => {
+    if (!hasUnsavedWorkspace) return undefined;
+    const warn = event => {event.preventDefault(); event.returnValue = '';};
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [hasUnsavedWorkspace]);
+  const navigateSafely = (navigate, ...args) => {
+    if (hasUnsavedWorkspace && !window.confirm('Leave Client profiles and discard unsaved changes?')) return;
+    navigate?.(...args);
+  };
+
   const selectedSectionConfig = CONTENT_SECTIONS.find((section) => section.key === selectedSection) || CONTENT_SECTIONS[0];
   const localeValue = draftProfile?.languages?.locales?.[selectedLanguage] || {};
   const sectionValue = getNestedValue(localeValue, selectedSectionConfig.path, {});
@@ -870,24 +961,24 @@ export default function UiProfilesPage({
     return query ? fields.filter((field) => `${field.label} ${field.value}`.toLowerCase().includes(query)) : fields;
   }, [searchQuery, sectionValue, selectedSectionConfig.path]);
 
-  if (!isAdmin && canManageCampaigns && (!canUseUiEditor || activeDevice === 'campaigns')) return <ClientCampaignWorkspace {...{currentUser,allStationsData,initialClientId,onLogout,onNavigateToDashboard,onNavigateToAdmin,referenceTime,t}} request={campaignApi} listDevices={campaignDevices} onNavigateToUiEditor={canUseUiEditor && deviceSections.some(section => section.key !== 'campaigns') ? () => setDeviceSection(deviceSections.find(section => section.key !== 'campaigns').key) : undefined}/>;
+  if (!isAdmin && canManageCampaigns && (!canUseUiEditor || activeDevice === 'campaigns')) return <ClientCampaignWorkspace {...{currentUser,allStationsData,initialClientId,onLogout,onNavigateToDashboard,onNavigateToAdmin,referenceTime,t}} request={campaignApi} listDevices={campaignDevices} onNavigateToDashboard={() => navigateSafely(onNavigateToDashboard)} onNavigateToAdmin={() => navigateSafely(onNavigateToAdmin)} onLogout={() => navigateSafely(onLogout)} onNavigateToUiEditor={canUseUiEditor && deviceSections.some(section => section.key !== 'campaigns') ? () => setDeviceSection(deviceSections.find(section => section.key !== 'campaigns').key) : undefined}/>;
 
   if (!canUseUiEditor) {
     return <div className="min-h-screen bg-slate-100 p-6"><div className="mx-auto max-w-3xl rounded-2xl border border-red-200 bg-red-50 p-6 text-red-700">UI editor access is not enabled.</div></div>;
   }
 
-  if (!isDesktopViewport) {
+  if (!isDesktopViewport && !canUseStationEditor) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-100 p-6">
         <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
-          <PaintBrushIcon className="mx-auto h-10 w-10 text-cyan-700" />
+          <IdentificationIcon className="mx-auto h-10 w-10 text-cyan-700" aria-hidden="true" />
           <h1 className="mt-4 text-xl font-bold text-slate-900">Desktop required</h1>
           <p className="mt-2 text-sm leading-6 text-slate-500">Client profiles are available on desktop screens.</p>
           <DashboardPageActions
             className="mt-5"
-            onNavigateToDashboard={onNavigateToDashboard}
-            onNavigateToAdmin={onNavigateToAdmin}
-            onLogout={onLogout}
+            onNavigateToDashboard={() => navigateSafely(onNavigateToDashboard)}
+            onNavigateToAdmin={() => navigateSafely(onNavigateToAdmin)}
+            onLogout={() => navigateSafely(onLogout)}
             t={t}
           />
         </div>
@@ -898,21 +989,32 @@ export default function UiProfilesPage({
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
       <CommandStatusToast status={saveStatus} onDismiss={() => setSaveStatus(null)} />
+      {(showAssignStation || changeClientStation) && <AssignClientStationModal clientId={profileClientId} stations={profileStations}
+        station={changeClientStation} clients={profiles.map(profile => normalizeClientId(profile.clientId))}
+        onCreateClient={isAdmin ? createClientProfile : undefined}
+        request={profileRequest} onBusy={setStationBusy} onClose={() => {setShowAssignStation(false); setChangeClientStation(null);}} onAssigned={kiosk => {
+          updateStation(kiosk); stationDrafts.current.delete(kiosk.stationid); placeDrafts.current.delete(kiosk.stationid);
+          markStationDirty(`station:${kiosk.stationid}`, false); markStationDirty(`place:${kiosk.stationid}`, false);
+          setSelectedStationId(kiosk.stationid); setDeviceSection('stationSettings');
+          setSaveStatus({state: 'success', message: `${kiosk.stationid} assigned to ${normalizeClientId(kiosk.info?.client || kiosk.info?.clientId)}. Review and publish this client’s app content and campaigns.`});
+        }} />}
       <header className="bg-white shadow-sm">
         <div className="mx-auto flex max-w-screen-2xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
           <div>
             <h1 className="text-2xl font-bold text-gray-900">Client profiles</h1>
           </div>
           <DashboardPageActions
-            onNavigateToDashboard={onNavigateToDashboard}
-            onNavigateToAdmin={onNavigateToAdmin}
-            onLogout={onLogout}
+            onNavigateToDashboard={() => navigateSafely(onNavigateToDashboard)}
+            onNavigateToAdmin={() => navigateSafely(onNavigateToAdmin)}
+            onLogout={() => navigateSafely(onLogout)}
             t={t}
           />
         </div>
       </header>
 
-      <main className={`mx-auto grid max-w-[1600px] gap-5 px-4 py-5 sm:px-6 lg:grid-cols-[240px_minmax(0,1fr)] lg:px-8 ${activeDevice === 'kiosk' ? 'xl:grid-cols-[240px_minmax(0,1fr)_340px]' : ''}`}>
+      {loading ? <main role="status" aria-live="polite" aria-busy="true" className="mx-auto max-w-[1600px] px-4 py-5">
+        <LoadingSpinner t={() => 'Loading profile…'} />
+      </main> : <main className={`mx-auto grid max-w-[1600px] gap-5 px-4 py-5 sm:px-6 lg:grid-cols-[280px_minmax(0,1fr)] lg:px-8 ${activeDevice === 'kiosk' ? 'xl:grid-cols-[280px_minmax(0,1fr)_340px]' : ''}`}>
         <aside className="space-y-4">
           <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
             <div className="mb-2 px-1">
@@ -933,24 +1035,25 @@ export default function UiProfilesPage({
           </div>
           <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
             <div className="mb-2 flex items-center justify-between px-1">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">Matching kiosks</h2>
-              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-600">{targetKiosks.length}</span>
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">Assigned stations</h2>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-600">{matchingKiosks.length}</span>
             </div>
-            <div className="max-h-72 space-y-1.5 overflow-y-auto">
-              {targetKiosks.map((kiosk) => {
+            <div className="max-h-[65vh] space-y-3 overflow-y-auto">
+              {matchingKiosks.map((kiosk) => {
+                const editable = isClientWorkspaceStation(kiosk) && canEditClientStation(currentUser, kiosk);
+                const isTarget = targetKiosks.some(target => target.stationid === kiosk.stationid);
                 const online = isKioskOnline(kiosk, referenceTime);
                 const lastPublishedAt = publishedAtOverrides[`${activeDevice}:${kiosk.stationid}`] || kiosk.ui?.profileSections?.[activeDevice]?.appliedAt || (activeDevice === 'kiosk' ? kiosk.ui?.profileAppliedAt : '');
                 const isPublishing = publishingStationId === kiosk.stationid;
-                const brandSaving = savingBrand?.stationId === kiosk.stationid;
-                const brand = stationBrand(brandSaving ? savingBrand.value : kiosk.stationBrand);
                 return (
-                  <div key={kiosk.stationid} className="rounded-xl border border-slate-100 px-3 py-2.5">
+                  <div key={kiosk.stationid} data-station-card={kiosk.stationid} data-profile-target={isTarget ? activeDevice : undefined} className={`rounded-xl border px-3 py-3 ${activeDevice === 'stationSettings' && selectedStation?.stationid === kiosk.stationid ? 'border-cyan-500 bg-cyan-50/30 ring-1 ring-cyan-500' : 'border-slate-200 bg-white'}`}>
                     <div className="flex items-start justify-between gap-2">
                       <span className="min-w-0">
                         <span className="flex items-center gap-1.5">
+                          {isTarget && activeDevice === 'chargerentApp' && appKioskPublishing && <input type="checkbox" aria-label={`Select ${kiosk.stationid} for app publishing`} checked={selectedPublishKiosks.some(target => target.stationid === kiosk.stationid)} disabled={busy} onChange={event => togglePublishKiosk(kiosk.stationid, event.target.checked)} className="h-4 w-4 rounded border-slate-300 accent-cyan-700" />}
                           <button
                             type="button"
-                            onClick={() => onNavigateToDashboard(kiosk.stationid)}
+                            disabled={busy} onClick={() => navigateSafely(onNavigateToDashboard, kiosk.stationid)}
                             className="truncate text-left text-sm font-semibold text-cyan-700 transition hover:text-cyan-900 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2"
                             title={`Show ${kiosk.stationid} on the dashboard`}
                           >
@@ -958,9 +1061,9 @@ export default function UiProfilesPage({
                           </button>
                           <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${online ? 'bg-emerald-500' : 'bg-slate-300'}`} title={online ? 'Online' : 'Offline'} />
                         </span>
-                        <span className="block truncate text-[11px] text-slate-500">{kiosk.info?.location || kiosk.info?.place || 'No location'}</span>
+                        <span className="block truncate text-[11px] text-slate-500">{kiosk.info?.location || 'No location'}</span>
                       </span>
-                      {!['apollo', 'chargerentApp', 'campaigns'].includes(activeDevice) && <button
+                      {isTarget && (isProfileSection && !['apollo', 'chargerentApp'].includes(activeDevice) || activeDevice === 'chargerentApp' && appKioskPublishing) && <button
                         type="button"
                         onClick={() => publishProfile(kiosk.stationid)}
                         disabled={busy || !canPublish}
@@ -970,29 +1073,27 @@ export default function UiProfilesPage({
                         {isPublishing ? 'Publishing…' : 'Publish'}
                       </button>}
                     </div>
-                    {activeDevice !== 'campaigns' && hasStationScreen(kiosk) && <div className="mt-3 border-t border-slate-100 pt-2.5">
-                      <label className="block text-[11px] font-semibold text-slate-600" htmlFor={`station-brand-${kiosk.stationid}`}>Station owner brand</label>
-                      <div className="mt-1.5 flex items-center gap-2">
-                        <select id={`station-brand-${kiosk.stationid}`} aria-label={`Station brand for ${kiosk.stationid}`}
-                          value={brand.value} disabled={busy || capabilities.stationBranding !== 1}
-                          onChange={(event) => changeStationBrand(kiosk, event.target.value)}
-                          className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-800 disabled:opacity-50">
-                          {STATION_BRANDS.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
-                        </select>
-                        <img src={`${import.meta.env.BASE_URL}${brand.logo}`} alt={`${brand.label} logo`} className="h-6 w-16 object-contain" />
-                      </div>
-                      <div className="relative mt-2 aspect-[8/5] overflow-hidden rounded border border-slate-100"><StationBrandBackground brand={brand.value}/></div><p role="status" className="mt-1 text-[10px] text-slate-500">{brandSaving ? 'Saving brand…' : capabilities.stationBranding !== 1 ? 'Brand service update required.' : 'The app background and Android wallpaper follow this owner brand.'}</p>
-                    </div>}
-                    <p className="mt-2 text-xs font-medium text-slate-600">{getProfileDeviceTypes(kiosk).map((type) => PROFILE_SECTIONS.find(({key}) => key === type).label).join(' · ') || 'Hardware not specified'}</p>
+                    {editable ? <StationPlaceEditor station={kiosk} request={profileRequest} onUpdate={updateStation} onStatus={setSaveStatus} cache={placeDrafts} onDirty={markStationDirty} onBusy={setStationBusy} disabled={busy || capabilities.stationSettings !== 1} />
+                      : <p className="mt-2 text-xs text-slate-600">{kiosk.info?.place || 'No place set'}</p>}
+                    {editable && <StationLocationEditor station={kiosk} request={profileRequest} onUpdate={updateStation} onStatus={setSaveStatus} onDirty={markStationDirty} onBusy={setStationBusy}
+                      disabled={busy || capabilities.clientStationLocations !== 1} pricingEnabled={capabilities.clientStationPricingOverrides === 1} barcodeIntegrationControl={barcodeIntegrationControl} />}
+                    {isAdmin && isClientWorkspaceStation(kiosk) && <button type="button" aria-label={`Change client for ${kiosk.stationid}`}
+                      disabled={busy || capabilities.clientStationAssignment !== 1} onClick={() => setChangeClientStation(kiosk)}
+                      title={capabilities.clientStationAssignment !== 1 ? 'Client changes require the updated station service.' : `Move ${kiosk.stationid} to another client`}
+                      className="mt-3 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-cyan-500 hover:text-cyan-800 disabled:cursor-not-allowed disabled:opacity-40">Change client</button>}
+                    {kiosk.clientAssignment?.contentReviewRequired && <p className="mt-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-900">Transferred station · review app content and campaigns before publishing.</p>}
+                    {activeDevice === 'stationSettings' && !isClientWorkspaceStation(kiosk) && <p className="mt-2 text-[11px] text-slate-500">V1 · edit on dashboard</p>}
+                    <p className="mt-2 text-xs font-medium text-slate-600">{activeDevice === 'stationSettings' ? isClientWorkspaceStation(kiosk) ? kiosk.profileCapabilities?.chargerentApp ? 'App controlled kiosk' : 'V2 station' : 'V1 kiosk' : getProfileDeviceTypes(kiosk).map((type) => PROFILE_SECTIONS.find(({key}) => key === type).label).join(' · ') || 'Hardware not specified'}</p>
                     {isClientWide && <p className="mt-1 text-xs text-cyan-800">Client-wide profile</p>}
-                    <p className="mt-1 text-xs text-slate-500">{profileDeviceStatus(kiosk, activeDevice, savedProfile, publishedAtOverrides[`${activeDevice}:${kiosk.stationid}`])}</p>
-                    <p className="mt-2 text-[10px] font-medium text-slate-400">
+                    {isProfileSection && isTarget && <p className="mt-1 text-xs text-slate-500">{profileDeviceStatus(kiosk, activeDevice, savedProfile, publishedAtOverrides[`${activeDevice}:${kiosk.stationid}`])}</p>}
+                    {isProfileSection && isTarget && <p className="mt-2 text-[10px] font-medium text-slate-400">
                       Last published: {lastPublishedAt ? formatDateTime(lastPublishedAt) : 'Never'}
-                    </p>
+                    </p>}
                   </div>
                 );
               })}
-              {!targetKiosks.length && <p className="px-2 py-5 text-center text-sm text-slate-500">No matching kiosks for this section.</p>}
+              {!matchingKiosks.length && <p className="px-2 py-5 text-center text-sm text-slate-500">No stations assigned to this client.</p>}
+              {isAdmin && profileClientId && <button type="button" aria-label={`Add station to ${profileClientId}`} disabled={busy || capabilities.clientStationAssignment !== 1} onClick={() => setShowAssignStation(true)} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-dashed border-cyan-300 py-3 text-sm font-semibold text-cyan-800 hover:bg-cyan-50 disabled:opacity-40"><span className="text-xl leading-none">+</span> Add station</button>}
             </div>
           </div>
         </aside>
@@ -1001,20 +1102,22 @@ export default function UiProfilesPage({
           <div className="border-b border-slate-200 p-4 sm:p-5">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div><h2 className="text-lg font-bold text-slate-900">{profileClientId || 'Loading profile'} <span className="text-sm font-normal text-slate-500">· {deviceLabel}</span></h2>
-                <p className="mt-1 text-sm text-slate-500">{targetKiosks.length} matching kiosk{targetKiosks.length === 1 ? '' : 's'} · {(activeDevice === 'campaigns' ? campaignDirty : dirty) ? 'Unsaved changes' : 'No unsaved changes'}</p>
+                <p className="mt-1 text-sm text-slate-500">{targetKiosks.length} {activeDevice === 'stationSettings' ? 'editable station' : 'matching kiosk'}{targetKiosks.length === 1 ? '' : 's'} · {(activeDevice === 'campaigns' ? campaignDirty : dirty) ? 'Unsaved changes' : 'No unsaved changes'}</p>
               </div>
-              {activeDevice && activeDevice !== 'campaigns' && <div className="flex flex-wrap gap-2">
+              {isProfileSection && <div className="flex flex-wrap gap-2">
                 <button type="button" onClick={saveProfile} disabled={!canSave || busy || !dirty || Boolean(apolloFlowError)} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 disabled:opacity-40">{saving ? 'Saving…' : 'Save draft'}</button>
-                <button type="button" onClick={() => publishProfile()} disabled={!canPublish || busy} className="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40">{publishingAll || publishingStationId ? 'Publishing…' : `Publish ${deviceLabel} (${targetKiosks.length})`}</button>
+                {activeDevice === 'chargerentApp' && appKioskPublishing && <button type="button" onClick={() => publishProfile('', true)} disabled={!canPublish || busy || !selectedPublishKiosks.length} className="rounded-xl bg-cyan-700 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40">{publishingAll ? 'Publishing…' : `Publish selected (${selectedPublishKiosks.length})`}</button>}
+                <button type="button" onClick={() => publishProfile()} disabled={!canPublish || busy} className="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40">{publishingAll || publishingStationId ? 'Publishing…' : activeDevice === 'chargerentApp' ? `Publish all (${targetKiosks.length})` : `Publish ${deviceLabel} (${targetKiosks.length})`}</button>
               </div>}
             </div>
             {deviceSections.length > 0 && <nav className="mt-5 flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1" aria-label="Profile device sections">
               {deviceSections.map(({key, label}) => <button type="button" key={key} aria-pressed={activeDevice === key} disabled={busy} onClick={() => {if (campaignDirty && key !== activeDevice && !window.confirm('Discard unsaved campaign changes?')) return; setCampaignDirty(false); setDeviceSection(key); setApolloTestStationId(''); setApolloTestSession(null); setSaveStatus(null);}} className={`rounded-lg px-4 py-2.5 text-sm font-semibold ${activeDevice === key ? 'bg-white text-cyan-800 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}>{label}</button>)}
             </nav>}
             {previewMode && <p className="mt-4 rounded-lg bg-cyan-50 px-3 py-2 text-sm text-cyan-900">Local preview · sample kiosks. Saves stay in this preview; publishing is disabled.</p>}
-            {!loading && activeDevice && activeDevice !== 'campaigns' && !canSave && <p role="status" className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{!sectionAllowed ? 'Apollo editing requires administrator access.' : 'Preview available. Saving and publishing require the updated profile service.'}</p>}
+            {!loading && isProfileSection && !canSave && <p role="status" className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{!sectionAllowed ? 'Apollo editing requires administrator access.' : 'Preview available. Saving and publishing require the updated profile service.'}</p>}
             {activeDevice === 'apollo' && <p className="mt-3 text-sm text-slate-500">This is one client-wide flow for every matching Apollo kiosk. Publishing stays unavailable until the terminal connection is validated.</p>}
-            {activeDevice === 'chargerentApp' && <p className="mt-3 text-sm text-slate-500">This client-wide app profile controls the integrated Chargerent media and Stripe UI. Reader provisioning, pricing, and payment processing remain separate.</p>}
+            {activeDevice === 'chargerentApp' && <p className="mt-3 text-sm text-slate-500">Save a shared app draft for this client, then publish to one app-controlled kiosk, selected app kiosks, or all matching app kiosks.</p>}
+            {activeDevice === 'kiosk' && <p className="mt-3 text-sm text-slate-500">Applies to this client’s kiosks running the existing kiosk screen interface. App-controlled kiosks are managed in Chargerent app.</p>}
             {activeDevice === 'apollo' && <div className="mt-4 rounded-xl border border-cyan-200 bg-cyan-50 p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
@@ -1043,6 +1146,9 @@ export default function UiProfilesPage({
             </div>}
           </div>
           <fieldset disabled={busy || !sectionAllowed || loading} className="min-w-0 p-4 sm:p-5">
+            {activeDevice === 'stationSettings' && <ClientStationEditor readOnly={capabilities.clientStationSettings !== 1} fallbackKiosks={editableKiosks} clientId={profileClientId} membershipKey={editableKiosks.map(kiosk => `${kiosk.stationid}:${kiosk.clientAssignment?.version || 0}`).sort().join('|')} request={profileRequest} onUpdate={updateStation} onStatus={setSaveStatus} cache={stationDrafts} onDirty={markStationDirty} onBusy={setStationBusy} currentUser={currentUser} t={t} barcodeIntegrationControl={barcodeIntegrationControl} />}
+            {activeDevice === 'sierra' && (libraryIntegration.loading ? <p role="status">Loading Sierra settings…</p> : libraryIntegration.value && <LibrarySierraSettings key={`${profileClientId}:${libraryIntegration.loadSequence}`} clientId={profileClientId} integration={libraryIntegration} cache={sierraDrafts} onDirty={markStationDirty} />)}
+            {activeDevice === 'branding' && <StationBrandControl clientId={profileClientId} kiosks={matchingKiosks} value={selectedOwnerBrand} savedLocally={Boolean(clientBrandDraft.value)} error={clientBrandDraft.error} onChange={changeClientBrand} disabled={busy || !sectionAllowed} />}
             {activeDevice === 'campaigns' && profileClientId && (previewMode && !campaignApi ? <p>Campaign preview uses local sample data. Live campaign access is disabled in this preview.</p> : <ClientCampaigns key={profileClientId} clientId={profileClientId} kiosks={matchingKiosks} referenceTime={referenceTime} onStatus={setSaveStatus} onDirtyChange={setCampaignDirty} request={campaignApi} listDevices={campaignDevices} previewMode={previewMode}/>)}
             {!loading && !activeDevice && <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center">
               <h2 className="font-bold text-slate-900">No compatible profile sections</h2>
@@ -1050,22 +1156,28 @@ export default function UiProfilesPage({
             </div>}
             {activeDevice === 'chargerentApp' && draftProfile && (() => {
               const appProfile = readChargerentAppProfile(draftProfile);
-              const updateAppProfile = (value) => setDraftProfile((previous) => writeChargerentAppProfile(previous, value));
+              const updateAppProfile = (value) => {
+                const checkout = {...value.checkout}; delete checkout.touch;
+                setDraftProfile((previous) => writeChargerentAppProfile(previous, {...value, checkout}));
+              };
               return <div>
                 <div className="mb-5 rounded-xl border border-cyan-100 bg-cyan-50 p-4">
                   <h2 className="text-lg font-bold text-cyan-950">Chargerent integrated app</h2>
-                  <p className="mt-1 text-sm leading-6 text-cyan-900">Configure the client-facing checkout presentation here. The Campaigns tab turns checkout on or off and assigns media to this client’s kiosks.</p>
-                  <div className="mt-4">
-                    <div className="rounded-xl border border-cyan-200 bg-white p-3 text-sm text-slate-700">
-                      <span className="font-semibold">Checkout visibility</span>
-                      <p className="mt-1 text-xs leading-5 text-slate-500">Use the Checkout toggle in the Campaigns tab. This profile supplies the checkout design and sizing.</p>
-                    </div>
+                  <p className="mt-1 text-sm leading-6 text-cyan-900">Configure checkout visibility and design here. Use Campaigns to assign media.</p>
+                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                    <label className="flex items-start justify-between gap-4 rounded-xl border border-cyan-200 bg-white p-3 text-sm text-slate-700">
+                      <span><span className="font-semibold">Checkout visibility</span><span className="mt-1 block text-xs leading-5 text-slate-500">Show rental controls over the campaign media.</span></span>
+                      <input type="checkbox" role="switch" aria-label="Checkout visibility" checked={appProfile.checkout.enabled} disabled={!appKioskPublishing} onChange={event => updateAppProfile({...appProfile, checkout: {...appProfile.checkout, enabled: event.target.checked}})} className="mt-1 h-5 w-5 accent-cyan-700" />
+                    </label>
                   </div>
+                  <CheckoutMethodCards key={checkoutDraftKey} storageKey={checkoutDraftKey} kiosks={targetKiosks} disabled={busy || !sectionAllowed} />
+                  {!appKioskPublishing && <p role="status" className="mt-3 text-sm text-amber-900">Checkout controls and individual kiosk publishing require the updated app profile service.</p>}
                 </div>
                 <StripeProfileEditor value={appProfile.stripeUi} checkout={appProfile.checkout} onCheckoutChange={(checkout) => updateAppProfile({...appProfile, checkout})}
+                  listPreviewDevices={listPreviewDevices}
                   receiptPage={appProfile.receiptPage} onReceiptPageChange={receiptPage=>updateAppProfile({...appProfile,receiptPage})} receiptBrandName={profileClientId}
                   receiptPageServiceReady={capabilities.receiptPages === 1} receiptLogoFile={receiptLogoFiles[profileClientId] || null} onReceiptLogoFileChange={file=>setReceiptLogoFiles(previous=>({...previous,[profileClientId]:file}))} onReceiptLogoCheckingChange={setReceiptLogoChecking} receiptLogoUploadEnabled={isAdmin && !previewMode && capabilities.receiptPages === 1}
-                  previewStations={targetKiosks.map((kiosk) => String(kiosk.stationid || kiosk.stationId || '').trim().toUpperCase())} previewKiosks={targetKiosks} onChange={(stripeUi) => updateAppProfile({...appProfile, stripeUi})} disabled={busy || !sectionAllowed} />
+                  previewStations={targetKiosks.map((kiosk) => String(kiosk.stationid || kiosk.stationId || '').trim().toUpperCase())} previewKiosks={targetKiosks.map(kiosk => applyKioskPricingOverride({...kiosk, ...(selectedOwnerBrand ? {stationBrand: selectedOwnerBrand} : {}), ...(appProfile.checkout.touch === undefined || hasPricingTouchSetting(kiosk) ? {} : {pricing: {...kiosk.pricing, touch: appProfile.checkout.touch}})}))} onChange={(stripeUi) => updateAppProfile({...appProfile, stripeUi})} disabled={busy || !sectionAllowed} />
               </div>;
             })()}
             {isTerminal && draftProfile && <TerminalProfileEditor profile={draftProfile} section={activeDevice} language={selectedLanguage} onLanguageChange={setSelectedLanguage} onChange={setDraftProfile} disabled={busy || !sectionAllowed} allowEstablishedScreenRemoval={capabilities.apolloEstablishedScreenRemoval === 1} />}
@@ -1134,7 +1246,7 @@ export default function UiProfilesPage({
         {activeDevice === 'kiosk' && <aside className="space-y-4 lg:col-start-2 xl:col-start-auto">
           <div className="xl:sticky xl:top-24"><KioskPreview profile={draftProfile} language={selectedLanguage} previewScreen={previewScreen} onPreviewScreenChange={setPreviewScreen} onButtonToggle={(path, value) => !busy && updateUiSetting(path, value)} /></div>
         </aside>}
-      </main>
+      </main>}
     </div>
   );
 }

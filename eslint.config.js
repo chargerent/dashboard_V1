@@ -8,6 +8,7 @@ export default [
   {
     ignores: [
       "dist/**",
+      "dist-demos/**",
       "tmp/**",
       ".codex-tmp/**",
       "output/**",

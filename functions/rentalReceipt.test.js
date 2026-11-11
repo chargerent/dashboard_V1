@@ -14,7 +14,7 @@ test("CTF7 receipts require correlated physical proof for the same ASCII bank, m
   for (const change of [{vendState: "verification_pending"}, {rentalSlotid: 2}, {chargerid: "FAN000000099"},
     {vendConfirmationSource: "raw_aa"}, {vendAttempts: []}]) assert.equal(physicalVendProven({...rental, ...change}), false);
 });
-const rentalFixture = (extra = {}) => ({transactionid: "tx-apollo-8012", rawid: "raw-order-44", gateway: "APOLLO", status: "rented", rentalStationid: "FR8012", rentalModuleid: "mod-12", rentalSlotid: 4, chargerid: 123, rentalTime: START, currency: "EUR", paymentResolution: "captured", paymentAmountCents: 3000, rentalEvents: [{eventtype: "vend_succeeded", occurredat: START, moduleid: "mod-12", slotnumber: 4, chargerid: 123}], email: "PRIVATE", phone: "PRIVATE", clientSecret: "PRIVATE", ...extra});
+const rentalFixture = (extra = {}) => ({transactionid: "tx-apollo-8012", rawid: "raw-order-44", gateway: "APOLLO", status: "rented", rentalStationid: "FR8012", rentalModuleid: "mod-12", rentalSlotid: 4, chargerid: 123, rentalTime: START, currency: "EUR", paymentResolution: "captured", paymentAmountCents: 3000, rentalEvents: [{eventtype: "vend_succeeded", occurredat: START, moduleid: "mod-12", slotnumber: 4, chargerid: 123}], email: "PRIVATE", phone: "PRIVATE", guestPhone: "PRIVATE", guestPhoneMasked: "PRIVATE", clientSecret: "PRIVATE", ...extra});
 function fixture() {
   let rental = rentalFixture();
   const reads = [];
@@ -66,6 +66,16 @@ test("Stripe card hold receipt ignores Google settlement markers without a proce
 });
 
 const STRIPE_PI = "pi_receipt8012";
+test('local receipt projects the existing transaction identity without replacing the full signed-link ID', () => {
+  const localTransactionId = '798ea2ba-ef05-4ab6-83bc-a17b2c3d4e5f';
+  const rental = rentalFixture({gateway:'STRIPE', billingOwner:'local_station_v1', localTransactionId,
+    transactionid:STRIPE_PI, paymentIntentId:STRIPE_PI});
+  const value = projectReceipt({rental, rentalId:STRIPE_PI});
+  assert.equal(value.transactionId, STRIPE_PI); assert.equal(value.localTransactionId, localTransactionId);
+  assert.equal(Object.hasOwn(value, 'supportReference'), false);
+  assert.equal(Object.hasOwn(projectReceipt({rental:{...rental, localTransactionId:'bad/id'}, rentalId:STRIPE_PI}), 'localTransactionId'), false);
+  assert.equal(Object.hasOwn(projectReceipt({rental:{...rental, billingOwner:'amazon_v2'}, rentalId:STRIPE_PI}), 'localTransactionId'), false);
+});
 const CURRENT_ACCOUNT = "acct_1QzXNuFbME8ycpjP";
 const PREVIOUS_ACCOUNT = "acct_1QxiPrevious";
 function stripeContext(patch = {}, interactionPatch = {}) {
@@ -260,4 +270,87 @@ test("signed receipts use only their rental client's published receipt page afte
   records.get('uiProfiles/client-a').publishedSections.chargerentApp.value.receiptPage.logo.url='javascript:alert(1)';
   const fallback=await service.read(link.transactionId,key);
   assert.equal(fallback.page,undefined);assert.equal(fallback.payment.upfrontCents,3000,'invalid presentation must not break the receipt');
+});
+
+test('receipt branding uses the kiosk pinned publication and rejects a release from another client', async () => {
+  const {defaultReceiptPage} = await import('./receiptPageProfile.mjs');
+  const page = defaultReceiptPage();
+  page.locales.en.returnedTitle = 'Kiosk-specific receipt';
+  const desired = {profileId: 'client-a', profileVersion: 7, releaseId: 'client-a-7'};
+  const records = new Map([
+    ['kiosks/station', {stationid: 'FR8012', info: {client: 'CLIENT A'}, ui: {profileSections: {chargerentApp: desired}}}],
+    ['uiProfiles/client-a', {clientId: 'CLIENT A', publishedSections: {chargerentApp: {value: {receiptPage: defaultReceiptPage()}}}}],
+    ['uiProfileAppReleases/client-a-7', {clientId: 'CLIENT A', profileId: 'client-a', profileVersion: 7, value: {receiptPage: page}}],
+  ]);
+  const snapshot = path => ({id: path.split('/').at(-1), exists: records.has(path), data: () => records.get(path)});
+  const db = {collection(name) {return {doc: id => ({get: async () => snapshot(`${name}/${id}`)}), where(field, op, value) {assert.equal(op, '=='); return {limit: max => ({get: async () => ({docs: [...records.keys()].filter(path => path.startsWith(name + '/') && records.get(path)[field] === value).slice(0, max).map(snapshot)})})};}};}};
+  const store = createFirestoreReceiptStore(db);
+  const rental = rentalFixture({clientId: 'CLIENT A'});
+  assert.equal((await store.getContext(rental)).receiptPage.locales.en.returnedTitle, 'Kiosk-specific receipt');
+  records.get('uiProfileAppReleases/client-a-7').clientId = 'OTHER';
+  assert.equal((await store.getContext(rental)).receiptPage, null);
+});
+
+test('a released manual authorization keeps its hold label after return', () => {
+  const rental = rentalFixture({gateway:'STRIPE', status:'returned', returnTime:END, gatewayoptions:'FULLPRICE', paymentResolution:'released'});
+  const receipt = projectReceipt({rental, rentalId:'rental-doc', paymentObservation:{source:'stripe', state:'settled', finalChargeCents:0, refundedCents:0, releasedCents:3000}});
+  assert.equal(receipt.payment.upfrontKind,'hold'); assert.equal(receipt.payment.releasedCents,3000); assert.equal(receipt.payment.finalChargeCents,0);
+});
+
+test('short reference is projected for both local and server-created rentals without changing signed identity', () => {
+  const rental = rentalFixture({customerReference:'R1234567'});
+  assert.equal(projectReceipt({rental, rentalId:'old-key'}).customerReference, 'R1234567');
+  delete rental.customerReference;
+  assert.equal(projectReceipt({rental, rentalId:'old-key', interaction:{customerReference:'R1234568'}}).customerReference, 'R1234568');
+  assert.equal(Object.hasOwn(projectReceipt({rental, rentalId:'old-key'}), 'customerReference'), false);
+});
+
+test('prepared reference link stays stable before upload, through physical proof, return and settlement', async () => {
+  let saved = null, reads = 0;
+  const store = {getRental: async () => null, getRentalByCustomerReference: async reference => {
+    reads++; assert.equal(reference,'R1234567');return saved;
+  }};
+  const service=createReceiptService({store,signingKey:'prepared-receipt-fixture-key-at-least-32-bytes',publicBaseUrl:'https://chargerentstations.com/media-kiosk'});
+  const link=service.prepareReference('R1234567'), key=new URL(link.receiptUrl).searchParams.get('key');
+  const pending=await service.read(link.transactionId,key);
+  assert.equal(pending.status,'syncing');assert.equal(pending.customerReference,'R1234567');
+  assert.equal(Object.hasOwn(pending,'rentedAt'),false);assert.equal(Object.hasOwn(pending.payment,'upfrontCents'),false);
+  saved={rentalId:'rental-live-1',rental:rentalFixture({customerReference:'R1234567'})};
+  assert.deepEqual(service.link(saved),link);
+  const active=await service.read('R1234567',key);assert.equal(active.status,'renting');assert.equal(active.transactionId,'R1234567');
+  saved.rental.status='returned';saved.rental.returnTime=END;
+  assert.equal((await service.read('R1234567',key)).status,'returned');assert.deepEqual(service.link(saved),link);
+  const before=reads;
+  await assert.rejects(service.read('R1234568',key),{status:404});
+  await assert.rejects(service.read('R1234567',key.replace(/.$/,key.endsWith('A')?'B':'A')),{status:404});
+  assert.equal(reads,before,'Invalid capabilities cannot read the rental store');
+  saved.rental.vendState='requested';saved.rental.rentalEvents=[];
+  await assert.rejects(service.read('R1234567',key),{status:404});
+});
+
+test('reference receipt lookup refuses duplicate rental mappings', async () => {
+  const {FakeDb}=require('./testsupport/ctf7FakeDb');const db=new FakeDb();
+  db.rows.set('rentals/a',{customerReference:'R1234567'});db.rows.set('rentals/b',{customerReference:'R1234567'});
+  const store=createFirestoreReceiptStore(db);
+  await assert.rejects(store.getRentalByCustomerReference('R1234567'),{status:404});
+  assert.equal(await store.getRentalByCustomerReference('R1234568'),null);
+});
+
+test('legacy receipts without clientId retain the original station and pinned page after a guarded transfer', async () => {
+  const {defaultReceiptPage} = await import('./receiptPageProfile.mjs');
+  const page = defaultReceiptPage(); page.locales.en.returnedTitle = 'Original client receipt';
+  const original = {info: {client: 'FIRST', location: 'Original venue'}, ui: {profileSections: {chargerentApp: {profileId: 'first', profileVersion: 1, releaseId: 'first-1'}}}};
+  const rows = new Map([
+    ['kiosks/provision-a', {stationid: 'FR8012', provisionid: 'provision-a', info: {client: 'SECOND', location: 'New venue'}, ui: {}, clientAssignment: {version: 1, assignedAt: '2026-10-22T01:00:00.000Z'}}],
+    ['kioskClientAssignments/provision-a', {history: [{changedAt: '2026-10-22T01:00:00.000Z', ...original}]}],
+    ['users/first', {clientId: 'FIRST', role: 'user', name: 'Original client'}],
+    ['uiProfiles/first', {clientId: 'FIRST'}],
+    ['uiProfileAppReleases/first-1', {clientId: 'FIRST', profileId: 'first', profileVersion: 1, value: {receiptPage: page}}],
+  ]);
+  const snapshot = path => ({id: path.split('/').at(-1), exists: rows.has(path), data: () => rows.get(path)});
+  const db = {collection(name) {return {doc: id => ({get: async () => snapshot(`${name}/${id}`)}), where(field, _operator, value) {return {limit: max => ({get: async () => ({docs: [...rows.keys()].filter(path => path.startsWith(name + '/') && rows.get(path)[field] === value).slice(0, max).map(snapshot)})})};}};}};
+  const context = await createFirestoreReceiptStore(db).getContext(rentalFixture());
+  assert.equal(context.client.name, 'Original client'); assert.equal(context.station.info.location, 'Original venue');
+  assert.equal(context.receiptPage.locales.en.returnedTitle, 'Original client receipt');
+  assert.equal(rows.get('kiosks/provision-a').info.client, 'SECOND');
 });

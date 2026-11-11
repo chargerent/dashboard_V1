@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {calculateRateArray} from '../src/utils/kioskPricing.js';
+import {calculateRateArray,eventCompPricing} from '../src/utils/kioskPricing.js';
+import {checkoutMethodsForStation} from '../src/utils/checkoutMethods.js';
 import {checkoutHowItWorks,howItWorksOfferFromKiosk} from '../src/integrated-media/howItWorks.js';
 
 const basePricing={authamount:2,dailyprice:5,buyprice:30,initialperiod:3,overdue:4,taxrate:0,currency:'FR'};
@@ -10,6 +11,18 @@ const leaseFourDays=[
   {time:4320,price:10},
   {time:5760,price:15},
 ];
+
+test('Event Comp retains Event Simple rates and card checkout while disabling offline collection',()=>{
+  const pricing=eventCompPricing({...basePricing,text:'EVENT - SIMPLE',rate:leaseFourDays,
+    phoneCheckout:true,cardCheckout:true,stripeOfflinePayments:true,offline:false});
+  assert.deepEqual(calculateRateArray(pricing),leaseFourDays);
+  assert.deepEqual(checkoutMethodsForStation(pricing),['card']);
+  for(const key of ['authamount','dailyprice','buyprice','taxrate'])assert.equal(pricing[key],basePricing[key]);
+  assert.equal(pricing.offline,false);
+  assert.equal(pricing.phoneCheckout,false);
+  assert.equal(pricing.cardCheckout,true);
+  assert.equal(pricing.stripeOfflinePayments,false);
+});
 
 test('Event Simple and Lease Simple Daily have the same first free day and subsequent daily totals',()=>{
   for(const plan of ['EVENT - SIMPLE','LEASE - SIMPLE DAILY']){

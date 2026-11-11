@@ -311,7 +311,7 @@ const CreateClientForm = ({ clients, onCreate, onCancel, t, featuresList, comman
       <span className="text-sm font-medium text-gray-700 capitalize">{label.replace(/_/g, ' ')}</span>
       <label className={`flex shrink-0 items-center ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
         <div className="relative">
-          <input type="checkbox" className="sr-only" checked={!!isChecked} onChange={e => !disabled && onChange(e.target.checked)} disabled={disabled} />
+          <input type="checkbox" aria-label={t(label).replace(/_/g, ' ')} className="sr-only" checked={!!isChecked} onChange={e => !disabled && onChange(e.target.checked)} disabled={disabled} />
           <div className={`block w-10 h-6 rounded-full transition ${isChecked ? (disabled ? 'bg-blue-300' : 'bg-blue-600') : 'bg-gray-300'}`}></div>
           <div className={`dot absolute left-1 top-1 bg-white w-4 h-4 rounded-full transition-transform ${isChecked ? 'translate-x-4' : ''}`}></div>
         </div>

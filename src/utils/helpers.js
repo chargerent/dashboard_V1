@@ -285,7 +285,7 @@ const normalizeWifiModuleId = (value) => (
     String(value || '').trim().replace(/^1000/, '')
 );
 
-export const resolveModuleWifiStatus = (kiosk, moduleId) => {
+export const resolveModuleWifiStatus = (kiosk, moduleId, controllerWifi) => {
     const observedByModule = isPlainObject(kiosk?.observedWifiByModule)
         ? kiosk.observedWifiByModule
         : {};
@@ -296,6 +296,8 @@ export const resolveModuleWifiStatus = (kiosk, moduleId) => {
             normalizeWifiModuleId(observedModuleId) === normalizedRequestedModuleId
         ))?.[1];
     const reportedSsid = String(observedEntry?.ssid || '').trim();
+    if (!reportedSsid && controllerWifi) return controllerWifi;
+
     const configuredSsid = String(kiosk?.wifi?.name || kiosk?.wifi?.ssid || '').trim();
     const rawSignalDbm = observedEntry?.signalDbm;
     const signalDbm = rawSignalDbm == null || rawSignalDbm === ''
@@ -497,6 +499,9 @@ export const normalizeKioskData = (kiosks) => {
         return {
             stationid: kiosk.stationid,
             stationBrand: stationBrand(kiosk.stationBrand).value,
+            clientAssignment: kiosk.clientAssignment || null,
+            clientSettingsOverrides: kiosk.clientSettingsOverrides || {},
+            profileCapabilities: kiosk.profileCapabilities || {},
             provisionid: kiosk.provisionid,
             hardware,
             info: {
@@ -551,19 +556,22 @@ export const normalizeKioskData = (kiosks) => {
             terminalState: kiosk.terminalState || kiosk.terminalstate || null,
             terminalStateOccurredAt: kiosk.terminalStateOccurredAt || kiosk.terminalstateoccurredat || null,
             activity: kiosk.activity || null,
+            localCheckout: kiosk.localCheckout || null,
+            localController: kiosk.localController || null,
+            localHeartbeatAt: kiosk.localHeartbeatAt || null,
             lastUpdated,
             lastSeen: kiosk.lastSeen || null,
             active: kiosk.active !== false,
             enabled: kiosk.enabled !== false,
             rentalsValidated: kiosk.rentalsValidated === true,
-            count: hardware.type === 'CTF7' ? (kiosk.rentalsValidated === true && kiosk.active === true && kiosk.enabled !== false && !kiosk.disabled ? Number(kiosk.count || 0) : 0) : hasOperationallyDisabledModule
+            count: hardware.checkoutExecution === 'local' && (kiosk.enabled === false || kiosk.disabled) ? 0 : hardware.type === 'CTF7' ? (kiosk.rentalsValidated === true && kiosk.active === true && kiosk.enabled !== false && !kiosk.disabled ? Number(kiosk.count || 0) : 0) : hasOperationallyDisabledModule
                 ? derivedCount
                 : Number.isFinite(kioskCount) ? kioskCount : derivedCount,
             ngrok: !!kiosk.ngrok,
             ssh: !!kiosk.ssh,
             fversion: kiosk.fversion,
             uiVersion: kiosk.ui?.version || kiosk.uiVersion || kiosk.uiversion,
-            disabled: kiosk.disabled,
+            disabled: hardware.checkoutExecution === 'local' && kiosk.enabled === false ? true : kiosk.disabled,
             status: kiosk.status,
             isNewSchema,
         };

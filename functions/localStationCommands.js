@@ -9,23 +9,64 @@ function operatorAllowed(auth, kiosk, action) {
   const scoped = client && [kiosk.info?.client, kiosk.info?.clientId, kiosk.info?.rep]
     .some(value => String(value || '').trim().toUpperCase() === client);
   const permissions = auth?.profile?.commands || auth?.profile?.Commands || {};
-  const permission = action === 'check' ? (permissions.update || permissions.check) :
+  const permission = ['enable', 'disable'].includes(action) ? permissions.disable :
+    ['reload ui', 'recover reader', 'exit app'].includes(action) ? permissions.reload : action === 'check' ? (permissions.update || permissions.check) :
     permissions[action === 'eject count' ? 'eject_multiple' : 'eject'];
   return Boolean(scoped && permission === true);
 }
 function createLocalStationCommands({db, now = Date.now}) {
   const commands = db.collection('localStationCommands');
+  async function saveRentalAvailability(input, auth, provisionId) {
+    return db.runTransaction(async tx => {
+      const kioskRef = db.collection('kiosks').doc(provisionId), ref = commands.doc(input.requestId);
+      const current = await tx.get(kioskRef), previous = await tx.get(ref);
+      const kiosk = current.data();
+      if (!current.exists || kiosk.stationid !== input.stationid) fail('Station assignment changed. Reload before changing rentals.');
+      if (!operatorAllowed(auth, kiosk, input.action)) throw new KioskTerminalError(403, 'command-access', 'Not allowed to control this station.');
+      localHardware(kiosk);
+      const fingerprint = JSON.stringify({stationId: kiosk.stationid, provisionId, action: input.action});
+      const existing = previous.data();
+      if (existing) {
+        if (existing.fingerprint !== fingerprint) fail('Command identity was reused.');
+        // A delayed retry must not undo a newer Enable/Disable request.
+        return {...existing, kiosk: {stationid: kiosk.stationid, enabled: kiosk.enabled !== false, disabled: Boolean(kiosk.disabled)}};
+      }
+      const enabled = input.action === 'enable', patch = {enabled, disabled: !enabled};
+      const timestamp = new Date(now()).toISOString();
+      const result = {id: input.requestId, stationId: kiosk.stationid, provisionId, action: input.action,
+        targets: [], state: 'completed', fingerprint, requestedBy: auth?.uid || null,
+        createdAt: timestamp, completedAt: timestamp,
+        message: `Rental setting saved for ${kiosk.stationid}. The station applies it at its next online sync (normally within 30 seconds).`};
+      // Keep inventory, installation authority, payments and return reporting intact.
+      tx.update(kioskRef, patch);
+      tx.create(ref, result);
+      return {...result, kiosk: {stationid: kiosk.stationid, ...patch}};
+    });
+  }
   async function queue(input, auth) {
     if (!/^[A-Za-z0-9_-]{8,120}$/.test(input.requestId || '')) fail('Invalid command identity.');
     const snapshot = await db.collection('kiosks').where('stationid', '==', input.stationid).limit(2).get();
     if (snapshot.size !== 1) fail('Station is not uniquely assigned.');
     const kiosk = snapshot.docs[0].data(), provisionId = snapshot.docs[0].id;
+    // This is a persisted rental setting, not a command for the Android app to execute.
+    // Save it even when the controller is offline or finishing a checkout.
+    if (['enable', 'disable'].includes(input.action)) return saveRentalAvailability(input, auth, provisionId);
     const hardware = localHardware(kiosk), topology = localTopology(kiosk, {moduleId: kiosk.modules?.[0]?.id});
     if (kiosk.hardware.billingOwner !== OWNER || !kiosk.online || now() - millis(kiosk.localHeartbeatAt) > 45000) fail('Local controller heartbeat is stale.');
-    if (kiosk.localController?.pending) fail('The local controller is reserved by a checkout.');
+    // Queueing is only admission. The app must stop idle collection, confirm the
+    // unused payment cancellation, and recheck the durable reservation before a motor command.
     const action = input.action;
+    if (action === 'exit app' && kiosk.localController?.appExit !== true) fail('Install the updated kiosk app and open it before using Exit app.');
+    if (action === 'exit app' && input.confirmed !== true) fail('Confirm exiting the kiosk app.');
+    if (action === 'recover reader' && kiosk.localController?.readerRecovery !== true) fail('Install the updated kiosk app before recovering the card reader.');
+    if (action === 'recover reader' && input.confirmed !== true) fail('Confirm card reader recovery.');
+    if (action === 'reload ui' && kiosk.localController?.transactionFlowReset !== true) {
+      fail('Install the updated kiosk app before reloading the transaction flow.');
+    }
+    if (action !== 'reload ui' && kiosk.localController?.pending && !(kiosk.localController.maintenanceHandoff === true &&
+        kiosk.localController.idleCardCollection === true)) fail('The local controller is reserved by a checkout.');
     if (!operatorAllowed(auth, kiosk, action)) throw new KioskTerminalError(403, 'command-access', 'Not allowed to control this station.');
-    if (!['check', 'eject', 'eject slot', 'eject specific', 'eject all', 'eject module', 'eject full', 'eject empty', 'eject count', 'eject locked manual', 'eject locked auto'].includes(action)) {
+    if (!['recover reader', 'reload ui', 'exit app', 'check', 'eject', 'eject slot', 'eject specific', 'eject all', 'eject module', 'eject full', 'eject empty', 'eject count', 'eject locked manual', 'eject locked auto'].includes(action)) {
       fail('This operation is not supported by local control.');
     }
     let targets = [];
@@ -41,7 +82,7 @@ function createLocalStationCommands({db, now = Date.now}) {
       if (action === 'eject locked auto' && !slot.abnormal && !slot.quarantined) return;
       targets.push({board: topology.aggregate ? Math.floor((position - 1) / hardware.slotsPerBoard) + 1 : index + 1, slot: topology.aggregate ? (position - 1) % hardware.slotsPerBoard + 1 : position, chargerId: sn, moduleId: String(module.id || module.moduleid)});
     }));
-    if (action === 'check') targets = [];
+    if (['check', 'reload ui', 'recover reader', 'exit app'].includes(action)) targets = [];
     else if (!targets.length) fail('No matching charger is present.');
     if (action === 'eject count') targets = targets.slice(0, Math.min(100, Math.max(1, Number(input.slotid) || 1)));
     const command = {id: input.requestId, stationId: kiosk.stationid, provisionId, action, targets, state: 'queued',

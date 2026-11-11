@@ -2,20 +2,31 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    function dashboardSessionAllowed() {
+      let profile = /databases/$(database)/documents/users/$(request.auth.uid);
+      let privateState = /databases/$(database)/documents/dashboardMfaPrivate/$(request.auth.uid);
+      let policy = exists(profile) ? get(profile).data.get('loginMfa', {}) : {};
+      return (exists(profile) || !exists(privateState)) && (policy.get('required', false) != true || (
+        policy.get('version', null) is string &&
+        request.auth.token.firebase.sign_in_provider == 'custom' &&
+        request.auth.token.get('dashboardMfaVersion', '') == policy.version
+      ));
+    }
+
     function isAdmin() {
-      return request.auth != null && (
-        request.auth.token.role == 'admin' ||
-        request.auth.token.username == 'chargerent'
+      return request.auth != null && dashboardSessionAllowed() && (
+        request.auth.token.get('role', '') == 'admin' ||
+        request.auth.token.get('username', '') == 'chargerent'
       );
     }
 
     function hasClientScope() {
-      return request.auth != null && request.auth.token.clientId is string &&
+      return request.auth != null && dashboardSessionAllowed() && request.auth.token.clientId is string &&
         request.auth.token.clientId.size() > 0;
     }
 
     function isPartner() {
-      return request.auth != null && request.auth.token.role == 'partner';
+      return request.auth != null && request.auth.token.get('role', '') == 'partner';
     }
 
     function canReadKioskData(data) {
@@ -54,10 +65,16 @@ service cloud.firestore {
       );
     }
 
+    function isWithinClientOwnership(data) {
+      let access = get(/databases/$(database)/documents/kioskAccess/$(data.rentalStationid)).data;
+      return isPartner() || !('rentalSince' in access) ||
+        data.rentalTime >= access.rentalSince;
+    }
+
     // Profiles are server-written. A signed-in user can only read their own
     // profile; administrators receive their role through immutable Auth claims.
     match /users/{uid} {
-      allow read: if request.auth != null && (request.auth.uid == uid || isAdmin());
+      allow read: if request.auth != null && dashboardSessionAllowed() && (request.auth.uid == uid || isAdmin());
       allow write: if false;
     }
 
@@ -157,6 +174,9 @@ service cloud.firestore {
 
     // Station-to-owner projections let rental documents be authorized without
     // assuming that a kiosk document ID is the same as its station ID.
+    match /kioskClientAssignments/{docId} { allow read, write: if false; }
+    match /clientStationSettings/{clientId} { allow read, write: if false; }
+
     match /kioskAccess/{stationId} {
       allow read, write: if false;
     }
@@ -164,23 +184,29 @@ service cloud.firestore {
     match /rentals/{docId} {
       allow read: if request.auth != null && (
         isAdmin() ||
-        (resource.data.rentalStationid is string && canReadStation(resource.data.rentalStationid))
+        (resource.data.rentalStationid is string && canReadStation(resource.data.rentalStationid) && isWithinClientOwnership(resource.data))
       );
       allow write: if false;
     }
 
+    match /phoneCheckoutSessions/{docId} { allow read, write: if false; }
+    match /phoneCheckoutBorrows/{docId} { allow read, write: if false; }
+    match /phoneCheckoutRateLimits/{docId} { allow read, write: if false; }
+    match /phoneCheckoutMessages/{docId} { allow read, write: if false; }
+    match /clientRentalMessaging/{docId} { allow read, write: if false; }
+
     match /rentalDashboardStats/{stationId} {
-      allow read: if request.auth != null && (isAdmin() || canReadStation(stationId));
+      allow read: if request.auth != null && (isAdmin() || (canReadStation(stationId) && (isPartner() || !('rentalSince' in get(/databases/$(database)/documents/kioskAccess/$(stationId)).data))));
       allow write: if false;
     }
 
     match /rentalDashboardMeta/{docId} {
-      allow read: if request.auth != null;
+      allow read: if request.auth != null && dashboardSessionAllowed();
       allow write: if false;
     }
 
     match /server/{docId} {
-      allow read: if request.auth != null;
+      allow read: if request.auth != null && dashboardSessionAllowed();
       allow write: if false;
     }
 
@@ -298,6 +324,9 @@ service cloud.firestore {
       allow read: if isAdmin() &&
         !collection.matches('ctf7.*') &&
         collection != 'workspaceProvisioning' &&
+        collection != 'dashboardMfaPrivate' &&
+        collection != 'kioskClientAssignments' &&
+        collection != 'clientStationSettings' &&
         collection != 'chargeDropsAgreements' &&
         collection != 'chargeDropsAgreementChallenges' &&
         collection != 'chargeDropsPartnerNotifications' &&
@@ -306,6 +335,9 @@ service cloud.firestore {
         collection != 'regionalPartnerAgreementChallenges' &&
         collection != 'accounting' &&
         collection != 'phoneDeviceEnrollments' &&
+        !collection.matches('kioskSetup.*') &&
+        !collection.matches('phoneCheckout.*') &&
+        collection != 'clientRentalMessaging' &&
         collection != 'apolloQrCredentials';
       allow write: if false;
     }

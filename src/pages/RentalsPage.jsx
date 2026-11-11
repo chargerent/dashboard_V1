@@ -1,3 +1,4 @@
+import {stationRentalScopes} from '../utils/clientStationWorkspace.js';
 import {stripeOfflineRefundId, stripeOfflineAmountPending} from '../utils/stripeOfflinePayments.js';
 // src/pages/RentalsPage.jsx
 
@@ -13,23 +14,26 @@ import {
     where,
     doc,
 } from 'firebase/firestore';
-import {
-    CheckCircleIcon,
-    ChevronDownIcon,
-    ClockIcon,
-    ExclamationTriangleIcon,
-    InformationCircleIcon,
-} from '@heroicons/react/24/outline';
 import { formatDateTime, formatDuration, formatDate } from '../utils/dateFormatter';
 import { normalizeText, textEquals, textIncludes } from '../utils/text';
 import {
+    applyRefundConfirmationToRental,
+    applyRefundConfirmationToRentals,
     formatRentalChargeAmount,
     hasRefundRequest,
+    isFailedRefundStatus,
+    isPendingRefundStatus,
+    isRecognizedRefundStatus,
     isReturnedRentalStatus,
     isSuccessfulRefundStatus,
-    normalizeRefundStatus,
     rentalMatchesRefundConfirmation,
     replaceLoadedRentalDocument,
+    rentalGuestIdentity,
+    rentalPhoneSearchValue,
+    isReturnedAfterPurchaseCutoff,
+    rentalCardStatus,
+    resolveRefundConfirmationStatus,
+    resolveRentalRefundStatus,
 } from '../utils/rentals.js';
 import {
     buildRentalFilterQueryStreams,
@@ -39,23 +43,29 @@ import {
     rentalMatchesActiveFilters,
     rentalMatchesSearchTerm,
 } from '../utils/rentalQueryFilters.js';
+import RentalProcessLog from '../components/Dashboard/RentalProcessLog.jsx';
+import {firstPresent, formatTransactionId, hasAttemptSucceeded, normalizeRentalStatusKey, resolveCopyTransactionId, resolveDisplayTransactionId, safeToDate} from '../utils/rentalProcessLog.js';
+import {resolveRentalTerminalType} from '../utils/rentalTerminalType.js';
+import {rentalLibraryBarcode} from '../utils/libraryRental.js';
 import { isV2Kiosk } from '../utils/helpers.js';
 import { db } from '../firebase-config';
 import RefundModal from '../components/UI/RefundModal.jsx';
+import StripeRefundModal from '../components/UI/StripeRefundModal.jsx';
+import {isStripeRental, canRefundStripeRental, canOpenStripeRefund} from '../utils/stripeRentalRefunds.js';
 import ConfirmationModal from '../components/UI/ConfirmationModal.jsx';
 import CommandStatusToast from '../components/UI/CommandStatusToast';
 import CardBrandIcon from '../components/UI/CardBrandIcon.jsx';
 import DashboardPageActions, { DashboardLanguageToggle } from '../components/UI/DashboardPageActions.jsx';
+import {callFunctionWithAuth} from '../utils/callableRequest.js';
 
 const RENTALS_PER_PAGE = 30;
 const RENTAL_QUERY_BATCH_SIZE = 50;
 const RENTAL_FILTER_MATCH_TARGET = RENTALS_PER_PAGE;
 const RENTAL_FILTER_MAX_QUERY_ROUNDS = 40;
-const FIRESTORE_IN_QUERY_LIMIT = 30;
 const RENTAL_SEARCH_DEBOUNCE_MS = 400;
 const RENTAL_SEARCH_RESULT_LIMIT = 50;
 const RENTAL_QUERY_TIMEOUT_MS = 15_000;
-const REFUND_REFRESH_RETRY_DELAYS_MS = [0, 750, 2_000];
+const REFUND_REFRESH_RETRY_DELAYS_MS = [0, 750, 2_000, 5_000];
 const RENTAL_SEARCH_FIELDS = [
     'rawid',
     'orderid',
@@ -64,18 +74,11 @@ const RENTAL_SEARCH_FIELDS = [
     'paymentSessionId',
     'paymentAttemptId',
     'card_last4',
+    'guestPhone',
     'sn',
     'chargerid',
     'rentalStationid',
 ];
-
-const chunkValues = (values, size = FIRESTORE_IN_QUERY_LIMIT) => {
-    const chunks = [];
-    for (let index = 0; index < values.length; index += size) {
-        chunks.push(values.slice(index, index + size));
-    }
-    return chunks;
-};
 
 const uniqueStrings = (values) => [...new Set(
     values
@@ -160,78 +163,6 @@ const resolveRefundGateway = (rental, station) => (
     String(rental?.gateway || station?.hardware?.gateway || '').trim()
 );
 
-const resolveDisplayTransactionId = (rental) => (
-    String((
-        normalizeRentalStatusKey(rental?.status) === 'declined'
-            ? firstPresent(
-                rental?.rawid,
-                rental?.documentId,
-                rental?.paymentAttemptId,
-                rental?.transactionid,
-                rental?.transactionId,
-                rental?.paymentSessionId,
-                rental?.orderid
-            )
-            : firstPresent(
-                rental?.orderid,
-                rental?.rawid,
-                rental?.documentId,
-                rental?.transactionid,
-                rental?.transactionId,
-                rental?.paymentSessionId
-            )
-    ) || '').trim()
-);
-
-const resolveCopyTransactionId = (rental) => (
-    String((
-        normalizeRentalStatusKey(rental?.status) === 'declined'
-            ? firstPresent(
-                rental?.rawid,
-                rental?.documentId,
-                rental?.paymentAttemptId,
-                rental?.transactionid,
-                rental?.transactionId,
-                rental?.paymentSessionId,
-                rental?.orderid
-            )
-            : firstPresent(
-                rental?.transactionid,
-                rental?.transactionId,
-                rental?.paymentSessionId,
-                rental?.rawid,
-                rental?.documentId,
-                rental?.paymentIntentId,
-                rental?.orderid
-            )
-    ) || '').trim()
-);
-
-const formatTransactionId = (value) => {
-    const transactionId = String(value || '').trim();
-
-    if (transactionId.length <= 24) return transactionId;
-
-    return `${transactionId.slice(0, 12)}...${transactionId.slice(-8)}`;
-};
-
-const normalizeRentalStatusKey = (status) => (
-    normalizeText(status).replace(/[-\s]+/g, '_')
-);
-
-// Safely turn Firestore TS / string / ms into Date
-const safeToDate = (timestamp) => {
-    if (!timestamp) return null;
-    if (timestamp instanceof Date) return isNaN(timestamp.getTime()) ? null : timestamp;
-    if (typeof timestamp.toDate === 'function') return timestamp.toDate();
-    const d = new Date(timestamp);
-    return isNaN(d.getTime()) ? null : d;
-};
-
-const firstPresent = (...values) => (
-    values.find(value => value !== null && value !== undefined && String(value).trim() !== '')
-);
-
 const getRentalActivityTimestamp = (rental) => (
     firstPresent(
         rental?.rentalTime,
@@ -280,1069 +211,33 @@ const copyToClipboard = async (value) => {
     }
 };
 
-const formatLogTime = (timestamp) => {
-    const date = safeToDate(timestamp);
-    return date ? formatDateTime(date.toISOString()) : '';
-};
-
-const humanizeCode = (value) => {
-    const raw = String(value || '').trim();
-    if (!raw) return '';
-
-    return raw
-        .replace(/[_-]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .replace(/\b\w/g, character => character.toUpperCase());
-};
-
-const SweepReturnIcon = ({ className = '' }) => (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M19 4 11.5 11.5" />
-        <path d="m10 13.2 2.8 2.8" />
-        <path d="M7.6 13.8c-1.8 1.7-2.9 3.7-3.4 6.2 2.5-.5 4.5-1.6 6.2-3.4" />
-        <path d="m8.2 13.2 3.6 3.6" />
-        <path d="M16.6 6.4 17.8 5.2" />
-    </svg>
-);
-
-const formatDetailParts = (...parts) => parts
-    .filter(part => part !== null && part !== undefined && String(part).trim() !== '')
-    .map(part => String(part));
-
-const formatCentsAmount = (cents, symbol = '$') => {
-    const value = Number(cents);
-    if (!Number.isFinite(value)) return '';
-    return `${symbol || '$'}${(value / 100).toFixed(2)}`;
-};
-
-const normalizeGatewayKey = (value) => (
-    normalizeText(value).replace(/[^a-z0-9]+/g, '')
-);
-
-const isApolloGatewayValue = (value) => {
-    const gateway = normalizeGatewayKey(value);
-    return gateway === 'apollo' ||
-        gateway === 'apo' ||
-        gateway === 'apriva' ||
-        gateway === 'paygasus' ||
-        gateway === 'paygasusapollo';
-};
-
-const isApolloRental = (rental) => {
-    if (!rental) return false;
-
-    if (isApolloGatewayValue(firstPresent(
-        rental.gateway,
-        rental.hardware?.gateway,
-        rental.paymentGateway,
-        rental.gatewayoptions
-    ))) {
-        return true;
-    }
-
-    return Boolean(
-        rental.apollo === true ||
-        rental.isApollo === true ||
-        rental.authorizationHostReference ||
-        rental.aprivaHostTransactionId ||
-        rental.host_transaction_id ||
-        rental.cpsCancelStatusCode ||
-        rental.cpsCancelLookupStatusCode ||
-        rental.cpsCancelState ||
-        rental.cpsCommitStatusCode ||
-        rental.cpsCommitState
-    );
-};
-
-const LOG_PHASE = {
-    created: 10,
-    payment: 20,
-    request: 30,
-    attempt: 40,
-    verification: 45,
-    vendOutcome: 50,
-    usage: 60,
-    settlement: 70,
-    audit: 90,
-};
-
-const PROCESS_EVENT_PHASES = {
-    'apollo-authorization-created': LOG_PHASE.payment,
-    'apollo-pending-timeout-detected': LOG_PHASE.attempt,
-    'apollo-payment-action-queued': LOG_PHASE.settlement,
-    'apollo-cancel-verified': LOG_PHASE.settlement,
-    'apollo-authorization-cancelled': LOG_PHASE.settlement,
-    'apollo-cancel-retry-needed': LOG_PHASE.settlement,
-    'apollo-cancel-failed': LOG_PHASE.settlement,
-    'apollo-authorization-cancel-retry-failed': LOG_PHASE.settlement,
-    'apollo-commit-confirmed': LOG_PHASE.settlement,
-    'apollo-commit-failed': LOG_PHASE.settlement,
-    'dispense-requested': LOG_PHASE.request,
-    'vend-act-timeout-detected': LOG_PHASE.attempt,
-    'motor-error-detected': LOG_PHASE.attempt,
-    'vend-timeout-confirmed-present': LOG_PHASE.verification,
-    'vend-timeout-recovered': LOG_PHASE.vendOutcome,
-    'motor-error-recovered': LOG_PHASE.vendOutcome,
-    'charger-dispensed': LOG_PHASE.vendOutcome,
-    'vend-failed': LOG_PHASE.vendOutcome,
-    'physical-return-after-purchase': LOG_PHASE.usage,
-    'heartbeat-return-detected-no-act': LOG_PHASE.usage,
-    'heartbeat_return_detected_no_act': LOG_PHASE.usage,
-};
-
-const HIDDEN_PROCESS_EVENTS = new Set([
-    'apollo-pending-lifecycle-migrated',
-]);
-
-const SWEEP_HEARTBEAT_RETURN_EVENTS = new Set([
-    'heartbeat-return-detected-no-act',
-    'heartbeat_return_detected_no_act',
-]);
-
-const isSweepHeartbeatReturnEvent = (event) => (
-    SWEEP_HEARTBEAT_RETURN_EVENTS.has(event)
-);
-
-const INTERMEDIATE_PROCESS_EVENTS = new Set([
-    'apollo-pending-timeout-detected',
-    'dispense-requested',
-    'vend-act-timeout-detected',
-    'motor-error-detected',
-    'vend-timeout-confirmed-present',
-]);
-
-const normalizeProcessEvent = (entry) => (
-    normalizeText(firstPresent(entry?.event, entry?.type, entry?.title))
-);
-
-const processLogHasEvent = (processLog, eventNames) => {
-    const names = new Set(Array.isArray(eventNames) ? eventNames : [eventNames]);
-    return processLog.some(entry => names.has(normalizeProcessEvent(entry)));
-};
-
-const normalizeMatchValue = (value) => String(value ?? '').trim();
-
-const valuesMatch = (left, right) => {
-    const normalizedLeft = normalizeMatchValue(left);
-    const normalizedRight = normalizeMatchValue(right);
-    return Boolean(normalizedLeft && normalizedRight && normalizedLeft === normalizedRight);
-};
-
-const getAttemptModuleId = (attempt) => (
-    firstPresent(attempt?.moduleid, attempt?.module, attempt?.requestedModuleid)
-);
-
-const getAttemptSlotId = (attempt) => (
-    firstPresent(attempt?.requestedSlotid, attempt?.slotid, attempt?.slot)
-);
-
-const getProcessAttemptNumber = (entry, attempts = []) => {
-    const explicitAttemptNumber = firstPresent(entry?.attemptNumber, entry?.attempt, entry?.try);
-    if (explicitAttemptNumber) return explicitAttemptNumber;
-
-    const requestedSn = firstPresent(entry?.requestedSn, entry?.chargerid, entry?.sn);
-    const moduleId = firstPresent(entry?.moduleid, entry?.module, entry?.requestedModuleid);
-    const slotId = firstPresent(entry?.slotid, entry?.slot, entry?.requestedSlotid);
-    const matchedIndex = attempts.findIndex(attempt => (
-        (
-            !requestedSn ||
-            valuesMatch(firstPresent(attempt?.requestedSn, attempt?.sn, attempt?.chargerid), requestedSn)
-        ) &&
-        (
-            !moduleId ||
-            valuesMatch(getAttemptModuleId(attempt), moduleId)
-        ) &&
-        (
-            slotId == null ||
-            valuesMatch(getAttemptSlotId(attempt), slotId)
-        )
-    ));
-
-    if (matchedIndex < 0) return '';
-    return firstPresent(attempts[matchedIndex]?.attemptNumber, matchedIndex + 1);
-};
-
-const processEntryMatchesAttempt = (entry, attempt) => {
-    const entrySn = firstPresent(entry?.requestedSn, entry?.chargerid, entry?.sn);
-    const entryModuleId = firstPresent(entry?.moduleid, entry?.module, entry?.requestedModuleid);
-    const entrySlotId = firstPresent(entry?.slotid, entry?.slot, entry?.requestedSlotid);
-
-    if (!entrySn && !entryModuleId && entrySlotId == null) return false;
-
-    return (
-        (
-            !entrySn ||
-            valuesMatch(firstPresent(attempt?.requestedSn, attempt?.sn, attempt?.chargerid), entrySn)
-        ) &&
-        (
-            !entryModuleId ||
-            valuesMatch(getAttemptModuleId(attempt), entryModuleId)
-        ) &&
-        (
-            entrySlotId == null ||
-            valuesMatch(getAttemptSlotId(attempt), entrySlotId)
-        )
-    );
-};
-
-const processLogHasAttemptEvent = (processLog, eventNames, attempt, attempts = []) => {
-    const names = new Set(Array.isArray(eventNames) ? eventNames : [eventNames]);
-    const matchingEntries = processLog.filter(entry => names.has(normalizeProcessEvent(entry)));
-
-    if (matchingEntries.length === 0) return false;
-    if (matchingEntries.some(entry => processEntryMatchesAttempt(entry, attempt))) return true;
-    return attempts.length === 1 && matchingEntries.length === 1;
-};
-
-const shouldHideBackendProcessEntry = (entry) => (
-    HIDDEN_PROCESS_EVENTS.has(normalizeProcessEvent(entry))
-);
-
-const getProcessEntryPhase = (entry) => (
-    PROCESS_EVENT_PHASES[normalizeProcessEvent(entry)] || LOG_PHASE.audit
-);
-
-const resolveProcessEventTitle = (entry, t, attempts = []) => {
-    const event = normalizeProcessEvent(entry);
-    const action = humanizeCode(firstPresent(entry?.action, entry?.paymentAction));
-    const attemptNumber = getProcessAttemptNumber(entry, attempts);
-
-    if (event === 'apollo-authorization-created') return 'Apollo authorization created';
-    if (event === 'apollo-payment-action-queued') return `Apollo ${action || 'payment'} queued`;
-    if (event === 'apollo-payment-route-missing') return `Apollo ${action || 'payment'} route missing`;
-    if (event === 'apollo-pending-timeout-detected') return 'Apollo pending rental timed out';
-    if (event === 'apollo-cancel-verified' || event === 'apollo-authorization-cancelled') return 'Apollo authorization cancelled';
-    if (event === 'apollo-cancel-retry-needed') return 'Apollo cancel retry scheduled';
-    if (event === 'apollo-cancel-failed' || event === 'apollo-authorization-cancel-retry-failed') return 'Apollo cancel failed';
-    if (event === 'apollo-commit-confirmed') return 'Apollo commit confirmed';
-    if (event === 'apollo-commit-failed') return 'Apollo commit failed';
-    if (event === 'physical-return-after-purchase') return 'Physical return after purchase';
-    if (event === 'dispense-requested') return t('dispense_requested');
-    if (event === 'charger-dispensed') {
-        return attemptNumber
-            ? `${t('attempt')} ${attemptNumber}: ${t('charger_dispensed')}`
-            : t('charger_dispensed');
-    }
-    if (event === 'vend-act-timeout-detected') {
-        return attemptNumber
-            ? `${t('attempt')} ${attemptNumber}: Vend confirmation timeout`
-            : 'Vend confirmation timeout';
-    }
-    if (event === 'motor-error-detected') {
-        return attemptNumber
-            ? `${t('attempt')} ${attemptNumber}: Motor error`
-            : 'Motor error detected';
-    }
-    if (event === 'vend-timeout-confirmed-present') return 'Slot verified: charger still present';
-    if (event === 'vend-timeout-recovered') return 'Dispense confirmed after timeout';
-    if (event === 'motor-error-recovered') return 'Dispense confirmed after motor error';
-    if (isSweepHeartbeatReturnEvent(event)) return 'Sweep return detected';
-    if (event === 'vend-failed') return t('final_vend_failure');
-
-    return humanizeCode(firstPresent(entry?.title, entry?.event, entry?.type)) || t('process_log');
-};
-
-const resolveProcessEventStatus = (entry) => {
-    const status = normalizeText(firstPresent(entry?.status, entry?.paymentActionStatus));
-    const event = normalizeProcessEvent(entry);
-
-    if (event === 'dispense-requested') return 'pending';
-    if (isSweepHeartbeatReturnEvent(event)) return 'sweep';
-
-    if (
-        event === 'vend-act-timeout-detected' ||
-        event === 'motor-error-detected' ||
-        event === 'vend-timeout-confirmed-present' ||
-        event === 'apollo-pending-timeout-detected'
-    ) {
-        return 'warning';
-    }
-
-    if (
-        event === 'charger-dispensed' ||
-        event === 'vend-timeout-recovered' ||
-        event === 'motor-error-recovered'
-    ) {
-        return 'success';
-    }
-
-    if (event === 'vend-failed') return 'error';
-
-    if (
-        status.includes('fail') ||
-        status.includes('error') ||
-        status.includes('missing') ||
-        event.includes('fail') ||
-        event.includes('error') ||
-        event.includes('missing')
-    ) {
-        return 'error';
-    }
-
-    if (
-        status.includes('retry') ||
-        status.includes('pending') ||
-        event.includes('retry')
-    ) {
-        return 'warning';
-    }
-
-    if (status.includes('queued') || event.includes('queued') || event.includes('sent')) {
-        return 'pending';
-    }
-
-    if (
-        status.includes('cancelled') ||
-        status.includes('committed') ||
-        status.includes('confirmed') ||
-        event.includes('verified') ||
-        event.includes('confirmed') ||
-        event.includes('cancelled')
-    ) {
-        return 'success';
-    }
-
-    return 'info';
-};
-
-const processEntryCountsAsError = (entry) => {
-    const event = normalizeProcessEvent(entry);
-    if (INTERMEDIATE_PROCESS_EVENTS.has(event)) return false;
-    return resolveProcessEventStatus(entry) === 'error';
-};
-
-const buildBackendProcessDetails = (entry, rental, t) => {
-    const amountCents = firstPresent(entry?.amountCents, entry?.authorizedAmountCents, entry?.finalAmountCents);
-    const event = normalizeProcessEvent(entry);
-    const chargerSn = firstPresent(entry?.chargerid, entry?.sn, entry?.requestedSn);
-    const hostReference = firstPresent(
-        entry?.authorizationHostReference,
-        entry?.aprivaHostTransactionId,
-        entry?.host_transaction_id
-    );
-
-    if (isSweepHeartbeatReturnEvent(event)) {
-        return formatDetailParts(
-            entry?.stationid ? `${t('station')}: ${entry.stationid}` : '',
-            entry?.moduleid ? `M: ${entry.moduleid}` : '',
-            entry?.slotid != null ? `S: ${entry.slotid}` : '',
-            chargerSn ? `${t('charger_sn')}: ${chargerSn}` : '',
-            entry?.returnType ? humanizeCode(entry.returnType) : '',
-            entry?.reason ? `${t('reason')}: ${humanizeCode(entry.reason)}` : '',
-            entry?.note || ''
-        );
-    }
-
-    return formatDetailParts(
-        entry?.action ? `${t('actions')}: ${humanizeCode(entry.action)}` : '',
-        entry?.status ? `${t('status')}: ${humanizeCode(entry.status)}` : '',
-        entry?.state ? `State: ${entry.state}` : '',
-        entry?.result ? `Result: ${entry.result}` : '',
-        amountCents != null ? `${t('amount')}: ${formatCentsAmount(amountCents, rental.symbol)}` : '',
-        entry?.statusCode != null ? `HTTP: ${entry.statusCode}` : '',
-        entry?.lookupStatusCode != null ? `Lookup: ${entry.lookupStatusCode}` : '',
-        entry?.terminalsn ? `Terminal: ${entry.terminalsn}` : '',
-        entry?.rawid ? `Session: ${formatTransactionId(entry.rawid)}` : '',
-        hostReference ? `Host ref: ${hostReference}` : '',
-        entry?.note || entry?.reason || ''
-    );
-};
-
-const hasAttemptSucceeded = (attempt) => (
-    normalizeText(attempt?.reason) === 'dispensed' ||
-    Number(attempt?.exitStatus) === 1
-);
-
-const isVendActTimeoutAttempt = (attempt) => {
-    const status = normalizeText(attempt?.status);
-    const reason = normalizeText(firstPresent(
-        attempt?.reason,
-        attempt?.failureReason,
-        attempt?.lastVendFailureReason
-    ));
-
-    return status === 'no_act_timeout' || reason === 'vend_act_timeout';
-};
-
-const isMotorErrorAttempt = (attempt) => {
-    const status = normalizeText(attempt?.status);
-    const reason = normalizeText(firstPresent(
-        attempt?.reason,
-        attempt?.failureReason,
-        attempt?.lastVendFailureReason
-    ));
-
-    return status === 'motor_error' || reason === 'motor_error';
-};
-
-const hasRecoveredVendEvidence = (rental, attempts = []) => {
-    const status = normalizeRentalStatusKey(rental?.status);
-
-    return (
-        normalizeText(rental?.vendState) === 'dispensed' ||
-        Boolean(rental?.rentedAt) ||
-        status === 'rented' ||
-        status === 'purchased' ||
-        isReturnedRentalStatus(rental?.status) ||
-        Boolean(rental?.returnTime) ||
-        attempts.some(hasAttemptSucceeded) ||
-        Number(rental?.exitStatus) === 1
-    );
-};
-
-const isRecoveredVendActTimeoutAttempt = (attempt, rental, attempts = []) => (
-    isVendActTimeoutAttempt(attempt) && hasRecoveredVendEvidence(rental, attempts)
-);
-
-const isRecoveredMotorErrorAttempt = (attempt, rental, attempts = []) => (
-    isMotorErrorAttempt(attempt) && hasRecoveredVendEvidence(rental, attempts)
-);
-
-const getAttemptTime = (attempt) => (
-    firstPresent(
-        attempt?.respondedAt,
-        attempt?.responseAt,
-        attempt?.sentAt,
-        attempt?.requestedAt,
-        attempt?.createdAt,
-        attempt?.at
-    )
-);
-
-const humanizeVendFailureReason = (value) => {
-    const reason = normalizeText(value);
-
-    if (reason === 'motor_error_no_untried_charger') {
-        return 'No untried charger remained after motor errors';
-    }
-
-    if (reason === 'motor_error_max_attempts_exhausted') {
-        return 'Max attempts exhausted after motor errors';
-    }
-
-    if (reason === 'vend_act_timeout') {
-        return 'Vend ACT timeout';
-    }
-
-    return humanizeCode(value);
-};
-
-const formatVendAttemptTitle = ({ attempt, rental, attempts, succeeded, fallbackTitle, t }) => {
-    if (succeeded) return t('charger_dispensed');
-
-    if (isRecoveredVendActTimeoutAttempt(attempt, rental, attempts)) {
-        return 'Vend confirmation timeout';
-    }
-
-    if (isRecoveredMotorErrorAttempt(attempt, rental, attempts)) {
-        return 'Motor error reported';
-    }
-
-    return fallbackTitle || t('dispense_failed');
-};
-
-const isTerminalVendAttemptSummary = (attempt, rental) => {
-    const attemptReason = normalizeText(firstPresent(
-        attempt?.reason,
-        attempt?.failureReason,
-        attempt?.lastVendFailureReason
-    ));
-    const finalFailureReason = normalizeText(firstPresent(
-        rental?.failureReason,
-        rental?.lastVendFailureReason
-    ));
-    const vendStatus = normalizeText(attempt?.vendStatus);
-
-    if (!attemptReason || !finalFailureReason || attemptReason !== finalFailureReason) {
-        return false;
-    }
-
-    if (!vendStatus.includes('fail') && !vendStatus.includes('error')) {
-        return false;
-    }
-
-    return !(
-        attempt?.status ||
-        attempt?.at ||
-        attempt?.exitStatus != null ||
-        attempt?.solenoidStatus != null ||
-        attempt?.slotLocked != null ||
-        attempt?.lockedSlotnumber != null ||
-        attempt?.lockedModuleid != null
-    );
-};
-
-const getEarliestTimestamp = (...timestamps) => {
-    let earliest = null;
-    let earliestTime = Number.POSITIVE_INFINITY;
-
-    timestamps.flat().forEach((timestamp) => {
-        const time = safeToDate(timestamp)?.getTime();
-        if (Number.isFinite(time) && time < earliestTime) {
-            earliest = timestamp;
-            earliestTime = time;
-        }
-    });
-
-    return earliest;
-};
-
-const buildRentalProcessLog = (rental, t) => {
-    const entries = [];
-    const backendProcessLog = Array.isArray(rental.processLog) ? rental.processLog : [];
-    const visibleBackendProcessLog = backendProcessLog.filter(entry => (
-        !shouldHideBackendProcessEntry(entry)
-    ));
-    const attempts = Array.isArray(rental.vendAttempts) ? rental.vendAttempts : [];
-    const terminalAttemptSummaries = attempts.filter(attempt => (
-        isTerminalVendAttemptSummary(attempt, rental)
-    ));
-    const physicalAttempts = attempts.filter(attempt => (
-        !isTerminalVendAttemptSummary(attempt, rental)
-    ));
-    const processAttemptLoggedByBackend = (attempt) => {
-        if (hasAttemptSucceeded(attempt)) {
-            return processLogHasAttemptEvent(
-                visibleBackendProcessLog,
-                'charger-dispensed',
-                attempt,
-                physicalAttempts
-            );
-        }
-
-        if (isMotorErrorAttempt(attempt)) {
-            return processLogHasAttemptEvent(
-                visibleBackendProcessLog,
-                'motor-error-detected',
-                attempt,
-                physicalAttempts
-            );
-        }
-
-        if (isVendActTimeoutAttempt(attempt)) {
-            return processLogHasAttemptEvent(
-                visibleBackendProcessLog,
-                ['vend-act-timeout-detected', 'vend-timeout-recovered'],
-                attempt,
-                physicalAttempts
-            );
-        }
-
-        return false;
-    };
-    const displayAttempts = physicalAttempts.filter(attempt => (
-        !processAttemptLoggedByBackend(attempt)
-    ));
-    const terminalFailureSummary = terminalAttemptSummaries[terminalAttemptSummaries.length - 1];
-    const hasBackendEvent = (eventNames) => processLogHasEvent(backendProcessLog, eventNames);
-    const recoveredVendTimeoutAttempt = physicalAttempts.find(attempt => (
-        isRecoveredVendActTimeoutAttempt(attempt, rental, physicalAttempts)
-    ));
-    const recoveredMotorErrorAttempt = physicalAttempts.find(attempt => (
-        isRecoveredMotorErrorAttempt(attempt, rental, physicalAttempts)
-    ));
-    const addEntry = ({
-        title,
-        timestamp,
-        status = 'info',
-        details = [],
-        countAsError = true,
-        phase = LOG_PHASE.audit,
-    }) => {
-        const time = safeToDate(timestamp)?.getTime();
-        entries.push({
-            id: `${entries.length}-${title}`,
-            title,
-            timestamp,
-            displayTime: formatLogTime(timestamp),
-            sortTime: Number.isFinite(time) ? time : null,
-            phase,
-            order: entries.length,
-            status,
-            countAsError,
-            details: formatDetailParts(...details),
-        });
-    };
-
-    const chargerSn = firstPresent(rental.sn, rental.chargerid);
-    const displayTransactionId = resolveDisplayTransactionId(rental);
-    const fullTransactionId = resolveCopyTransactionId(rental);
-    const initialStatus = normalizeRentalStatusKey(rental.status);
-    const isDeclined = initialStatus === 'declined';
-    const transactionStartedAt = getEarliestTimestamp(
-        rental.rentalTime,
-        rental.failedAt,
-        rental.lastUpdate,
-        attempts.map(getAttemptTime),
-        getAttemptTime(rental.currentVendAttempt)
-    );
-    const rentalDetails = formatDetailParts(
-        fullTransactionId ? `${t('order_id')}: ${fullTransactionId}` : '',
-        isDeclined && rental.paymentAttemptId ? `Payment attempt: ${rental.paymentAttemptId}` : '',
-        rental.card_last4 ? `${t('card')}: ${rental.card_last4}` : '',
-        !isDeclined && chargerSn ? `${t('charger_sn')}: ${chargerSn}` : '',
-        rental.rentalStationid ? `${t('station')}: ${rental.rentalStationid}` : '',
-        !isDeclined && rental.rentalModuleid ? `M: ${rental.rentalModuleid}` : '',
-        !isDeclined && rental.rentalSlotid != null ? `S: ${rental.rentalSlotid}` : '',
-        !isDeclined && rental.rentPower != null ? `${rental.rentPower}%` : '',
-        rental.gateway ? `Gateway: ${rental.gateway}` : '',
-        rental.paymentStatus ? `Payment: ${humanizeCode(rental.paymentStatus)}` : '',
-        displayTransactionId && fullTransactionId && displayTransactionId !== fullTransactionId ? `Short ID: ${displayTransactionId}` : ''
-    );
-    const apolloRental = isApolloRental(rental);
-
-    addEntry({
-        title: initialStatus === 'declined' ? t('payment_declined') : t('rental_created'),
-        timestamp: initialStatus === 'declined'
-            ? firstPresent(rental.declinedAt, rental.rentalTime, rental.lastUpdate)
-            : firstPresent(transactionStartedAt, rental.rentalTime, rental.failedAt, rental.lastUpdate),
-        status: initialStatus === 'pending' ? 'pending' : 'info',
-        phase: LOG_PHASE.created,
-        details: rentalDetails,
-    });
-
-    const authorizationReference = firstPresent(
-        rental.authorizationHostReference,
-        rental.aprivaHostTransactionId,
-        rental.host_transaction_id
-    );
-    if (apolloRental && (authorizationReference || rental.authorizedAmountCents || rental.terminalTxnId) && !hasBackendEvent('apollo-authorization-created')) {
-        addEntry({
-            title: 'Apollo authorization created',
-            timestamp: firstPresent(rental.paymentAuthorizedAt, rental.rentalTime),
-            status: 'info',
-            phase: LOG_PHASE.payment,
-            details: formatDetailParts(
-                authorizationReference ? `Host ref: ${authorizationReference}` : '',
-                rental.terminalTxnId ? `Terminal txn: ${rental.terminalTxnId}` : '',
-                rental.authorizedAmountCents != null ? `${t('amount')}: ${formatCentsAmount(rental.authorizedAmountCents, rental.symbol)}` : '',
-                rental.paymentTerminalSn || rental.terminalsn ? `Terminal: ${firstPresent(rental.paymentTerminalSn, rental.terminalsn)}` : ''
-            ),
-        });
-    }
-
-    displayAttempts.forEach((attempt, index) => {
-        const succeeded = hasAttemptSucceeded(attempt);
-        const recoveredVendTimeout = isRecoveredVendActTimeoutAttempt(attempt, rental, physicalAttempts);
-        const recoveredMotorError = isRecoveredMotorErrorAttempt(attempt, rental, physicalAttempts);
-        const physicalAttemptIndex = physicalAttempts.indexOf(attempt);
-        const attemptNumber = firstPresent(attempt.attemptNumber, physicalAttemptIndex >= 0 ? physicalAttemptIndex + 1 : index + 1);
-        const requestedSn = firstPresent(attempt.requestedSn, attempt.sn, attempt.chargerid);
-        const responseSn = firstPresent(attempt.responseSn, attempt.batterySN);
-        const moduleId = getAttemptModuleId(attempt);
-        const slotId = getAttemptSlotId(attempt);
-        const reason = humanizeVendFailureReason(firstPresent(attempt.reason, attempt.status));
-        const attemptTitle = formatVendAttemptTitle({
-            attempt,
-            rental,
-            attempts: physicalAttempts,
-            succeeded,
-            fallbackTitle: reason,
-            t,
-        });
-
-        addEntry({
-            title: `${t('attempt')} ${attemptNumber}: ${attemptTitle}`,
-            timestamp: getAttemptTime(attempt),
-            status: succeeded ? 'success' : ((recoveredVendTimeout || recoveredMotorError) ? 'warning' : 'error'),
-            phase: succeeded ? LOG_PHASE.vendOutcome : LOG_PHASE.attempt,
-            details: formatDetailParts(
-                requestedSn ? `${t('requested')}: ${requestedSn}` : '',
-                responseSn && String(responseSn) !== String(requestedSn) ? `${t('response')}: ${responseSn}` : '',
-                attempt.stationid ? `${t('station')}: ${attempt.stationid}` : '',
-                moduleId ? `M: ${moduleId}` : '',
-                slotId != null ? `S: ${slotId}` : '',
-                attempt.exitStatus != null ? `${t('exit_status')}: ${attempt.exitStatus}` : '',
-                attempt.solenoidStatus != null ? `${t('solenoid_status')}: ${attempt.solenoidStatus}` : '',
-                attempt.slotLocked ? `${t('locked')}: ${humanizeCode(attempt.slotLockReason) || 'Yes'}` : '',
-                recoveredVendTimeout ? `${t('reason')}: ${reason}` : '',
-                recoveredMotorError ? `${t('reason')}: ${reason}` : '',
-                !succeeded && !recoveredVendTimeout && !recoveredMotorError && reason && reason !== attemptTitle ? `${t('reason')}: ${reason}` : ''
-            ),
-        });
-    });
-
-    if (recoveredVendTimeoutAttempt && !hasBackendEvent(['vend-timeout-recovered', 'charger-dispensed'])) {
-        addEntry({
-            title: 'Dispense confirmed after timeout',
-            timestamp: firstPresent(
-                rental.rentedAt,
-                rental.vendTime,
-                rental.popupConfirmedAt,
-                rental.rentalTime,
-                recoveredVendTimeoutAttempt.timedOutAt
-            ),
-            status: 'success',
-            phase: LOG_PHASE.vendOutcome,
-            details: formatDetailParts(
-                rental.rentalStationid ? `${t('station')}: ${rental.rentalStationid}` : '',
-                rental.rentalModuleid ? `M: ${rental.rentalModuleid}` : '',
-                rental.rentalSlotid != null ? `S: ${rental.rentalSlotid}` : '',
-                chargerSn ? `${t('charger_sn')}: ${chargerSn}` : '',
-                rental.retryVerification ? `Verification: ${humanizeCode(rental.retryVerification)}` : ''
-            ),
-        });
-    }
-
-    if (recoveredMotorErrorAttempt && !hasBackendEvent(['motor-error-recovered', 'charger-dispensed'])) {
-        addEntry({
-            title: 'Dispense confirmed after motor error',
-            timestamp: firstPresent(
-                rental.rentedAt,
-                rental.vendTime,
-                rental.popupConfirmedAt,
-                rental.rentalTime,
-                recoveredMotorErrorAttempt.at
-            ),
-            status: 'success',
-            phase: LOG_PHASE.vendOutcome,
-            details: formatDetailParts(
-                rental.rentalStationid ? `${t('station')}: ${rental.rentalStationid}` : '',
-                rental.rentalModuleid ? `M: ${rental.rentalModuleid}` : '',
-                rental.rentalSlotid != null ? `S: ${rental.rentalSlotid}` : '',
-                chargerSn ? `${t('charger_sn')}: ${chargerSn}` : '',
-                rental.retryVerification ? `Verification: ${humanizeCode(rental.retryVerification)}` : ''
-            ),
-        });
-    }
-
-    if (physicalAttempts.length === 0 && rental.exitStatus != null) {
-        const succeeded = Number(rental.exitStatus) === 1;
-        const legacyExitAlreadyLogged = succeeded
-            ? hasBackendEvent('charger-dispensed')
-            : hasBackendEvent('vend-failed');
-
-        if (!legacyExitAlreadyLogged) {
-            addEntry({
-                title: succeeded ? t('charger_dispensed') : t('dispense_failed'),
-                timestamp: firstPresent(rental.popupConfirmedAt, rental.vendTime, rental.rentedAt, rental.rentalTime),
-                status: succeeded ? 'success' : 'error',
-                phase: succeeded ? LOG_PHASE.vendOutcome : LOG_PHASE.attempt,
-                details: formatDetailParts(
-                    chargerSn ? `${t('charger_sn')}: ${chargerSn}` : '',
-                    rental.exitStatus != null ? `${t('exit_status')}: ${rental.exitStatus}` : '',
-                    rental.solenoidStatus != null ? `${t('solenoid_status')}: ${rental.solenoidStatus}` : ''
-                ),
-            });
-        }
-    }
-
-    const currentAttempt = rental.currentVendAttempt;
-    if (currentAttempt && normalizeText(rental.status) === 'pending' && !hasBackendEvent('dispense-requested')) {
-        addEntry({
-            title: `${t('attempt')} ${firstPresent(currentAttempt.attemptNumber, physicalAttempts.length + 1)}: ${t('dispense_requested')}`,
-            timestamp: firstPresent(currentAttempt.sentAt, currentAttempt.createdAt, rental.rentalTime),
-            status: normalizeText(rental.vendState) === 'retrying' ? 'warning' : 'pending',
-            phase: LOG_PHASE.request,
-            details: formatDetailParts(
-                currentAttempt.sn ? `${t('charger_sn')}: ${currentAttempt.sn}` : '',
-                currentAttempt.moduleid ? `M: ${currentAttempt.moduleid}` : '',
-                currentAttempt.slotid != null ? `S: ${currentAttempt.slotid}` : '',
-                currentAttempt.batteryLevel != null ? `${currentAttempt.batteryLevel}%` : ''
-            ),
-        });
-    } else if (normalizeText(rental.status) === 'pending' && physicalAttempts.length === 0 && rental.exitStatus == null && !hasBackendEvent('dispense-requested')) {
-        addEntry({
-            title: t('waiting_for_vend_confirmation'),
-            timestamp: rental.rentalTime,
-            status: 'pending',
-            phase: LOG_PHASE.request,
-            details: formatDetailParts(
-                rental.rentalModuleid ? `M: ${rental.rentalModuleid}` : '',
-                rental.rentalSlotid != null ? `S: ${rental.rentalSlotid}` : '',
-                rental.rentPower != null ? `${rental.rentPower}%` : ''
-            ),
-        });
-    }
-
-    if (rental.lastVendFailure && physicalAttempts.length === 0 && !hasBackendEvent('vend-failed')) {
-        const failure = rental.lastVendFailure;
-        addEntry({
-            title: t('dispense_failed'),
-            timestamp: firstPresent(failure.respondedAt, failure.failedAt, rental.lastUpdate),
-            status: 'error',
-            phase: LOG_PHASE.attempt,
-            details: formatDetailParts(
-                failure.requestedSn ? `${t('requested')}: ${failure.requestedSn}` : '',
-                failure.responseSn ? `${t('response')}: ${failure.responseSn}` : '',
-                failure.exitStatus != null ? `${t('exit_status')}: ${failure.exitStatus}` : '',
-                failure.solenoidStatus != null ? `${t('solenoid_status')}: ${failure.solenoidStatus}` : '',
-                firstPresent(failure.reason, rental.lastVendFailureReason)
-                    ? `${t('reason')}: ${humanizeVendFailureReason(firstPresent(failure.reason, rental.lastVendFailureReason))}`
-                    : ''
-            ),
-        });
-    }
-
-    const rentalStatus = normalizeRentalStatusKey(rental.status);
-    const hasSuccessfulVend = (
-        hasRecoveredVendEvidence(rental, physicalAttempts)
-    );
-    const hasCompletedVend = (
-        hasSuccessfulVend ||
-        rentalStatus === 'rented' ||
-        rentalStatus === 'purchased' ||
-        isReturnedRentalStatus(rental.status) ||
-        Boolean(rental.returnTime)
-    );
-    const finalFailureReason = firstPresent(rental.failureReason, rental.lastVendFailureReason);
-    const failedPhysicalAttemptCount = physicalAttempts.filter(attempt => (
-        !hasAttemptSucceeded(attempt)
-    )).length;
-    const shouldShowFinalFailure = (
-        rentalStatus !== 'declined' &&
-        (rentalStatus === 'vend_failed' || (finalFailureReason && !hasCompletedVend))
-    );
-
-    if (shouldShowFinalFailure && !hasBackendEvent('vend-failed')) {
-        addEntry({
-            title: t('final_vend_failure'),
-            timestamp: firstPresent(rental.failedAt, rental.lastUpdate, rental.rentalTime),
-            status: 'error',
-            phase: LOG_PHASE.vendOutcome,
-            countAsError: failedPhysicalAttemptCount === 0,
-            details: formatDetailParts(
-                finalFailureReason ? `${t('reason')}: ${humanizeVendFailureReason(finalFailureReason)}` : '',
-                failedPhysicalAttemptCount > 0 ? `${t('attempts')}: ${failedPhysicalAttemptCount}` : '',
-                terminalFailureSummary?.requestedSn ? `Last ${t('requested').toLowerCase()}: ${terminalFailureSummary.requestedSn}` : '',
-                terminalFailureSummary?.moduleid ? `M: ${terminalFailureSummary.moduleid}` : '',
-                terminalFailureSummary?.requestedSlotid != null ? `S: ${terminalFailureSummary.requestedSlotid}` : ''
-            ),
-        });
-    }
-
-    if (normalizeText(rental.status) === 'purchased') {
-        addEntry({
-            title: t('purchase_recorded'),
-            timestamp: firstPresent(rental.purchaseTime, rental.purchasedAt, rental.returnTime, rental.rentalTime),
-            status: 'success',
-            phase: LOG_PHASE.usage,
-            details: formatDetailParts(formatRentalChargeAmount(rental)),
-        });
-    }
-
-    if (rental.returnTime) {
-        addEntry({
-            title: t('rental_returned'),
-            timestamp: rental.returnTime,
-            status: 'success',
-            phase: LOG_PHASE.usage,
-            details: formatDetailParts(
-                rental.returnStationid ? `${t('station')}: ${rental.returnStationid}` : '',
-                rental.returnModuleid ? `M: ${rental.returnModuleid}` : '',
-                rental.returnSlotid != null ? `S: ${rental.returnSlotid}` : '',
-                rental.returnType ? humanizeCode(rental.returnType) : ''
-            ),
-        });
-    }
-
-    if (rentalStatus === 'rented' && !rental.returnTime) {
-        addEntry({
-            title: t('in_use'),
-            timestamp: firstPresent(rental.lastUpdate, rental.rentalTime),
-            status: 'pending',
-            phase: LOG_PHASE.usage,
-            details: formatDetailParts(
-                rental.rentalStationid ? `${t('station')}: ${rental.rentalStationid}` : '',
-                rental.rentalModuleid ? `M: ${rental.rentalModuleid}` : '',
-                rental.rentalSlotid != null ? `S: ${rental.rentalSlotid}` : '',
-                chargerSn ? `${t('charger_sn')}: ${chargerSn}` : ''
-            ),
-        });
-    }
-
-    if (rental.refundStatus) {
-        const status = isSuccessfulRefundStatus(rental.refundStatus) ? 'success' : 'warning';
-        const isAuthorizationCancellation = normalizeText(rental.refundStatus) === 'cancelled';
-        addEntry({
-            title: isAuthorizationCancellation && apolloRental ? 'Apollo authorization cancelled' : t('refund_recorded'),
-            timestamp: firstPresent(rental.refundDate, rental.lastUpdate, rental.returnTime),
-            status,
-            phase: LOG_PHASE.settlement,
-            details: formatDetailParts(
-                humanizeCode(rental.refundStatus),
-                rental.refundAmount != null
-                    ? `${t('amount')}: ${rental.refundAmount === 'full'
-                        ? t('full_refund')
-                        : `${rental.symbol || ''}${Number(rental.refundAmount)?.toFixed(2)}`}`
-                    : ''
-            ),
-        });
-    }
-
-    if (apolloRental && rental.paymentAction && !hasBackendEvent('apollo-payment-action-queued')) {
-        addEntry({
-            title: `Apollo ${humanizeCode(rental.paymentAction)} queued`,
-            timestamp: firstPresent(rental.paymentActionQueuedAt, rental.returnTime, rental.paymentUpdatedAt),
-            status: normalizeText(rental.paymentActionStatus) === 'queued' ? 'pending' : resolveProcessEventStatus({
-                status: rental.paymentActionStatus,
-                event: `apollo-${rental.paymentAction}`,
-            }),
-            phase: LOG_PHASE.settlement,
-            details: formatDetailParts(
-                rental.paymentActionReason ? `${t('reason')}: ${humanizeCode(rental.paymentActionReason)}` : '',
-                rental.paymentActionStatus ? `${t('status')}: ${humanizeCode(rental.paymentActionStatus)}` : '',
-                rental.paymentAmountCents != null ? `${t('amount')}: ${formatCentsAmount(rental.paymentAmountCents, rental.symbol)}` : '',
-                rental.paymentTerminalSn || rental.terminalsn ? `Terminal: ${firstPresent(rental.paymentTerminalSn, rental.terminalsn)}` : '',
-                rental.paymentSessionId || rental.rawid ? `Session: ${formatTransactionId(firstPresent(rental.paymentSessionId, rental.rawid))}` : ''
-            ),
-        });
-    }
-
-    const hasCancelEvent = backendProcessLog.some(entry => normalizeText(entry?.event).includes('cancel'));
-    if (apolloRental && (rental.cpsCancelStatusCode || rental.cpsCancelLookupStatusCode || rental.cpsCancelState) && !hasCancelEvent) {
-        addEntry({
-            title: rental.cpsCancelConfirmed ? 'Apollo authorization cancelled' : 'Apollo cancel failed',
-            timestamp: firstPresent(rental.cpsCancelVerifiedAt, rental.paymentUpdatedAt, rental.cpsCancelLastAttemptAt),
-            status: rental.cpsCancelConfirmed ? 'success' : 'error',
-            phase: LOG_PHASE.settlement,
-            details: formatDetailParts(
-                rental.cpsCancelState ? `State: ${rental.cpsCancelState}` : '',
-                rental.cpsCancelResult ? `Result: ${rental.cpsCancelResult}` : '',
-                rental.cpsCancelStatusCode != null ? `HTTP: ${rental.cpsCancelStatusCode}` : '',
-                rental.cpsCancelLookupStatusCode != null ? `Lookup: ${rental.cpsCancelLookupStatusCode}` : '',
-                rental.paymentActionError || ''
-            ),
-        });
-    }
-
-    const hasCommitEvent = backendProcessLog.some(entry => normalizeText(entry?.event).includes('commit'));
-    if (apolloRental && (rental.cpsCommitStatusCode || rental.cpsCommitState) && !hasCommitEvent) {
-        addEntry({
-            title: rental.cpsCommitConfirmed ? 'Apollo commit confirmed' : 'Apollo commit failed',
-            timestamp: firstPresent(rental.cpsCommitResponseAt, rental.paymentUpdatedAt, rental.purchaseCompletedAt),
-            status: rental.cpsCommitConfirmed ? 'success' : 'error',
-            phase: LOG_PHASE.settlement,
-            details: formatDetailParts(
-                rental.cpsCommitState ? `State: ${rental.cpsCommitState}` : '',
-                rental.cpsCommitResult ? `Result: ${rental.cpsCommitResult}` : '',
-                rental.cpsCommitStatusCode != null ? `HTTP: ${rental.cpsCommitStatusCode}` : '',
-                rental.paymentAmountCents != null ? `${t('amount')}: ${formatCentsAmount(rental.paymentAmountCents, rental.symbol)}` : '',
-                rental.paymentActionError || ''
-            ),
-        });
-    }
-
-    visibleBackendProcessLog.forEach((entry) => {
-        addEntry({
-            title: resolveProcessEventTitle(entry, t, physicalAttempts),
-            timestamp: firstPresent(entry?.timestamp, entry?.time, entry?.createdAt, rental.paymentUpdatedAt, rental.lastUpdate),
-            status: resolveProcessEventStatus(entry),
-            phase: getProcessEntryPhase(entry),
-            countAsError: processEntryCountsAsError(entry),
-            details: buildBackendProcessDetails(entry, rental, t),
-        });
-    });
-
-    return entries.sort((left, right) => {
-        const phaseDifference = (left.phase ?? LOG_PHASE.audit) - (right.phase ?? LOG_PHASE.audit);
-        if (phaseDifference !== 0) return phaseDifference;
-
-        if (left.sortTime !== null && right.sortTime !== null) {
-            return left.sortTime - right.sortTime || left.order - right.order;
-        }
-
-        return left.order - right.order;
-    });
-};
-
-const logStatusStyles = {
-    success: {
-        icon: CheckCircleIcon,
-        iconClass: 'text-green-600',
-        rowClass: 'border-green-100 bg-green-50',
-    },
-    error: {
-        icon: ExclamationTriangleIcon,
-        iconClass: 'text-red-600',
-        rowClass: 'border-red-100 bg-red-50',
-    },
-    warning: {
-        icon: ExclamationTriangleIcon,
-        iconClass: 'text-orange-600',
-        rowClass: 'border-orange-100 bg-orange-50',
-    },
-    pending: {
-        icon: ClockIcon,
-        iconClass: 'text-blue-600',
-        rowClass: 'border-blue-100 bg-blue-50',
-    },
-    info: {
-        icon: InformationCircleIcon,
-        iconClass: 'text-gray-500',
-        rowClass: 'border-gray-100 bg-gray-50',
-    },
-    sweep: {
-        icon: SweepReturnIcon,
-        iconClass: 'text-emerald-600',
-        rowClass: 'border-emerald-100 bg-emerald-50',
-    },
-};
-
-const RentalProcessLog = ({ rental, t }) => {
-    const entries = buildRentalProcessLog(rental, t);
-    const isDeclined = normalizeRentalStatusKey(rental?.status) === 'declined';
-    const errorCount = isDeclined
-        ? 0
-        : entries.filter(entry => entry.status === 'error' && entry.countAsError !== false).length;
-
-    return (
-        <details className="mt-4 border-t border-gray-100 pt-3">
-            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-xs font-semibold text-gray-700 [&::-webkit-details-marker]:hidden">
-                <span className="flex items-center gap-2">
-                    <ClockIcon className="h-4 w-4 text-gray-500" />
-                    {t('process_log')}
-                    <span className="text-gray-400 font-normal">
-                        {entries.length} {t(entries.length === 1 ? 'log_entry' : 'log_entries')}
-                    </span>
-                </span>
-                <span className="flex items-center gap-2">
-                    {errorCount > 0 && (
-                        <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">
-                            {errorCount} {t(errorCount === 1 ? 'error' : 'errors')}
-                        </span>
-                    )}
-                    <ChevronDownIcon className="h-4 w-4 text-gray-400" />
-                </span>
-            </summary>
-            <div className="mt-3 space-y-2">
-                {entries.map(entry => {
-                    const styles = logStatusStyles[entry.status] || logStatusStyles.info;
-                    const StatusIcon = styles.icon;
-                    return (
-                        <div key={entry.id} className={`rounded-md border px-3 py-2 ${styles.rowClass}`}>
-                            <div className="flex items-start gap-2">
-                                <StatusIcon className={`mt-0.5 h-4 w-4 flex-none ${styles.iconClass}`} />
-                                <div className="min-w-0 flex-1">
-                                    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                                        <p className="text-xs font-semibold text-gray-800">{entry.title}</p>
-                                        {entry.displayTime && (
-                                            <p className="text-[10px] font-medium text-gray-500">{entry.displayTime}</p>
-                                        )}
-                                    </div>
-                                    {entry.details.length > 0 && (
-                                        <p className="mt-1 break-words text-[11px] leading-4 text-gray-600">
-                                            {entry.details.join(' • ')}
-                                        </p>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
-                    );
-                })}
-            </div>
-        </details>
-    );
-};
-
 export const RentalCard = ({ rental, t, onRefund, refundDisabled = false, onMatch, matchDisabled = false, matchPending = false, isMatched = false, onLockClick, canLock, onNavigateToChargers, onNavigateToDashboard }) => {
+    const guestIdentity = rentalGuestIdentity(rental);
+    const [smsStatus, setSmsStatus] = useState('');
+    const [smsBusy, setSmsBusy] = useState(false);
+    const smsRequestId = useRef(null);
+    const remindGuest = async () => {
+        if (smsBusy) return;
+        smsRequestId.current ||= crypto.randomUUID();
+        setSmsBusy(true); setSmsStatus('');
+        try {
+            await callFunctionWithAuth('rentalSms_requestReminder', {rentalId: rental.documentId || rental.rawid || rental.id || rental.transactionid, requestId: smsRequestId.current});
+            setSmsStatus('Reminder queued.');
+        } catch (error) { setSmsStatus(error.message || 'Unable to queue reminder.'); }
+        finally { setSmsBusy(false); }
+    };
     const [copiedTransaction, setCopiedTransaction] = useState(false);
     const displayTransactionId = resolveDisplayTransactionId(rental);
     const copyTransactionId = resolveCopyTransactionId(rental);
+    const customerReference = String(rental.customerReference || '').trim();
+    const terminalType = resolveRentalTerminalType(rental, rental.stationGateway);
     const chargerId = String(firstPresent(rental.sn, rental.chargerid) || '').trim();
+    const libraryBarcode = rentalLibraryBarcode(rental);
+    const libraryBarcodeTitle = libraryBarcode ? `${t('library_item_barcode')}: ${libraryBarcode}` : '';
     const rentalActivityTimestamp = getRentalActivityTimestamp(rental);
-    const normalizedRefundStatus = normalizeRefundStatus(rental.refundStatus);
-    const rentalStatusKey = normalizeRentalStatusKey(rental.status);
+    const normalizedRefundStatus = resolveRentalRefundStatus(rental);
+    const rentalStatusKey = normalizeRentalStatusKey(rentalCardStatus(rental));
+    const returnedAfterPurchaseCutoff = isReturnedAfterPurchaseCutoff(rental);
     const isDeclined = rentalStatusKey === 'declined';
     const rentalStationId = String(rental.rentalStationid || '').trim();
     const returnStationId = String(
@@ -1381,8 +276,9 @@ export const RentalCard = ({ rental, t, onRefund, refundDisabled = false, onMatc
     const isShortRental = isReturnedRentalStatus(rental.status) && rental.rentalPeriod && rental.rentalPeriod < FIVE_MINUTES_IN_MS;
     const cardBgClass = isShortRental ? 'bg-red-50' : 'bg-white';
 
-    const refundStatusClass = normalizedRefundStatus === 'pending' ? 'text-orange-700' :
+    const refundStatusClass = isPendingRefundStatus(normalizedRefundStatus) ? 'text-orange-700' :
                               isSuccessfulRefundStatus(normalizedRefundStatus) ? 'text-green-700' :
+                              isFailedRefundStatus(normalizedRefundStatus) ? 'text-red-700' :
                               'text-gray-700';
 
     const lockButtonColor = rental.isLocked ? 'text-red-600 bg-red-100' : 'text-gray-400 hover:text-red-600 hover:bg-red-100';
@@ -1433,10 +329,21 @@ export const RentalCard = ({ rental, t, onRefund, refundDisabled = false, onMatc
                     </div>
                 </div>
             </div>
+            {returnedAfterPurchaseCutoff && (
+                <p className="mt-2 text-xs font-semibold text-purple-800" data-testid="returned-after-purchase-cutoff">
+                    {t('returned_after_purchase_cutoff')}: {returnTimeLabel}
+                </p>
+            )}
             {rental.stripeOffline === true && (
                 <p className={`mt-2 rounded px-2 py-1 text-xs ${rental.paymentResolution === 'declined' ? 'bg-red-50 text-red-800' : 'bg-amber-50 text-amber-900'}`}>
                     {rental.paymentResolution === 'declined' ? 'Offline card payment declined after dispensing' :
                         rental.paymentResolution === 'pending' ? 'Offline card payment awaiting bank approval' : 'Card payment collected offline'}
+                </p>
+            )}
+            {customerReference && (
+                <p className="mt-3 text-xs text-gray-500">
+                    {t('rental_reference')}{' '}
+                    <span className="font-mono font-semibold text-gray-800">{customerReference}</span>
                 </p>
             )}
             <div className="mt-4 grid grid-cols-3 gap-x-4 gap-y-2 text-xs">
@@ -1461,21 +368,21 @@ export const RentalCard = ({ rental, t, onRefund, refundDisabled = false, onMatc
                                 type="button"
                                 onClick={handleChargerClick}
                                 className="block max-w-full truncate text-left font-mono text-blue-700 transition-colors hover:text-blue-900 hover:underline"
-                                title={`${t('open_charger')}: ${chargerId}`}
+                                title={libraryBarcodeTitle || `${t('open_charger')}: ${chargerId}`}
                                 aria-label={`${t('open_charger')}: ${chargerId}`}
                             >
                                 {chargerId}
                             </button>
                         ) : (
-                            <p className="font-mono text-gray-800 truncate" title={chargerId}>{chargerId}</p>
+                            <p className="font-mono text-gray-800 truncate" title={libraryBarcodeTitle || chargerId}>{chargerId}</p>
                         )}
                     </div>
                 )}
                 <div>
-                    <p className="text-gray-500">{t('card')}</p>
+                    <p className="text-gray-500">{t(guestIdentity.labelKey)}</p>
                     <div className="flex min-w-0 items-center gap-1.5">
-                        <p className="truncate font-mono text-gray-800">{rental.card_last4}</p>
-                        <CardBrandIcon rental={rental} />
+                        <p className={`${guestIdentity.isPhone ? 'break-all' : 'truncate'} font-mono text-gray-800`} title={guestIdentity.value}>{guestIdentity.value}</p>
+                        {!guestIdentity.isPhone && <CardBrandIcon rental={rental} />}
                     </div>
                 </div>
                 <div>
@@ -1510,6 +417,10 @@ export const RentalCard = ({ rental, t, onRefund, refundDisabled = false, onMatc
                     </>
                 )}
                 <div>
+                    <p className="text-gray-500">{t('payment_terminal')}</p>
+                    <p className="text-gray-800">{terminalType || 'N/A'}</p>
+                </div>
+                <div>
                     <p className="text-gray-500">{t('amount')}</p>
                     <p className="font-mono text-base font-bold text-gray-800">
                         {(isReturnedRentalStatus(rental.status) || rentalStatusKey === 'purchased')
@@ -1527,10 +438,10 @@ export const RentalCard = ({ rental, t, onRefund, refundDisabled = false, onMatc
             </div>
             <RentalProcessLog rental={rental} t={t} />
             <div className="mt-4 pt-2 border-t border-gray-100 flex justify-between items-center">
-                {rental.refundStatus ? (
+                {normalizedRefundStatus ? (
                      <div className="text-xs text-gray-600 space-x-2">
                         <span>{t('refund_status')}: <span className={`font-semibold ${refundStatusClass}`}>
-                            {t(rental.refundStatus)}</span>
+                            {t(normalizedRefundStatus)}</span>
                         </span>
                         {rental.refundAmount != null && (
                             <span>{t('amount')}: <span className="font-semibold">
@@ -1570,7 +481,9 @@ export const RentalCard = ({ rental, t, onRefund, refundDisabled = false, onMatc
                             </svg>
                         </button>
                     )}
-                    {onRefund && !hasRefundRequest(rental) && (
+                    {rental.checkoutMethod === 'phone' && rental.status === 'rented' && !rental.returnTime && <button type="button" onClick={remindGuest} disabled={smsBusy || smsStatus === 'Reminder queued.'} className="rounded-md bg-cyan-700 px-3 py-1 text-xs font-semibold text-white disabled:opacity-40">{smsBusy ? 'Queuing…' : 'Text return reminder'}</button>}
+                    {(smsStatus || rental.smsReturn?.state || rental.smsReminder?.state) && <span role="status" className="text-xs text-gray-600">{smsStatus || `Text: ${rental.smsReturn?.state || rental.smsReminder?.state}`}</span>}
+                    {onRefund && (isStripeRental(rental) ? canOpenStripeRefund(rental) : !hasRefundRequest(rental)) && (
                         <button
                             type="button"
                             onClick={() => onRefund(rental)}
@@ -1604,6 +517,7 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
     const [hasMoreRentals, setHasMoreRentals] = useState(false);
     const requestGenerationRef = useRef(0);
     const periodCursorsRef = useRef(new Map());
+    const searchCursorsRef = useRef(new Map());
     const allStationsDataRef = useRef(allStationsData);
     const loadedRentalsRef = useRef(loadedRentals);
 
@@ -1618,43 +532,67 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
     useEffect(() => {
         if (!refundConfirmation) return undefined;
 
+        setLoadedRentals(previous => mergeRentalDocuments(
+            applyRefundConfirmationToRentals(previous, refundConfirmation)
+        ));
+
         const matchingRental = loadedRentalsRef.current.find(rental => (
             rentalMatchesRefundConfirmation(rental, refundConfirmation)
         ));
-        const documentId = matchingRental?.documentId;
+        const documentId = matchingRental?.documentId || refundConfirmation.rentalId || refundConfirmation.documentId;
         if (!documentId) return undefined;
 
         let cancelled = false;
         const retryTimers = new Set();
-        const expectedSuccessfulRefund = isSuccessfulRefundStatus(
-            refundConfirmation.refund_status || refundConfirmation.status
-        );
+        const expectedStatus = resolveRefundConfirmationStatus(refundConfirmation);
+
+        const refreshMatchesConfirmation = (refreshedRental) => {
+            const refreshedStatus = resolveRentalRefundStatus(refreshedRental);
+            if (isSuccessfulRefundStatus(expectedStatus)) {
+                return isSuccessfulRefundStatus(refreshedStatus);
+            }
+            if (isFailedRefundStatus(expectedStatus)) {
+                return isFailedRefundStatus(refreshedStatus);
+            }
+            if (isPendingRefundStatus(expectedStatus)) {
+                return isRecognizedRefundStatus(refreshedStatus);
+            }
+            return refreshedStatus !== '';
+        };
+
+        const scheduleRetry = (attemptIndex) => {
+            const nextAttemptIndex = attemptIndex + 1;
+            if (cancelled || nextAttemptIndex >= REFUND_REFRESH_RETRY_DELAYS_MS.length) return;
+            const timerId = window.setTimeout(() => {
+                retryTimers.delete(timerId);
+                refreshRental(nextAttemptIndex);
+            }, REFUND_REFRESH_RETRY_DELAYS_MS[nextAttemptIndex]);
+            retryTimers.add(timerId);
+        };
 
         const refreshRental = async (attemptIndex) => {
             try {
                 const documentSnapshot = await getDoc(doc(db, 'rentals', documentId));
-                if (cancelled || !documentSnapshot.exists()) return;
+                if (cancelled) return;
+                if (!documentSnapshot.exists()) {
+                    scheduleRetry(attemptIndex);
+                    return;
+                }
 
                 const refreshedRental = mapRentalSnapshot(documentSnapshot);
+                const refreshComplete = refreshMatchesConfirmation(refreshedRental);
+                const displayRental = refreshComplete
+                    ? refreshedRental
+                    : applyRefundConfirmationToRental(refreshedRental, refundConfirmation);
                 setLoadedRentals(previous => mergeRentalDocuments(
-                    replaceLoadedRentalDocument(previous, refreshedRental)
+                    replaceLoadedRentalDocument(previous, displayRental)
                 ));
 
-                const refreshedStatus = normalizeRefundStatus(refreshedRental.refundStatus);
-                const refreshComplete = expectedSuccessfulRefund
-                    ? isSuccessfulRefundStatus(refreshedStatus)
-                    : refreshedStatus !== '';
-                const nextAttemptIndex = attemptIndex + 1;
-                if (!refreshComplete && nextAttemptIndex < REFUND_REFRESH_RETRY_DELAYS_MS.length) {
-                    const timerId = window.setTimeout(() => {
-                        retryTimers.delete(timerId);
-                        refreshRental(nextAttemptIndex);
-                    }, REFUND_REFRESH_RETRY_DELAYS_MS[nextAttemptIndex]);
-                    retryTimers.add(timerId);
-                }
+                if (!refreshComplete) scheduleRetry(attemptIndex);
             } catch (error) {
                 if (!cancelled) {
                     console.error('Unable to refresh refunded rental:', error);
+                    scheduleRetry(attemptIndex);
                 }
             }
         };
@@ -1683,9 +621,9 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
         return clientInfo?.isAdmin ? [] : availableStationIds;
     }, [availableStationIds, clientInfo?.isAdmin, requestedStationIds]);
     const isGlobalAdminScope = Boolean(clientInfo?.isAdmin && requestedStationIds.length === 0);
-    const stationScopeChunks = useMemo(() => (
-        isGlobalAdminScope ? [] : chunkValues(scopedStationIds)
-    ), [isGlobalAdminScope, scopedStationIds]);
+    const ownershipBoundaryKey = (allStationsData || []).map(station => `${station.stationid}:${station.clientAssignment?.assignedAt || ''}`).join('|');
+    const stationQueryScopes = useMemo(() => isGlobalAdminScope ? [] : stationRentalScopes(scopedStationIds, allStationsData || [], clientInfo), [isGlobalAdminScope, scopedStationIds, ownershipBoundaryKey, clientInfo?.isAdmin, clientInfo?.role, clientInfo?.partner]);
+    const stationScopeChunks = useMemo(() => stationQueryScopes.map(scope => scope.stationIds), [stationQueryScopes]);
     const stationVersionKey = useMemo(() => (
         buildStationVersionKey(
             allStationsData,
@@ -1729,10 +667,7 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
             const periodStart = getPeriodStart(activeFilters.period);
             const scopes = isGlobalAdminScope
                 ? [{ key: 'all', stationIds: [] }]
-                : stationScopeChunks.map(stationIds => ({
-                    key: stationIds.join('|'),
-                    stationIds,
-                }));
+                : stationQueryScopes.map(scope => ({...scope, key: `${scope.stationIds.join('|')}:${scope.since}`}));
             const streams = buildRentalFilterQueryStreams(activeFilters);
             const nextCursors = reset ? new Map() : new Map(periodCursorsRef.current);
             const matchingRentals = new Map();
@@ -1746,7 +681,7 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
             ) {
                 const requests = [];
 
-                scopes.forEach(({ key: scopeKey, stationIds }) => {
+                scopes.forEach(({ key: scopeKey, stationIds, since = '' }) => {
                     streams.forEach((stream) => {
                         const cursorKey = `${scopeKey}::${stream.key}`;
                         const cursorState = nextCursors.get(cursorKey);
@@ -1762,7 +697,7 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
                             constraints.push(where(stream.field, '==', stream.value));
                         }
                         constraints.push(
-                            where('rentalTime', '>=', periodStart),
+                            where('rentalTime', '>=', since > periodStart ? since : periodStart),
                             orderBy('rentalTime', 'desc')
                         );
                         if (cursorState?.cursor) {
@@ -1847,36 +782,45 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
         isGlobalAdminScope,
         stationVersionById,
         stationScopeChunks,
+        stationQueryScopes,
         t,
     ]);
 
-    const fetchSearchResults = useCallback(async (term) => {
+    const fetchSearchResults = useCallback(async (term, {reset = true} = {}) => {
         if (!term) return;
         if (!canViewRentalDetails || (!isGlobalAdminScope && stationScopeChunks.length === 0)) {
             setLoadedRentals([]);
             setHasMoreRentals(false);
             setRentalsLoading(false);
+            setRentalsLoadingMore(false);
             return;
         }
 
         const requestGeneration = ++requestGenerationRef.current;
-        setRentalsLoading(true);
-        setRentalsLoadingMore(false);
-        setRentalsError('');
-        setHasMoreRentals(false);
+        if (reset) {
+            searchCursorsRef.current = new Map();
+            setRentalsLoading(true);
+            setRentalsLoadingMore(false);
+            setRentalsError('');
+            setHasMoreRentals(false);
+        } else {
+            setRentalsLoadingMore(true);
+        }
 
         try {
             const rentalsCollection = collection(db, 'rentals');
             const searchValues = buildSearchValues(term);
+            const periodStart = getPeriodStart(activeFilters.period, referenceTime);
             const scopes = isGlobalAdminScope
                 ? [{ stationIds: [] }]
-                : stationScopeChunks.map(stationIds => ({ stationIds }));
-            const queryPromises = [];
+                : stationQueryScopes;
+            const streams = [];
 
-            scopes.forEach(({ stationIds }) => {
+            scopes.forEach(({ stationIds, since = '' }, scopeIndex) => {
                 RENTAL_SEARCH_FIELDS.forEach((fieldName) => {
                     if (stationIds.length > 0 && fieldName === 'rentalStationid') return;
-                    searchValues.forEach((searchValue) => {
+                    const values = fieldName === 'guestPhone' ? [rentalPhoneSearchValue(term)].filter(Boolean) : searchValues;
+                    values.forEach((searchValue) => {
                         const constraints = [];
                         if (stationIds.length === 1) {
                             constraints.push(where('rentalStationid', '==', stationIds[0]));
@@ -1886,17 +830,22 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
                         constraints.push(
                             where(fieldName, '==', searchValue)
                         );
-                        if (fieldName === 'card_last4') {
+                        if (fieldName === 'card_last4' || fieldName === 'guestPhone') {
                             constraints.push(orderBy('rentalTime', 'desc'));
                         }
-                        constraints.push(limit(RENTAL_SEARCH_RESULT_LIMIT));
-                        queryPromises.push(getDocs(query(rentalsCollection, ...constraints)));
+                        streams.push({
+                            key: `field:${scopeIndex}:${fieldName}:${typeof searchValue}:${searchValue}`,
+                            constraints,
+                            since,
+                        });
                     });
                 });
             });
 
             const normalizedTerm = normalizeText(term);
+            const allowedStations = isGlobalAdminScope ? null : new Set(scopedStationIds);
             const locationStationIds = availableStationIds.filter((stationId) => {
+                if (allowedStations && !allowedStations.has(stationId)) return false;
                 const station = (allStationsDataRef.current || []).find(item => item.stationid === stationId);
                 return (
                     textIncludes(stationId, normalizedTerm) ||
@@ -1904,60 +853,97 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
                     textIncludes(station?.info?.place, normalizedTerm)
                 );
             });
-            chunkValues(locationStationIds).forEach((stationIds) => {
+            const filterStreams = buildRentalFilterQueryStreams(activeFilters);
+            stationRentalScopes(locationStationIds, allStationsDataRef.current || [], clientInfo).forEach(({stationIds, since}, scopeIndex) => {
                 const stationConstraint = stationIds.length === 1
                     ? where('rentalStationid', '==', stationIds[0])
                     : where('rentalStationid', 'in', stationIds);
-                queryPromises.push(getDocs(query(
-                    rentalsCollection,
-                    stationConstraint,
-                    orderBy('rentalTime', 'desc'),
-                    limit(RENTAL_SEARCH_RESULT_LIMIT)
-                )));
+                filterStreams.forEach(stream => {
+                    streams.push({
+                        key: `location:${scopeIndex}:${stationIds.join('|')}:${stream.key}`,
+                        since,
+                        constraints: [
+                            stationConstraint,
+                            ...(stream.field ? [where(stream.field, '==', stream.value)] : []),
+                            where('rentalTime', '>=', since > periodStart ? since : periodStart),
+                            orderBy('rentalTime', 'desc'),
+                        ],
+                    });
+                });
             });
 
+            const cursors = reset ? new Map() : new Map(searchCursorsRef.current);
+            const matches = new Map();
             if (isGlobalAdminScope && /^[^/]{1,150}$/.test(term)) {
-                queryPromises.push(getDoc(doc(rentalsCollection, term)));
-            }
-
-            const settledResults = await withRentalQueryTimeout(Promise.allSettled(queryPromises));
-            if (requestGeneration !== requestGenerationRef.current) return;
-
-            const allowedStations = isGlobalAdminScope ? null : new Set(scopedStationIds);
-            const matches = [];
-            let successfulQueries = 0;
-            settledResults.forEach((result) => {
-                if (result.status !== 'fulfilled') return;
-                successfulQueries += 1;
-                const snapshot = result.value;
-                if (snapshot?.docs) {
-                    snapshot.docs.forEach(documentSnapshot => matches.push(mapRentalSnapshot(documentSnapshot)));
-                } else if (snapshot?.exists?.()) {
-                    matches.push(mapRentalSnapshot(snapshot));
+                const exact = await getDoc(doc(rentalsCollection, term));
+                if (requestGeneration !== requestGenerationRef.current) return;
+                if (exact.exists()) {
+                    const rental = mapRentalSnapshot(exact);
+                    const rentalDate = getRentalActivityDate(rental);
+                    if (rentalDate && rentalDate >= new Date(periodStart) &&
+                        rentalMatchesActiveFilters(rental, activeFilters, {
+                            getStationVersion: item => stationVersionById.get(String(item?.rentalStationid || '')) || '',
+                            hasLogError: rentalHasLogError,
+                        })) {
+                        matches.set(rental.documentId, rental);
+                    }
                 }
-            });
-            if (successfulQueries === 0 && settledResults.length > 0) {
-                throw settledResults[0].reason;
             }
 
-            const scopedMatches = allowedStations
-                ? matches.filter(rental => allowedStations.has(String(rental.rentalStationid || '')))
-                : matches;
-            setLoadedRentals(mergeRentalDocuments(seededRentals, scopedMatches));
+            let rounds = 0;
+            while (matches.size < RENTAL_FILTER_MATCH_TARGET && rounds < RENTAL_FILTER_MAX_QUERY_ROUNDS) {
+                const requests = streams.filter(stream => !cursors.get(stream.key)?.exhausted).map(stream => {
+                    const cursor = cursors.get(stream.key)?.cursor;
+                    return {
+                        stream,
+                        promise: getDocs(query(rentalsCollection, ...stream.constraints,
+                            ...(cursor ? [startAfter(cursor)] : []), limit(RENTAL_SEARCH_RESULT_LIMIT))),
+                    };
+                });
+                if (requests.length === 0) break;
+                const snapshots = await withRentalQueryTimeout(Promise.all(requests.map(request => request.promise)));
+                if (requestGeneration !== requestGenerationRef.current) return;
+                snapshots.forEach((snapshot, index) => {
+                    const {stream} = requests[index];
+                    cursors.set(stream.key, {
+                        cursor: snapshot.docs[snapshot.docs.length - 1] || null,
+                        exhausted: snapshot.size < RENTAL_SEARCH_RESULT_LIMIT,
+                    });
+                    snapshot.docs.forEach(documentSnapshot => {
+                        const rental = mapRentalSnapshot(documentSnapshot);
+                        if (allowedStations && !allowedStations.has(String(rental.rentalStationid || ''))) return;
+                        if (stream.since && String(rental.rentalTime || '') < stream.since) return;
+                        const station = (allStationsDataRef.current || []).find(item => item.stationid === rental.rentalStationid);
+                        const enriched = {
+                            ...rental,
+                            rentalLocation: rental.rentalLocation || station?.info?.location,
+                            rentalPlace: rental.rentalPlace || station?.info?.place,
+                        };
+                        const rentalDate = getRentalActivityDate(rental);
+                        if (!rentalDate || rentalDate < new Date(periodStart) ||
+                            !rentalMatchesSearchTerm(enriched, normalizedTerm) ||
+                            !rentalMatchesActiveFilters(rental, activeFilters, {
+                                getStationVersion: item => stationVersionById.get(String(item?.rentalStationid || '')) || '',
+                                hasLogError: rentalHasLogError,
+                            })) return;
+                        matches.set(rental.documentId, rental);
+                    });
+                });
+                rounds += 1;
+            }
+
+            searchCursorsRef.current = cursors;
+            const hasMore = streams.some(stream => !cursors.get(stream.key)?.exhausted);
+            setLoadedRentals(previous => reset
+                ? mergeRentalDocuments(Array.from(matches.values()))
+                : mergeRentalDocuments(previous, Array.from(matches.values())));
+            setHasMoreRentals(hasMore);
             setRentalsError('');
         } catch (error) {
             if (requestGeneration !== requestGenerationRef.current) return;
             console.error('Unable to search rentals:', error);
-            if (
-                seededRentals.length > 0 &&
-                normalizeText(term) === normalizeText(initialSearch)
-            ) {
-                setLoadedRentals(seededRentals);
-                setRentalsError('');
-            } else {
-                setLoadedRentals([]);
-                setRentalsError(t('rentals_search_error'));
-            }
+            if (reset) setLoadedRentals([]);
+            setRentalsError(t('rentals_search_error'));
         } finally {
             if (requestGeneration === requestGenerationRef.current) {
                 setRentalsLoading(false);
@@ -1965,13 +951,21 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
             }
         }
     }, [
+        activeFilters.period,
+        activeFilters.gateway,
+        activeFilters.returnType,
+        activeFilters.status,
+        activeFilters.version,
         availableStationIds,
         canViewRentalDetails,
-        initialSearch,
+        clientInfo?.isAdmin,
+        clientInfo?.clientId,
+        clientInfo?.role,
         isGlobalAdminScope,
-        seededRentals,
         scopedStationIds,
+        stationVersionById,
         stationScopeChunks,
+        stationQueryScopes,
         t,
     ]);
 
@@ -1986,23 +980,12 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
 
     useEffect(() => {
         if (!committedSearch) return undefined;
-        if (
-            seededRentals.length > 0 &&
-            normalizeText(committedSearch) === normalizeText(initialSearch)
-        ) {
-            setLoadedRentals(seededRentals);
-            setRentalsLoading(false);
-            setRentalsLoadingMore(false);
-            setRentalsError('');
-            setHasMoreRentals(false);
-            return undefined;
-        }
         setCurrentPage(1);
-        fetchSearchResults(committedSearch);
+        fetchSearchResults(committedSearch, {reset: true});
         return () => {
             requestGenerationRef.current += 1;
         };
-    }, [committedSearch, fetchSearchResults, initialSearch, seededRentals]);
+    }, [committedSearch, fetchSearchResults]);
 
     const chargerLocations = useMemo(() => {
         const map = new Map();
@@ -2034,10 +1017,13 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
                 location: station.info?.location,
                 place: station.info?.place,
                 version: isV2Kiosk(station) ? 'v2' : 'v1',
+                gateway: station.hardware?.gateway,
             });
         });
 
-        let rentals = loadedRentals.map(rental => {
+        const boundaries = new Map((allStationsData || []).map(station => [station.stationid, station.clientAssignment?.assignedAt || '']));
+        const currentClient = clientInfo && !clientInfo.isAdmin && clientInfo.role !== 'partner' && clientInfo.partner !== true;
+        let rentals = loadedRentals.filter(rental => !currentClient || !boundaries.get(rental.rentalStationid) || rental.rentalTime >= boundaries.get(rental.rentalStationid)).map(rental => {
             const chargerId = firstPresent(rental.sn, rental.chargerid);
             const chargerLocation = chargerLocations.get(String(chargerId || ''));
             const stationInfo = stationToClientMap.get(rental.rentalStationid);
@@ -2045,13 +1031,14 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
             return {
                 ...rental, // Keep original rental data
                 // Enrich with station info, but don't overwrite existing rental fields
-                clientId: stationInfo?.clientId || rental.clientId,
+                clientId: rental.clientId || rental.clientid || stationInfo?.clientId,
                 repId: stationInfo?.rep || rental.repId,
                 location: chargerLocation,
                 isLocked: chargerLocation?.isLocked || false,
                 rentalLocation: rental.rentalLocation || stationInfo?.location,
                 rentalPlace: rental.rentalPlace || stationInfo?.place,
                 stationVersion,
+                stationGateway: stationInfo?.gateway,
             };
         });
 
@@ -2157,8 +1144,9 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
     };
 
     const handleLoadMoreRentals = () => {
-        if (!committedSearch && !rentalsLoading && !rentalsLoadingMore) {
-            fetchPeriodBatch({ reset: false });
+        if (!rentalsLoading && !rentalsLoadingMore) {
+            if (committedSearch) fetchSearchResults(committedSearch, {reset: false});
+            else fetchPeriodBatch({ reset: false });
         }
     };
 
@@ -2211,13 +1199,54 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
     return (
         <div className="min-h-screen bg-gray-100">
             <CommandStatusToast status={commandStatus} onDismiss={() => setCommandStatus(null)} />
-            <RefundModal
+            {showRefundModal && isStripeRental(rentalToRefund) ? <StripeRefundModal
+                key={rentalToRefund.documentId}
+                rental={rentalToRefund}
+                language={language}
+                onClose={() => { setShowRefundModal(false); setRentalToRefund(null); }}
+                onResult={async result => {
+                    setCommandStatus({state: result.state === 'succeeded' ? 'success' : ['failed', 'partially_succeeded'].includes(result.state) ? 'error' : 'pending', message: result.message});
+                    const confirmation = {
+                        ...result,
+                        action: 'refund',
+                        rentalId: result.rentalId || rentalToRefund?.documentId,
+                        refundProvider: 'STRIPE',
+                        time: new Date().toISOString(),
+                    };
+                    setLoadedRentals(previous => mergeRentalDocuments(
+                        applyRefundConfirmationToRentals(previous, confirmation)
+                    ));
+                    try {
+                        const rentalId = confirmation.rentalId;
+                        if (!rentalId) return;
+                        const snapshot = await getDoc(doc(db, 'rentals', rentalId));
+                        if (snapshot.exists()) {
+                            const refreshedRental = mapRentalSnapshot(snapshot);
+                            const refreshedStatus = resolveRentalRefundStatus(refreshedRental);
+                            const expectedStatus = resolveRefundConfirmationStatus(confirmation);
+                            const refreshComplete = (
+                                isSuccessfulRefundStatus(expectedStatus) && isSuccessfulRefundStatus(refreshedStatus)
+                            ) || (
+                                isFailedRefundStatus(expectedStatus) && isFailedRefundStatus(refreshedStatus)
+                            ) || (
+                                isPendingRefundStatus(expectedStatus) && isRecognizedRefundStatus(refreshedStatus)
+                            );
+                            setLoadedRentals(previous => mergeRentalDocuments(replaceLoadedRentalDocument(
+                                previous,
+                                refreshComplete
+                                    ? refreshedRental
+                                    : applyRefundConfirmationToRental(refreshedRental, confirmation)
+                            )));
+                        }
+                    } catch { /* A later refresh reads the persisted processor result. */ }
+                }}
+            /> : <RefundModal
                 isOpen={showRefundModal}
                 onClose={() => setShowRefundModal(false)}
                 onConfirm={handleConfirmRefund}
                 rental={rentalToRefund}
                 t={t}
-            />
+            />}
             <ConfirmationModal 
                 isOpen={commandModalOpen} 
                 onClose={() => setCommandModalOpen(false)}
@@ -2248,7 +1277,7 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
                         ))}
                         <div className="flex-grow"></div>
                         <div className="text-right">
-                            <span className="text-lg font-bold text-gray-800">{filteredRentals.length}</span>
+                            <span className="text-lg font-bold text-gray-800">{filteredRentals.length}{committedSearch && hasMoreRentals ? '+' : ''}</span>
                             <span className="text-sm text-gray-500 ml-2">
                                 {committedSearch ? t('rental_search_results') : t('rentals_loaded')}
                             </span>
@@ -2385,7 +1414,7 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
                             return <RentalCard 
                                 key={`${rental.orderid}-${rental.status}-${getRentalActivityTimestamp(rental)}`}
                                 rental={rental} t={t} 
-                                onRefund={clientInfo?.features?.rentals ? handleRefundClick : null}
+                                onRefund={(isStripeRental(rental) ? canRefundStripeRental(clientInfo) : clientInfo?.features?.rentals) ? handleRefundClick : null}
                                 onLockClick={() => handleLockClick(rental)}
                                 canLock={canLock}
                                 onNavigateToChargers={onNavigateToChargers}
@@ -2398,7 +1427,7 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
                     )}
                 </div>
 
-                {!rentalsLoading && !rentalsError && !committedSearch && hasMoreRentals && (
+                {!rentalsLoading && !rentalsError && hasMoreRentals && (
                     <div className="mt-8 flex justify-center">
                         <button
                             type="button"

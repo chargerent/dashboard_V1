@@ -5,7 +5,7 @@ import ConfirmationModal from '../components/UI/ConfirmationModal';
 import CommandStatusToast from '../components/UI/CommandStatusToast';
 import DashboardPageActions, { DashboardLanguageToggle } from '../components/UI/DashboardPageActions.jsx';
 import { formatDateTime, formatDuration } from '../utils/dateFormatter';
-import { formatRentalChargeAmount, isReturnedRentalStatus, normalizeRefundStatus } from '../utils/rentals.js';
+import { formatRentalChargeAmount, isReturnedRentalStatus, normalizeRefundStatus, rentalGuestIdentity } from '../utils/rentals.js';
 import { normalizeText, textEquals, toText } from '../utils/text';
 import { isKioskOnline } from '../utils/helpers';
 import { chargerMatchesSearchTerm } from '../utils/chargerSearch.js';
@@ -40,11 +40,6 @@ const formatTransactionId = (value) => {
     if (transactionId.length <= 18) return transactionId;
 
     return `${transactionId.slice(0, 8)}...${transactionId.slice(-6)}`;
-};
-
-const formatCardLast4 = (value) => {
-    const cardLast4 = String(value || '').trim();
-    return cardLast4;
 };
 
 const formatPower = (value) => {
@@ -155,7 +150,7 @@ const RentalHistoryItem = ({ rental, t, onOpen }) => {
     const vendIssueParts = buildVendIssueParts(rental, t);
     const isShortRental = isReturnedRentalStatus(rental.status) && rental.rentalPeriod && rental.rentalPeriod < 5 * 60 * 1000;
     const attemptsCount = Array.isArray(rental.vendAttempts) ? rental.vendAttempts.length : 0;
-    const cardLast4 = formatCardLast4(rental.card_last4);
+    const guestIdentity = rentalGuestIdentity(rental);
     const rentalTimeLabel = formatDateTime(rental.rentalTime);
     const returnTimeLabel = rental.returnTime ? formatDateTime(rental.returnTime) : t('in_use');
     const metadataPills = [
@@ -185,9 +180,9 @@ const RentalHistoryItem = ({ rental, t, onOpen }) => {
                     <p className="mt-0.5 truncate font-mono text-[11px] text-gray-500" title={transactionId}>
                         ID: {formatTransactionId(transactionId) || '—'}
                     </p>
-                    {cardLast4 && (
-                        <p className="mt-0.5 truncate font-mono text-[11px] text-gray-500">
-                            {t('card')}: {cardLast4}
+                    {guestIdentity.value && (
+                        <p className="mt-0.5 truncate font-mono text-[11px] text-gray-500" title={guestIdentity.value}>
+                            {t(guestIdentity.labelKey)}: {guestIdentity.value}
                         </p>
                     )}
                 </div>

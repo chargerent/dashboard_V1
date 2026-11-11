@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "verifyServiceSid": "VA1b9c371877010fb38db1b8d1f3b03c9f",
+  "contacts": [
+    {
+      "accountName": "George",
+      "id": "george",
+      "uid": "kyUjXXmFlBUuux4SQ3HxKBxuh342",
+      "phoneE164": "+18189960996"
+    },
+    {
+      "accountName": "Arthur",
+      "id": "arthur",
+      "uid": "6QnAkepBF9dCm12FsJSSI3XCUAM2",
+      "phoneE164": "+13109939671"
+    }
+  ]
+}

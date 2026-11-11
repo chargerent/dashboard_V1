@@ -15,6 +15,34 @@ const {
 const {createReceiptService} = require("./rentalReceipt");
 const {V2AmazonGatewayError, createV2AmazonGateway} = require("./v2AmazonGateway");
 
+test("Lease Simple Daily describes only the rental tiers that apply before the deadline", () => {
+  const {returnCharge} = require("./ctf7Rental");
+  const installation = {stationId: "FR8015", stripeMode: "live", stripeAccountCountry: "FR"};
+  const hardware = {gatewayoptions: "FULLPRICE"};
+  const pricing = {text: "LEASE - SIMPLE DAILY", currency: "EUR", kioskmode: "LEASE",
+    initialperiod: 24, authamount: 50, dailyprice: 50, buyprice: 50, overdue: 1, taxrate: 0,
+    rate: [{time: 1440, price: 0}]};
+  const oneDay = resolveKioskOffer(installation, {hardware, pricing});
+  assert.deepEqual(oneDay.pricingLines, [
+    "Free for the first 24 hours",
+    "€50.00 if not returned within 24 hours",
+  ]);
+  assert.equal(oneDay.paymentAmountCents, 5000);
+  assert.equal(returnCharge(oneDay.pricingSnapshot, 1440 * 60000).totalCharged, 0);
+  assert.equal(returnCharge(oneDay.pricingSnapshot, 1441 * 60000).totalCharged, 50);
+
+  const threeDays = resolveKioskOffer(installation, {hardware, pricing: {...pricing, overdue: 3, dailyprice: 8,
+    rate: [...pricing.rate, {time: 2880, price: 8}, {time: 4320, price: 16}]}});
+  assert.deepEqual(threeDays.pricingLines, [
+    "Free for the first 24 hours",
+    "€8.00 for each additional 24-hour period",
+    "€50.00 if not returned after 3 days",
+  ]);
+  for (const [minutes, charge] of [[1440, 0], [1441, 8], [2881, 16], [4320, 16], [4321, 50]]) {
+    assert.equal(returnCharge(threeDays.pricingSnapshot, minutes * 60000).totalCharged, charge);
+  }
+});
+
 test("Event Simple shows the free day while preserving the card hold and elapsed-time billing", () => {
   const {returnCharge} = require("./ctf7Rental");
   const pricing = {text: "EVENT - SIMPLE", currency: "US", symbol: "$", kioskmode: "LEASE",
@@ -33,6 +61,18 @@ test("Event Simple shows the free day while preserving the card hold and elapsed
   assert.deepEqual(offer.pricingSnapshot.rate, pricing.rate);
   assert.equal(returnCharge(offer.pricingSnapshot, 24 * 3600000).totalCharged, 0);
   assert.equal(returnCharge(offer.pricingSnapshot, 24 * 3600000 + 60000).totalCharged, 1);
+});
+test("Event Comp cannot use an ordinary payment route without its zero-settlement owner", () => {
+  const pricing = {text: "EVENT - COMP", currency: "US", symbol: "$", kioskmode: "LEASE",
+    initialperiod: 24, authamount: 1, dailyprice: 55, buyprice: 55, overdue: 1, taxrate: 0,
+    rate: [{time: 1440, price: 0}]};
+  const installation = {stationId: "US6000", stripeMode: "test", stripeAccountCountry: "US"};
+  const kiosk = {hardware: {gatewayoptions: "INITIALPRICE"}, pricing};
+  assert.throws(() => resolveKioskOffer(installation, kiosk), {code: 'checkout-method'});
+  const localQuote = resolveKioskOffer(installation, kiosk, {allowComp: true});
+  assert.equal(localQuote.paymentAmountCents, 100);
+  assert.equal(localQuote.planCode, 'EVENT_COMP');
+  assert.match(localQuote.pricingLines[2], /if not returned/);
 });
 
 function reservationStoreForDevice(deviceData) {
@@ -1058,7 +1098,7 @@ test("French live terminals retain the configured EUR currency", () => {
   assert.equal(offer.symbol, "€");
 });
 
-test("accepts only the approved French WisePad integrated app in live mode", () => {
+test("accepts approved US M2 and French WisePad integrated apps in live mode", () => {
   const installation = validateInstallation({
     ...INSTALLATION,
     stationId: "FR8011",
@@ -1069,19 +1109,24 @@ test("accepts only the approved French WisePad integrated app in live mode", () 
   });
   assert.equal(installation.stripeMode, "live");
   assert.equal(installation.stripeAccountCountry, "FR");
+  const us = validateInstallation({...installation, stationId: "US8012",
+    stripeAccountCountry: "US", stripeReaderType: "stripe_m2"});
+  assert.equal(us.stripeAccountCountry, "US");
+  assert.throws(() => validateInstallation({...us, stripeAccountCountry: "CA"}), /requires the integrated/);
+  assert.throws(() => validateInstallation({...us, packageName: "com.chargerent.kiosk"}), /requires the integrated/);
 
   assert.throws(() => validateInstallation({
     ...installation,
     stripeAccountCountry: "US",
-  }), /approved only for the French integrated kiosk app with WisePad 3/);
+  }), /requires the integrated kiosk app with US Stripe M2 or French WisePad 3/);
   assert.throws(() => validateInstallation({
     ...installation,
     stripeReaderType: "stripe_m2",
-  }), /approved only for the French integrated kiosk app with WisePad 3/);
+  }), /requires the integrated kiosk app with US Stripe M2 or French WisePad 3/);
   assert.throws(() => validateInstallation({
     ...installation,
     packageName: "com.chargerent.kiosk",
-  }), /approved only for the French integrated kiosk app with WisePad 3/);
+  }), /requires the integrated kiosk app with US Stripe M2 or French WisePad 3/);
 });
 
 test("FULLPRICE creates a buy-price manual-capture card-present authorization", async () => {
@@ -1345,4 +1390,25 @@ test("CTF7 uses the same reserve/pay/vend lifecycle and preserves twelve-byte ba
 test("CTF7 commissioning gates reject before any payment request", () => {
   assert.throws(() => resolveKioskOffer(INSTALLATION, {...KIOSK, hardware: {...KIOSK.hardware, type: "CTF7"}}), /awaiting hardware/);
   assert.throws(() => validateInstallation({...INSTALLATION, moduleId: "LM-TEST000007"}), /awaiting hardware/);
+});
+
+test('new server-created payments use one reserved reference and persist it after proven release', async () => {
+  const {service, store, stripe} = createFixture();
+  let allocated = 0;
+  store.allocateCustomerReference = async (installation, transactionId) => {
+    assert.equal(installation.id, INSTALLATION.id);assert.equal(transactionId, 'test-id-2');
+    allocated++;return 'R1234567';
+  };
+  await service.createInteraction(request({body:{intent:'rent', provisionId:INSTALLATION.provisionId}}));
+  await service.createPaymentIntent(request(), 'test-id-2');
+  await service.createPaymentIntent(request(), 'test-id-2');
+  assert.equal(allocated, 1);assert.equal(stripe.calls.creates.length, 1);
+  assert.equal(stripe.calls.creates[0].params.statement_descriptor_suffix, 'R1234567');
+  assert.match(stripe.calls.creates[0].params.description, /Ref R1234567/);
+  assert.equal(Object.hasOwn(stripe.calls.creates[0].params.metadata, 'customerReference'), false);
+  stripe.intents.get('pi_test_8019').status = 'requires_capture';
+  store.rentals.set('pi_test_8019', {status:'rented', vendState:'dispensed', rentalStationid:'CA8019',
+    vendConfirmationSource:'popup_sn', vendAttempts:[{status:'succeeded'}], rentalSlotid:2, chargerid:41807101});
+  await service.getInteraction(request(), 'test-id-2');
+  assert.equal(store.rentals.get('pi_test_8019').customerReference, 'R1234567');
 });

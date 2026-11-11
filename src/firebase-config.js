@@ -24,7 +24,10 @@ const shouldForceLongPolling = (() => {
     return false;
   }
 
-  return window.localStorage.getItem("firestoreForceLongPolling") === "1";
+  // Firestore's streaming transport can stall in local Chrome development
+  // sessions even when the machine can reach Firebase normally. Long polling
+  // avoids leaving reads (including reports) permanently stuck on "Loading".
+  return import.meta.env.DEV || window.localStorage.getItem("firestoreForceLongPolling") === "1";
 })();
 
 const firestoreSettings = shouldForceLongPolling ? {

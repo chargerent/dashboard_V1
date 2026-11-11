@@ -4,14 +4,15 @@ import { EyeIcon, EyeSlashIcon } from "@heroicons/react/24/outline";
 import { translations } from "../utils/translations";
 
 import { signInWithEmailAndPassword } from "firebase/auth";
-import { doc, getDoc } from "firebase/firestore";
+import { doc, getDoc, getDocFromServer } from "firebase/firestore";
 import { auth, db } from "../firebase-config";
 import { callFunctionPublic } from "../utils/callableRequest";
+import LoginMfaForm from "./LoginMfaForm";
 
 // Change if you picked a different mapping domain
 const AUTH_MAPPING_DOMAIN = "auth.charge.rent";
 
-function LoginPage({ onLogin }) {
+function LoginPage({ onLogin, mfa, onCancel }) {
   const t = (key) => translations["en"][key] || key; // Login page defaults to English
 
   const [username, setUsername] = useState("");
@@ -56,13 +57,16 @@ function LoginPage({ onLogin }) {
       }
 
       try {
-        await signInWithEmailAndPassword(auth, email, password);
+        const { user } = await signInWithEmailAndPassword(auth, email, password);
+        getDocFromServer(doc(db, "users", user.uid)).then(snap => {
+          if (snap.exists()) trackAttempt(true);
+        }).catch(() => {});
       } catch (authError) {
         trackAttempt(false);
         throw authError;
       }
 
-      trackAttempt(true);
+      setPassword("");
       onLogin();
       return;
     } catch {
@@ -92,7 +96,11 @@ function LoginPage({ onLogin }) {
           </h2>
         </div>
 
-        <form className="mt-8 space-y-6 bg-white p-8 shadow-lg rounded-lg" onSubmit={handleSubmit}>
+        {mfa ? <LoginMfaForm mfa={mfa} onLogin={onLogin} onCancel={onCancel} /> : loading ? (
+          <div role="status" aria-live="polite" className="mt-8 rounded-lg bg-white p-8 text-center text-gray-700 shadow-lg">
+            {t("signing_in")}
+          </div>
+        ) : <form className="mt-8 space-y-6 bg-white p-8 shadow-lg rounded-lg" onSubmit={handleSubmit}>
           <div className="rounded-md shadow-sm -space-y-px">
             <div>
               <input
@@ -150,7 +158,7 @@ function LoginPage({ onLogin }) {
               {loading ? t("signing_in") : t("sign_in")}
             </button>
           </div>
-        </form>
+        </form>}
       </div>
     </div>
   );

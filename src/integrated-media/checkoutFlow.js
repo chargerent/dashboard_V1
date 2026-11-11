@@ -1,6 +1,9 @@
 import {checkoutReturnedReceipt} from './checkoutReceipt.js';
 import {checkoutTermsUrl} from './checkoutTerms.js';
 import {PAYMENT_MIN_HEIGHT,PAYMENT_MAX_HEIGHT} from './mediaLayout.js';
+import {fitCheckoutContent} from './checkoutSizing.js';
+import {selectScreenTemplate} from './screenTemplates.js';
+
 export const IDLE_CHECKOUT_FLOW={step:'start',pageId:null,consent:false};
 export const CHECKOUT_INACTIVITY_MS=45000;
 export const CHECKOUT_PAYMENT_TIMEOUT_MS=45000;
@@ -60,17 +63,19 @@ export function returnReceiptSizing(panelHeight,scale=1) {
 export function checkoutReturnReceiptUrl(profile,event,interaction) {
   return checkoutReturnedReceipt(event,interaction)?.url || null;
 }
-export function floatingCheckoutGeometry(width=1080,height=1920,fraction=.16,fontScale=1) {
-  const scale=Math.min(width,height)/1080;
-  const minimum=height>width?384*scale:(360+Math.max(0,fontScale-1)*100)*scale;
-  const expandedHeight=Math.round(height*Math.max(PAYMENT_MIN_HEIGHT,Math.min(PAYMENT_MAX_HEIGHT,Number.isFinite(fraction)?fraction:.32)));
-  return {scale,contentScale:Math.min(1,expandedHeight/minimum),idleWidth:560*scale,idleHeight:128*scale,expandedWidth:width-64*scale,expandedHeight,bottom:32*scale,radius:40*scale};
+export function floatingCheckoutGeometry(width=1080,height=1920,fraction=.16,fontScale=1,template=selectScreenTemplate(width,height)) {
+  const card=template.card,scale=Math.max(.01,Math.min(width,height)/card.edgeReference);
+  const accessibility=Math.max(1,fontScale);
+  const minimum=(card.heightPolicy==='fixed-fraction'?card.baseHeight+(accessibility-1)*card.fontGrowth:card.baseHeight*accessibility)*scale;
+  const requestedHeight=Math.round(height*Math.max(PAYMENT_MIN_HEIGHT,Math.min(PAYMENT_MAX_HEIGHT,Number.isFinite(fraction)?fraction:.32)));
+  return fitCheckoutContent({template,scale,fontScale,contentScale:1,idleWidth:card.idleWidth*scale,idleHeight:card.idleHeight*scale,
+    expandedWidth:width-2*card.margin*scale,requestedHeight,expandedHeight:requestedHeight,bottom:card.margin*scale,radius:card.radius*scale},height,minimum);
 }
 export function directTapCheckoutGeometry(geometry,width,height,stage,directTap=false) {
-  if(!directTap)return geometry;
-  const tapToRent=['touch_ready','waiting_for_card'].includes(stage);
-  const minimum=(height>width?(tapToRent?392:384):520)*geometry.scale;
-  return {...geometry,contentScale:Math.min(geometry.contentScale ?? 1,geometry.expandedHeight/minimum)};
+  if(!directTap || (stage==='information' && geometry.template.recognized===false))return geometry;
+  const tapToRent=['touch_ready','waiting_for_card'].includes(stage),card=geometry.template.card;
+  const minimum=(tapToRent?card.tapToRentHeight:card.directTapHeight)*geometry.scale*Math.max(1,geometry.fontScale ?? 1);
+  return fitCheckoutContent(geometry,height,minimum);
 }
 export function checkoutLinkUrl(profile,stage,interaction,checkout={},language='en') {
   if(stage==='terms')return checkoutTermsUrl(checkout,language,profile?.links?.terms);
@@ -87,6 +92,11 @@ export function checkoutUsesColumns(width=1080,height=1920,fraction=.32) {
   return (width>height && width>680*density) || (panelHeight<220*density && width>=480*density);
 }
 export function checkoutMoney(cents,currency='usd',language='en') {return Number.isFinite(cents)?new Intl.NumberFormat(({en:'en-US',fr:'fr-FR',es:'es-ES'})[language] || 'en-US',{style:'currency',currency:currency.toUpperCase()}).format(cents/100):'—';}
+export function checkoutReviewPriceSummary({liveTerminalEnabled=false,offer={},deposit='—',fallback=''}={}) {
+  const lines=Array.isArray(offer?.pricingLines)?offer.pricingLines.filter(line=>typeof line==='string' && line.trim()):[];
+  if(!liveTerminalEnabled || !lines.length)return fallback;
+  return (offer.paymentRequired===false?lines:[`${deposit} deposit`,...lines]).join(' · ');
+}
 export function checkoutPopupValues({event,offer,interaction,language='en'}) {
   // Slot reuse does not identify a rental. Only its explicit interaction ID can
   // connect this station event to the browser tab's financial state.

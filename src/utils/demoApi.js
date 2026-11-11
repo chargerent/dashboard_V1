@@ -4,7 +4,8 @@ import { auth } from '../firebase-config';
 export const DEMO_API_ORIGIN = 'https://demo.chargerentstations.com';
 export const DEMO_PUBLIC_ORIGIN = 'https://demo.chargerentstations.com';
 const messages = {
-  SIGN_IN_REQUIRED: 'Please sign in again.', ADMIN_REQUIRED: 'Only administrators can manage demos.',
+  SIGN_IN_REQUIRED: 'Please sign in again.', ADMIN_REQUIRED: 'Demos access is not enabled for this account.', DEMOS_REQUIRED: 'Demos access is not enabled for this account.',
+  NOT_FOUND: 'This demo is unavailable or belongs to another account.',
   CONFLICT: 'This demo changed in another window. Reload it before saving.',
   INVALID_PROFILE: 'Check the name, languages, color and daily text limit.',
   ARTWORK_REQUIRED: 'Add artwork for the default language.', IMAGE_TOO_LARGE: 'Choose an image smaller than 4 MB.',

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-
 import {
     buildRentalFilterQueryStreams,
     buildStationVersionKey,
@@ -11,11 +10,44 @@ import {
 } from '../src/utils/rentalQueryFilters.js';
 import {
     isPendingRefundStatus,
+    isReturnedAfterPurchaseCutoff,
     isSuccessfulRefundStatus,
+    rentalCardStatus,
+    rentalGuestIdentity,
+    rentalPhoneSearchValue,
 } from '../src/utils/rentals.js';
+
+test('confirmed purchase remains Purchased after a late physical return for any gateway', () => {
+    for (const gateway of ['STRIPE', 'PAYTERP68', 'APOLLO']) {
+        const rental = {gateway, status: 'returned', returnTime: '2026-10-26T12:00:00Z',
+            returnedAfterPurchaseCutoff: true, purchaseCharge: {state: 'captured', amountCents: 3500}};
+        assert.equal(isReturnedAfterPurchaseCutoff(rental), true);
+        assert.equal(rentalCardStatus(rental), 'purchased');
+    }
+    assert.equal(rentalCardStatus({status: 'returned', returnTime: '2026-10-26T12:00:00Z',
+        returnedAfterPurchaseCutoff: true, purchaseCharge: {state: 'authorized'}}), 'returned');
+});
 
 assert.equal(isSuccessfulRefundStatus('cancelled'), true);
 assert.equal(isPendingRefundStatus('cancel-pending'), true);
+
+test('phone rental identity uses the verified full number instead of stale card metadata', () => {
+    assert.deepEqual(rentalGuestIdentity({checkoutMethod: 'phone', guestPhone: '+12025550100', guestPhoneMasked: '•••• 0100', card_last4: '4242'}),
+        {isPhone: true, labelKey: 'rental_phone', value: '+12025550100'});
+    assert.equal(rentalGuestIdentity({phoneVerificationId: 'legacy-session', guestPhoneMasked: '•••• 0100'}).value, '•••• 0100');
+    assert.deepEqual(rentalGuestIdentity({checkoutMethod: 'card', card_last4: '4242'}), {isPhone: false, labelKey: 'card', value: '4242'});
+});
+
+test('international phone searches accept formatting and preserve exact four-digit card lookup', () => {
+    const rental = {checkoutMethod: 'phone', guestPhone: '+12025550100'};
+    for (const value of ['+1 (202) 555-0100', '1 202 555 0100', '+12025550100']) {
+        assert.equal(rentalPhoneSearchValue(value), '+12025550100');
+        assert.equal(rentalMatchesSearchTerm(rental, value), true);
+    }
+    assert.equal(rentalPhoneSearchValue('0100'), '');
+    assert.equal(rentalMatchesSearchTerm(rental, '+12025550109'), false);
+    assert.equal(rentalMatchesSearchTerm(rental, '0100'), false);
+});
 
 test('rare exact statuses are queried before the 30-day result is paged', () => {
     assert.deepEqual(

@@ -5,11 +5,14 @@ Android kiosk app and its external Stripe Terminal reader.
 
 ## Secret boundary
 
-The Cloud Function binds `STRIPE_TEST_SECRET_KEY` and
-`STRIPE_FR_LIVE_SECRET_KEY` from Google Secret Manager. The latter must belong
-to a French Stripe account and begin `sk_live_`. It is accepted only for an FR
-installation using `bbpos_wisepad3` and package `com.chargerent.media.lab`.
-Never put either value in Firestore, Gradle, an APK, or a device.
+The payment functions bind `STRIPE_TEST_SECRET_KEY`, `STRIPE_US_LIVE_SECRET_KEY`
+and `STRIPE_FR_LIVE_SECRET_KEY` from Google Secret Manager. Live credentials must
+begin `sk_live_` and belong to their matching country. Live installations require
+package `com.chargerent.media.lab` with `stripe_m2` in the US or `bbpos_wisepad3`
+in France. Canadian live payments remain disabled. Never put these keys in
+Firestore, Gradle, an APK, or a device. Provisioning verifies the selected Stripe
+account is in the station's physical-address country, verified and charge-enabled,
+and creates or verifies a location independently for each country and mode.
 
 The Android app receives short-lived Stripe Terminal connection tokens and
 PaymentIntent client secrets from this API. It never receives the Stripe secret

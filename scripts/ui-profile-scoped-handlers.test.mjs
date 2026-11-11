@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import * as sectionHelpers from '../functions/uiProfileSections.mjs';
+import * as assignmentHelpers from '../functions/profileDeviceAssignments.mjs';
+import * as clientStationSettings from '../functions/clientStationSettings.mjs';
 import snapshotHelpers from '../functions/uiProfileSnapshot.js';
 import {createDefaultKioskUiProfile} from '../src/utils/kioskUiProfiles.js';
 import {createApolloScreen, emptyApolloScreenFlow} from '../functions/apolloScreens.mjs';
@@ -10,7 +12,11 @@ import {createApolloScreen, emptyApolloScreenFlow} from '../functions/apolloScre
 // No Firebase initialization, credentials, network access, or device commands.
 const code = readFileSync(new URL('../functions/index.js', import.meta.url), 'utf8');
 const handlerSource = code.slice(code.indexOf('async function uiProfileUpsertSectionImpl('), code.indexOf('async function uiProfileUpsertImpl('))
-  .replaceAll("await import('./uiProfileSections.mjs')", 'sectionHelpers');
+  .replaceAll("await import('./uiProfileSections.mjs')", 'sectionHelpers')
+  .replaceAll("await import('./clientStationSettings.mjs')", 'clientStationSettings')
+  .replaceAll("await import('./profileDeviceAssignments.mjs')", 'assignmentHelpers');
+const listSource = code.slice(code.indexOf('async function uiProfileListImpl('), code.indexOf('async function uiProfileUpsertSectionImpl('))
+  .replaceAll("await import('./profileDeviceAssignments.mjs')", 'assignmentHelpers');
 const adminAuth = {isAdmin: true, uid: 'test', profile: {username: 'test-admin'}};
 const clientAuth = {isAdmin: false, profile: {username: 'client', clientId: 'CLIENT'}};
 const clone = (value) => structuredClone(value);
@@ -39,7 +45,7 @@ function harness() {
   ]);
   const ref = (path) => ({path, id: path.split('/').at(-1), get: async () => ({id: path.split('/').at(-1), ref: ref(path), exists: records.has(path), data: () => clone(records.get(path))})});
   const collection = (name, filters = []) => ({
-    doc: (id) => ref(`${name}/${id}`),
+    doc: (id) => ref(`${name}/${id}`), select: () => collection(name, filters),
     where: (field, op, value) => collection(name, [...filters, {field, op, value}]),
     get: async () => {
       const docs = [];
@@ -70,15 +76,18 @@ function harness() {
   }};
   class HttpsError extends Error {constructor(code, message) {super(message); this.code = code;}}
   const deps = {
-    sectionHelpers, db, functions: {https: {HttpsError}},
+    sectionHelpers, assignmentHelpers, clientStationSettings, db, functions: {https: {HttpsError}},
     clonePlain: (value) => value == null ? {} : clone(value),
     normalizeStationId: (value) => String(value || '').trim().toUpperCase(),
     normalizeUsername: (value) => String(value || '').trim().toLowerCase(),
     normalizeUiProfileId: (value) => String(value || '').trim().toLowerCase(),
+    normalizeUiProfileStatus: (value) => String(value || 'draft').trim().toLowerCase(),
     cleanUiProfileName: (value) => String(value || '').trim(),
     normalizeUiProfilePin: (value) => String(value || ''),
     canManageUiProfileClient: (auth, client) => auth.isAdmin || auth.profile.clientId === client,
     canManageUiProfileForKiosk: (auth, kiosk) => auth.isAdmin || auth.profile.clientId === kiosk.info.client,
+    canEditKiosk: (auth, kiosk) => auth.isAdmin || auth.profile.clientId === kiosk.info.client,
+    getAuthClientId: auth => auth.profile.clientId,
     UI_PROFILES_COLLECTION: 'uiProfiles',
     selectCanonicalUiProfileDoc: (docs) => docs[0],
     serializeUiProfileDoc: (doc) => ({...doc.data(), id: doc.id}),
@@ -87,9 +96,36 @@ function harness() {
     preserveProvisionedUiMode: snapshotHelpers.preserveProvisionedUiMode,
     buildUiProfileSnapshot: (profile) => ({...profile.ui, languages: profile.languages}),
   };
-  const handlers = new Function(...Object.keys(deps), `${handlerSource}; return {save: uiProfileUpsertSectionImpl, apply: uiProfileApplySectionImpl};`)(...Object.values(deps));
+  const handlers = new Function(...Object.keys(deps), `${handlerSource}; ${listSource}; return {save: uiProfileUpsertSectionImpl, apply: uiProfileApplySectionImpl, list: uiProfileListImpl, createClient: uiProfileCreateClientImpl};`)(...Object.values(deps));
   return {records, ...handlers, saved};
 }
+
+test('administrators create a unique client profile from TEST without publishing or assigning a kiosk', async () => {
+  const {records, createClient} = harness();
+  const template = createDefaultKioskUiProfile('TEST');
+  template.status = 'published';
+  template.ui.colors.bcolor1 = '#123456';
+  template.languages.locales.en.screens.start.startButton = 'TEST START';
+  template.applicationProfiles.chargerentMedia.checkout.enabled = false;
+  template.terminalProfiles = {apollo: {translations: {title: 'Do not copy'}}};
+  template.publishedSections = {kiosk: {profileVersion: 9}};
+  records.set('uiProfiles/test', template);
+  const kiosksBefore = [...records].filter(([path]) => path.startsWith('kiosks/')).map(([path, value]) => [path, clone(value)]);
+
+  const result = await createClient({clientId: ' New Venue '}, adminAuth);
+  assert.equal(result.profile.clientId, 'NEW VENUE');
+  assert.equal(result.profile.name, 'NEW VENUE Kiosk UI');
+  assert.equal(result.profile.version, 1);
+  assert.equal(result.profile.status, 'published');
+  assert.equal(result.profile.ui.colors.bcolor1, '#123456');
+  assert.equal(result.profile.languages.locales.en.screens.start.startButton, 'TEST START');
+  assert.equal(result.profile.applicationProfiles.chargerentMedia.checkout.enabled, false);
+  assert.deepEqual(result.profile.terminalProfiles, {});
+  assert.deepEqual(result.profile.publishedSections, {});
+  assert.deepEqual([...records].filter(([path]) => path.startsWith('kiosks/')), kiosksBefore);
+  await assert.rejects(createClient({clientId: 'NEW VENUE'}, adminAuth), {code: 'already-exists'});
+  await assert.rejects(createClient({clientId: 'SECOND NEW'}, clientAuth), {code: 'permission-denied'});
+});
 
 test('boot Wi-Fi setup saves in the client app draft and rejects non-boolean values', async () => {
   const {records, save, saved} = harness();
@@ -115,8 +151,10 @@ test('app timeout remains a draft until Publish and is retained when the publish
   await apply({profileId: 'client', expectedVersion: profile.version, section: 'chargerentApp', stationids: ['FR8012']}, clientAuth);
   const published = records.get('uiProfiles/client');
   assert.equal(published.applicationProfiles.chargerentMedia.stripeUi.screenTimeoutSeconds, 85);
-  assert.equal(published.publishedSections.chargerentApp.value.stripeUi.screenTimeoutSeconds, 85);
-  assert.equal(published.publishedSections.chargerentApp.profileVersion, profile.sectionVersions.chargerentApp);
+  const release = records.get(`uiProfileAppReleases/${records.get('kiosks/fr8012').ui.profileSections.chargerentApp.releaseId}`);
+  assert.equal(release.value.stripeUi.screenTimeoutSeconds, 85);
+  assert.equal(release.profileVersion, profile.sectionVersions.chargerentApp);
+  assert.equal(published.publishedSections?.chargerentApp, undefined);
   assert.deepEqual(published.ui, saved.ui);
   assert.deepEqual(published.languages, saved.languages);
   assert.deepEqual(published.admin, saved.admin);
@@ -143,8 +181,100 @@ test('receipt page copy and logo stay in the client draft until its app profile 
   assert.deepEqual(profile.applicationProfiles.chargerentMedia.receiptPage,receiptPage);
   assert.equal(records.get('uiProfiles/client').publishedSections?.chargerentApp,undefined);
   await apply({profileId:'client',expectedVersion:profile.version,section:'chargerentApp',stationids:['FR8012']},clientAuth);
-  assert.deepEqual(records.get('uiProfiles/client').publishedSections.chargerentApp.value.receiptPage,receiptPage);
+  assert.deepEqual(records.get(`uiProfileAppReleases/${records.get('kiosks/fr8012').ui.profileSections.chargerentApp.releaseId}`).value.receiptPage,receiptPage);
   assert.deepEqual(records.get('uiProfiles/client').admin,saved.admin);
+});
+
+test('individual app publication pins only selected kiosks and preserves the legacy client publication', async () => {
+  const {records, save, apply, saved} = harness();
+  const legacy = {profileVersion: 3, value: clone(saved.applicationProfiles.chargerentMedia)};
+  records.get('uiProfiles/client').publishedSections = {chargerentApp: legacy};
+  const second = {...clone(records.get('kiosks/fr8012')), stationid: 'FR8013', pricing: {touch: true}};
+  records.set('kiosks/fr8013', second);
+  records.set('phoneKioskAssignments/FR8013', {stationId: 'FR8013', deviceId: 'second-device'});
+  records.set('phoneDevices/second-device', {stationId: 'FR8013', deviceKind: 'integrated_kiosk'});
+  saved.applicationProfiles.chargerentMedia.checkout = {enabled: false, height: .27, touch: false};
+  let {profile} = await save({profile: saved, section: 'chargerentApp'}, clientAuth);
+  assert.deepEqual(records.get('kiosks/fr8013'), second, 'saving cannot change devices');
+  const result = await apply({profileId: 'client', expectedVersion: profile.version, section: 'chargerentApp', stationids: ['FR8012']}, clientAuth);
+  assert.deepEqual(result.kiosks.map(kiosk => kiosk.stationid), ['FR8012']);
+  assert.equal(records.get('kiosks/fr8012').pricing.touch, false);
+  assert.deepEqual(records.get('kiosks/fr8013'), second);
+  assert.deepEqual(records.get('uiProfiles/client').publishedSections.chargerentApp, legacy);
+  const firstRelease = records.get('kiosks/fr8012').ui.profileSections.chargerentApp.releaseId;
+  const stored = records.get(`uiProfileAppReleases/${firstRelease}`);
+  stored.value = Object.fromEntries(Object.entries(stored.value).reverse());
+  await apply({profileId: 'client', expectedVersion: profile.version, section: 'chargerentApp', stationids: ['FR8012']}, clientAuth);
+  profile.applicationProfiles.chargerentMedia.checkout.enabled = true;
+  ({profile} = await save({profile, section: 'chargerentApp'}, clientAuth));
+  await apply({profileId: 'client', expectedVersion: profile.version, section: 'chargerentApp', stationids: ['FR8013']}, clientAuth);
+  assert.equal(records.get('kiosks/fr8012').ui.profileSections.chargerentApp.releaseId, firstRelease);
+  assert.equal(records.get(`uiProfileAppReleases/${firstRelease}`).value.checkout.enabled, false);
+  const secondRelease = records.get('kiosks/fr8013').ui.profileSections.chargerentApp.releaseId;
+  assert.notEqual(secondRelease, firstRelease);
+  assert.equal(records.get(`uiProfileAppReleases/${secondRelease}`).value.checkout.enabled, true);
+});
+
+test('publishing client app settings applies saved kiosk pricing and terminal overrides last', async () => {
+  const {records, save, apply, saved} = harness();
+  const kiosk = records.get('kiosks/fr8012');
+  kiosk.pricing = {dailyprice: 5, touch: false};
+  kiosk.hardware = {...kiosk.hardware, gateway: 'STRIPE', sn: 'KEEP-TERMINAL-SERIAL'};
+  kiosk.paymentTerminal = {accountId: 'KEEP-PAYMENT-ACCOUNT', readerType: 'stripe_m2'};
+  kiosk.clientSettingsOverrides = {pricing: {dailyprice: 19, touch: true, cardTerminal: 'apollo'}};
+  const second = {...clone(kiosk), stationid: 'FR8013', clientSettingsOverrides: {}};
+  records.set('kiosks/fr8013', second);
+  records.set('phoneKioskAssignments/FR8013', {stationId: 'FR8013', deviceId: 'second-device'});
+  records.set('phoneDevices/second-device', {stationId: 'FR8013', deviceKind: 'integrated_kiosk'});
+  saved.applicationProfiles.chargerentMedia.checkout.touch = false;
+  const {profile} = await save({profile: saved, section: 'chargerentApp'}, clientAuth);
+  for (let repeat = 0; repeat < 2; repeat++) await apply({profileId: 'client', expectedVersion: profile.version, section: 'chargerentApp', stationids: ['FR8012', 'FR8013']}, clientAuth);
+  const published = records.get('kiosks/fr8012');
+  assert.equal(published.pricing.dailyprice, 19); assert.equal(published.pricing.touch, true); assert.equal(published.pricing.cardTerminal, 'apollo');
+  assert.equal(published.hardware.gateway, 'APOLLO'); assert.equal(published.hardware.sn, 'KEEP-TERMINAL-SERIAL');
+  assert.deepEqual(published.paymentTerminal, kiosk.paymentTerminal);
+  assert.equal(records.get('kiosks/fr8013').pricing.touch, false);
+  assert.deepEqual(published.clientSettingsOverrides, kiosk.clientSettingsOverrides);
+});
+
+test('app mode publication rejects no-touch no-card rentals atomically and keeps station pricing otherwise', async () => {
+  const {records, save, apply, saved} = harness();
+  const kiosk = records.get('kiosks/fr8012');
+  kiosk.pricing = {offline: true, touch: true, authamount: 5};
+  saved.applicationProfiles.chargerentMedia.checkout.touch = false;
+  let {profile} = await save({profile: saved, section: 'chargerentApp'}, clientAuth);
+  for (const mode of [{offline: true}, {barcodeCheckout: true}, {phoneCheckout: true}]) {
+    kiosk.pricing = {...mode, touch: true, authamount: 5};
+    const before = clone(records);
+    await assert.rejects(apply({profileId: 'client', expectedVersion: profile.version, section: 'chargerentApp', stationids: ['FR8012']}, clientAuth), /requires Touch/);
+    assert.deepEqual(records, before);
+  }
+  delete profile.applicationProfiles.chargerentMedia.checkout.touch;
+  ({profile} = await save({profile, section: 'chargerentApp'}, clientAuth));
+  await apply({profileId: 'client', expectedVersion: profile.version, section: 'chargerentApp', stationids: ['FR8012']}, clientAuth);
+  assert.deepEqual(records.get('kiosks/fr8012').pricing, kiosk.pricing);
+});
+
+test('terminal Pricing Touch survives an older app profile in both directions without requiring a kiosk override', async () => {
+  for (const touch of [false, true]) {
+    const {records, save, apply, saved} = harness();
+    const kiosk = records.get('kiosks/fr8012');
+    kiosk.pricing = {cardTerminal: 'stripe_m2', touch, stripeOfflinePayments: true, dailyprice: 9};
+    const original = clone(kiosk.pricing);
+    saved.applicationProfiles.chargerentMedia.checkout.touch = !touch;
+    const {profile} = await save({profile: saved, section: 'chargerentApp'}, clientAuth);
+    await apply({profileId: 'client', expectedVersion: profile.version, section: 'chargerentApp', stationids: ['FR8012']}, clientAuth);
+    assert.deepEqual(records.get('kiosks/fr8012').pricing, original);
+  }
+});
+
+test('an older app no-touch draft cannot block a pricing-managed Touch station with barcode checkout', async () => {
+  const {records, save, apply, saved} = harness();
+  records.get('kiosks/fr8012').pricing = {cardTerminal: 'bbpos_wisepad3', touch: true, barcodeCheckout: true};
+  saved.applicationProfiles.chargerentMedia.checkout.touch = false;
+  const {profile} = await save({profile: saved, section: 'chargerentApp'}, clientAuth);
+  await apply({profileId: 'client', expectedVersion: profile.version, section: 'chargerentApp', stationids: ['FR8012']}, clientAuth);
+  assert.equal(records.get('kiosks/fr8012').pricing.touch, true);
 });
 
 test('scoped save rejects a stale version without changing the profile', async () => {
@@ -258,4 +388,60 @@ test('Kiosk access publication targets only UI-mode kiosks', async () => {
   assert.equal(records.get('kiosks/u1').admin.userpassword, '54321');
   assert.equal(records.get('kiosks/u1').admin.adminpassword, '43521');
   assert.equal(records.get('kiosks/u1').ui.profileSections.admin.profileId, 'client');
+});
+
+test('profile discovery advertises only reciprocal integrated kiosk assignments visible to the client', async () => {
+  const {records, list} = harness();
+  records.set('phoneDevices/orphan', {stationId: 'K1', deviceKind: 'integrated_kiosk'});
+  records.set('phoneKioskAssignments/K3', {stationId: 'K3', deviceId: 'missing'});
+  records.set('phoneKioskAssignments/U1', {stationId: 'U1', deviceId: 'managed'});
+  records.set('phoneDevices/managed', {stationId: 'U1', deviceKind: 'managed_phone'});
+  records.set('phoneKioskAssignments/K2', {stationId: 'K2', deviceId: 'other'});
+  records.set('phoneDevices/other', {stationId: 'K2', inventory: {deviceKind: 'media_kiosk'}});
+  const before = clone(records);
+  assert.deepEqual((await list(clientAuth)).capabilities.integratedKioskStationIds, ['FR8012']);
+  assert.deepEqual((await list(adminAuth)).capabilities.integratedKioskStationIds, ['FR8012', 'K2']);
+  assert.deepEqual(records, before, 'discovery is read-only');
+});
+
+test('screen and app publications reject each other’s station types before any writes', async () => {
+  const {records, apply} = harness();
+  const before = clone(records);
+  for (const [section, stationids] of [['kiosk', ['K1', 'FR8012']], ['chargerentApp', ['FR8012', 'U1']], ['admin', ['U1', 'FR8012']]]) {
+    await assert.rejects(apply({profileId: 'client', expectedVersion: 3, section, stationids}, adminAuth), {code: 'failed-precondition'});
+    assert.deepEqual(records, before);
+  }
+  const legacy = await apply({profileId: 'client', expectedVersion: 3, section: 'kiosk', stationids: ['K1', 'U1']}, clientAuth);
+  assert.deepEqual(legacy.kiosks.map(kiosk => kiosk.stationid), ['K1', 'U1']);
+  assert.deepEqual(records.get('kiosks/fr8012'), before.get('kiosks/fr8012'));
+  const screenState = clone(records.get('kiosks/k1'));
+  const app = await apply({profileId: 'client', expectedVersion: 3, section: 'chargerentApp', stationids: ['FR8012']}, clientAuth);
+  assert.deepEqual(app.kiosks.map(kiosk => kiosk.stationid), ['FR8012']);
+  assert.deepEqual(records.get('kiosks/k1'), screenState);
+});
+
+test('a kiosk converted to the integrated app after discovery rejects a stale screen publication atomically', async () => {
+  const {records, list, apply} = harness();
+  assert.deepEqual((await list(clientAuth)).capabilities.integratedKioskStationIds, ['FR8012']);
+  records.set('phoneKioskAssignments/U1', {stationId: 'U1', deviceId: 'new-app'});
+  records.set('phoneDevices/new-app', {stationId: 'U1', deviceKind: 'integrated_kiosk'});
+  const before = clone(records);
+  await assert.rejects(apply({profileId: 'client', expectedVersion: 3, section: 'kiosk', stationids: ['K1', 'U1']}, clientAuth), {code: 'failed-precondition'});
+  assert.deepEqual(records, before);
+});
+
+test('stale, missing, wrong-kind and mismatched app bindings cannot publish', async () => {
+  for (const mutate of [
+    records => records.delete('phoneKioskAssignments/FR8012'),
+    records => records.delete('phoneDevices/integrated-device'),
+    records => {records.get('phoneDevices/integrated-device').stationId = 'U1';},
+    records => {records.get('phoneDevices/integrated-device').deviceKind = 'managed_phone';},
+    records => {Object.assign(records.get('phoneDevices/integrated-device'), {deviceKind: 'managed_phone', inventory: {deviceKind: 'media_kiosk'}});},
+    records => {records.get('phoneKioskAssignments/FR8012').stationId = 'U1';},
+  ]) {
+    const {records, apply, list} = harness(); mutate(records); const before = clone(records);
+    assert.deepEqual((await list(clientAuth)).capabilities.integratedKioskStationIds, []);
+    await assert.rejects(apply({profileId: 'client', expectedVersion: 3, section: 'chargerentApp', stationids: ['FR8012']}, clientAuth), {code: 'failed-precondition'});
+    assert.deepEqual(records, before);
+  }
 });

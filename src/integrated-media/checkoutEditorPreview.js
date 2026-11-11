@@ -30,12 +30,15 @@ export function editorPricingLines(offer={}) {
   };
   const daily=money(p.dailyprice),buy=money(p.buyprice),initial=money(p.authamount),hours=p.initialperiod ?? '—',days=p.overdue ?? '—';
   switch(offer.planCode){
+    case 'EVENT_COMP':
+    case 'EVENT_SIMPLE':return ['Free if returned by end of day (first 24 hours)',`${daily} for each additional 24-hour period`,`${buy} if not returned after ${days} days`];
     case 'PURCHASE_SIMPLE_DAILY':return [`${daily} per 24-hour period`,`${buy} if not returned after ${days} days`];
     case 'PURCHASE_MIXED_DAILY':case 'PURCHASE_MIXED_DAY':return [`${initial} if returned within ${hours} hours`,`${daily} if returned the same day`,`${buy} if not returned`];
     case 'PURCHASE_SIMPLE_24_HRS':return [`${daily} for 24 hours`,`${buy} if not returned`];
-    case 'LEASE_SIMPLE_DAILY':return ['Free for the first 24 hours',`${daily} for each additional 24-hour period`,`${buy} if not returned after ${days} days`];
+    case 'LEASE_SIMPLE_DAILY':return Number(days)===1
+      ? ['Free for the first 24 hours',`${buy} if not returned within 24 hours`]
+      : ['Free for the first 24 hours',`${daily} for each additional 24-hour period`,`${buy} if not returned after ${days} days`];
     case 'LEASE_MIXED_DAILY':return [`Free for the first ${hours} hours`,`${daily} for each additional 24-hour period`,`${buy} if not returned after ${days} days`];
-    case 'EVENT_SIMPLE':return ['Free if returned by end of day (first 24 hours)',`${daily} for each additional 24-hour period`,`${buy} if not returned after ${days} days`];
     default:return [];
   }
 }
@@ -43,7 +46,7 @@ export function editorPricingLines(offer={}) {
 export function rentReturnEditorKeys(offer={},navigation={}) {
   if(offer.touch!==false || offer.paymentRequired===false)return ['ready.title','ready.body','rent','return','cancel',
     ...[['map','map'],['terms','termsButton'],['information','information']].filter(([setting])=>navigation[setting]!==false).map(([,key])=>key),'helpTitle','helpScan'];
-  return ['touchBorrowTitle',...(offer.planCode==='EVENT_SIMPLE'?['eventFreeDay',eventReturnDeadline(offer).key]:['pricing']),
+  return ['touchBorrowTitle',...(['EVENT_SIMPLE','EVENT_COMP'].includes(offer.planCode)?['eventFreeDay',eventReturnDeadline(offer).key]:['pricing']),
     'returnAnySlot','returnConfirmationHint','helpTermsTitle','helpScan',...directTapFooterKeys(offer.gatewayOption).filter(key=>key!=='touchUpfrontPayment')];
 }
 

@@ -1,7 +1,7 @@
 // src/components/Dashboard/RentalDetailView.jsx
 import { useMemo, useState } from 'react';
 import { formatDateTime, formatDuration } from '../../utils/dateFormatter';
-import { formatRentalChargeAmount } from '../../utils/rentals.js';
+import { formatRentalChargeAmount, rentalGuestIdentity } from '../../utils/rentals.js';
 import CardBrandIcon from '../UI/CardBrandIcon.jsx';
 import RefundModal from '../UI/RefundModal';
 
@@ -66,7 +66,7 @@ export default function RentalDetailView({ kiosk, period, rentalData, onClose, t
                         <table className="min-w-full divide-y divide-gray-200 text-[11px]">
                             <thead className="bg-gray-50">
                                 <tr>
-                                    <th scope="col" className="px-2 py-2 text-left font-medium text-gray-500 uppercase tracking-wider">{t('card')}</th>
+                                    <th scope="col" className="px-2 py-2 text-left font-medium text-gray-500 uppercase tracking-wider">{t('card_or_phone')}</th>
                                     <th scope="col" className="px-2 py-2 text-left font-medium text-gray-500 uppercase tracking-wider">{t('rental')}</th>
                                     <th scope="col" className="px-2 py-2 text-left font-medium text-gray-500 uppercase tracking-wider">{t('return')}</th>
                                     <th scope="col" className="px-2 py-2 text-left font-medium text-gray-500 uppercase tracking-wider">{t('period')}</th>
@@ -75,6 +75,7 @@ export default function RentalDetailView({ kiosk, period, rentalData, onClose, t
                             <tbody className="bg-white divide-y divide-gray-200">
                                 {rentalsForKiosk.map((rental, index) => {
                                     const navigationId = getRentalNavigationId(rental);
+                                    const guestIdentity = rentalGuestIdentity(rental);
                                     const handleRentalClick = () => {
                                         if (navigationId && onNavigateToRental) onNavigateToRental(navigationId);
                                     };
@@ -96,8 +97,8 @@ export default function RentalDetailView({ kiosk, period, rentalData, onClose, t
                                     >
                                         <td className="px-2 py-2 whitespace-nowrap">
                                             <div className="flex items-center gap-1.5">
-                                                <span className="font-mono text-gray-800">{rental.card_last4}</span>
-                                                <CardBrandIcon rental={rental} />
+                                                <span className="font-mono text-gray-800" title={t(guestIdentity.labelKey)}>{guestIdentity.value}</span>
+                                                {!guestIdentity.isPhone && <CardBrandIcon rental={rental} />}
                                             </div>
                                             <div className="text-gray-500 text-[10px]">{rental.sn}</div>
                                         </td>

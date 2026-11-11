@@ -3,7 +3,9 @@ const crypto = require("node:crypto");
 const forge = require("node-forge");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {resolveKioskOffer} = require("./kioskTerminal");
+const {approvedLiveReader} = require("./stripeTerminalPolicy");
 const {normalizeStationBrand} = require("./stationBrand");
+const {normalizeAppSetup, assertAppSetupMatchesKiosk} = require("./kioskAppSetup");
 
 const DEVICES_COLLECTION = "phoneDevices";
 const COMMANDS_COLLECTION = "phoneDeviceCommands";
@@ -662,7 +664,7 @@ async function assertStripeAccountCountry(config, stripe) {
       (account?.details_submitted !== true || account?.charges_enabled !== true)) {
     throw new HttpsError(
         "failed-precondition",
-        "The French Stripe account must finish verification and enable live charges before " +
+        `The ${config.stripeAccountCountry} Stripe account must finish verification and enable live charges before ` +
         `${config.stationId} can use live payments.`,
     );
   }
@@ -780,20 +782,22 @@ function terminalConfigForKiosk(stationId, kioskSnapshot, options = {}) {
       options.readerType || kiosk?.paymentTerminal?.readerType,
   );
   if (stripeMode === "live" &&
-      (stripeAccountCountry !== "FR" || stripeReaderType !== "bbpos_wisepad3")) {
+      !approvedLiveReader(stripeAccountCountry, stripeReaderType)) {
     throw new HttpsError(
         "failed-precondition",
-        "Live Stripe Terminal is currently limited to French integrated kiosks using WisePad 3.",
+        "Live Stripe Terminal requires US Stripe M2 or French WisePad 3.",
     );
   }
-  const offer = resolveKioskOffer({
+  const offerInstallation = {
     stationId,
     provisionId: kioskSnapshot.id,
     moduleId,
     stripeMode,
     stripeAccountCountry,
     stripeReaderType,
-  }, kiosk);
+  };
+  const offer = kiosk.hardware?.checkoutExecution === 'local' ?
+    require('./localStationBackend').resolveLocalOffer(offerInstallation, kiosk) : resolveKioskOffer(offerInstallation, kiosk);
   const stripeLocationAddress = terminalAddressForKiosk(stationId, kiosk);
   const stripeLocationAddressHash = terminalAddressHash(stripeLocationAddress);
   const stripeLocationCacheKey = terminalLocationCacheKey(stripeMode, stripeAccountCountry);
@@ -814,7 +818,9 @@ function terminalConfigForKiosk(stationId, kioskSnapshot, options = {}) {
     stripeLocationAddressHash,
     stripeLocationCacheKey,
     stripeLocationDisplayName: `${stationId} - ${place}`.slice(0, 100),
-    amountCents: offer.paymentAmountCents,
+    // Legacy terminal restrictions require a positive amount. Local checkout
+    // always obtains its actual (including zero) amount from localStationApi.
+    amountCents: Math.max(50, offer.paymentAmountCents),
     currency: offer.currency,
     pricingPlan: offer.planCode,
     gatewayOption: offer.gatewayOption,
@@ -1267,6 +1273,8 @@ function safeDeviceData(snapshot) {
     deviceKind,
     packageName: String(data.packageName || inventory.packageName || "").trim(),
     enrollmentState: String(data.enrollmentState || "pending"),
+    enrollmentId: String(data.enrollmentId || ""),
+    setup: data.setup || null,
     reportedPhoneNumber: String(data.reportedPhoneNumber || "").trim(),
     reportedPhoneNumberAt: timestampToMillis(data.reportedPhoneNumberAt),
     manualPhoneNumber: String(data.manualPhoneNumber || "").trim(),
@@ -1531,8 +1539,18 @@ async function createEnrollment(data, authState, dependencies) {
   const stationId = requestedStationId ? normalizeStationId(requestedStationId) : "";
   const market = normalizePhoneMarket(data?.market || stationId.slice(0, 2));
   const deviceKind = normalizeDeviceKind(data?.deviceKind, {allowLegacy: true});
+  const setup = normalizeAppSetup(data?.setup);
+  if (setup && deviceKind !== DEVICE_KIND_KIOSK) {
+    invalidArgument("Guided kiosk setup requires the integrated kiosk app.");
+  }
+  let setupProvisionId = "";
   if (stationId) {
-    await findKiosk(db, stationId);
+    const kiosk = await findKiosk(db, stationId);
+    assertAppSetupMatchesKiosk(setup, kiosk.data() || {}, stationId);
+    if (setup) {
+      if (stationId.slice(0, 2) !== market) invalidArgument("Choose a station in the selected market.");
+      setupProvisionId = kiosk.id;
+    }
 
     const assignmentRef = db.collection(ASSIGNMENTS_COLLECTION).doc(stationId);
     const assignment = await assignmentRef.get();
@@ -1553,6 +1571,7 @@ async function createEnrollment(data, authState, dependencies) {
     stationId: stationId || null,
     market,
     deviceKind,
+    ...(setup ? {setup, setupProvisionId} : {}),
     codeLength: normalizedCode.length,
     state: "pending",
     expiresAt,
@@ -1567,6 +1586,7 @@ async function createEnrollment(data, authState, dependencies) {
     market,
     deviceKind,
     enrollmentCode: code,
+    enrollmentId: enrollmentHash(normalizedCode),
     expiresAt,
     controllerPublicKey: controllerPublicKeyBase64(privateKeyPem),
     message: stationId ?
@@ -1594,6 +1614,15 @@ async function assignDevice(data, authState, dependencies) {
   const terminalEnabled = data.terminalEnabled;
   const kioskSnapshot = await findKiosk(db, stationId);
   const kioskData = kioskSnapshot.data() || {};
+  const setup = normalizeAppSetup(data?.setup);
+  assertAppSetupMatchesKiosk(setup, kioskData, stationId);
+  if (setup && (terminalEnabled !== !["none", "nayax"].includes(setup.paymentTerminal) ||
+      (terminalEnabled && data?.stripeMode !== setup.stripeMode))) {
+    invalidArgument("Payment settings must match the guided setup selection.");
+  }
+  if (setup?.paymentTerminal === "nayax") {
+    throw new HttpsError("failed-precondition", "Nayax provisioning is not integrated yet. Payment setup remains pending.");
+  }
   const stripeMode = String(
       data?.stripeMode || kioskData?.paymentTerminal?.stripeMode ||
       dependencies.stripeMode || TERMINAL_STRIPE_MODE,
@@ -1623,6 +1652,8 @@ async function assignDevice(data, authState, dependencies) {
   const previousInstallationId = String(currentTerminal.installationId || "").trim();
   const localTerminalEnabled = confirmedLocalTerminal(initialDevice, deviceKind, stationId);
   const localTerminalDisabled = confirmedLocalTerminalDisabled(initialDevice, deviceKind, stationId);
+  const phoneOnly = !terminalEnabled && !setup && data?.forceReprovision !== true &&
+    reportsNoPaymentApp(initialDevice);
   const requiresTerminalCommand = terminalEnabled || currentTerminal.enabled !== false ||
     previousStationId !== stationId || !localTerminalDisabled || data?.forceReprovision === true ||
     (supportsStationBrand && initialDevice.inventory?.stripeTerminal?.stationBrand !== stationBrand);
@@ -1633,6 +1664,7 @@ async function assignDevice(data, authState, dependencies) {
   if (pendingAssignment && typeof pendingAssignment === "object") {
     if (pendingAssignment.toStationId === stationId &&
         pendingAssignment.terminalEnabled === terminalEnabled &&
+        (!setup || !terminalEnabled || pendingAssignment.terminal?.stripeReaderType === setup.paymentTerminal) &&
         (!terminalEnabled || pendingAssignment.stripeMode === stripeMode)) {
       return {
         ok: true, pending: true, stationId, deviceId, terminalEnabled,
@@ -1665,10 +1697,11 @@ async function assignDevice(data, authState, dependencies) {
   if (previousStationId === stationId &&
       assignmentReady &&
       currentTerminal.enabled === terminalEnabled &&
+      (!setup || !terminalEnabled || currentTerminal.stripeReaderType === setup.paymentTerminal) &&
       (!supportsStationBrand || initialDevice.inventory?.stripeTerminal?.stationBrand === stationBrand) &&
       (terminalEnabled ? (currentTerminal.state === "ready" &&
         currentTerminal.stripeMode === stripeMode && installationReady && localTerminalEnabled) :
-        localTerminalDisabled) &&
+        (localTerminalDisabled || phoneOnly)) &&
       data?.forceReprovision !== true) {
     return {
       ok: true, unchanged: true, stationId, deviceId, terminalEnabled,
@@ -1676,7 +1709,7 @@ async function assignDevice(data, authState, dependencies) {
       message: `${stationId} is already assigned with these payment settings.`,
     };
   }
-  if (currentTerminal.enabled !== true &&
+  if (!phoneOnly && currentTerminal.enabled !== true &&
       !confirmedLocalTerminalDisabled(initialDevice, deviceKind, previousStationId)) {
     throw new HttpsError("failed-precondition",
         "The Android kiosk payment state does not match the disabled assignment. Repair it before changing assignment.");
@@ -1696,12 +1729,13 @@ async function assignDevice(data, authState, dependencies) {
     if (stripeMode === "live" && deviceKind !== DEVICE_KIND_KIOSK) {
       throw new HttpsError(
           "failed-precondition",
-          "French live payments require the integrated Chargerent kiosk app.",
+          "Live payments require the integrated Chargerent kiosk app.",
       );
     }
     terminalConfig = await provisionTerminalConfigForKiosk(stationId, kioskSnapshot, {
       getStripeClient,
       stripeMode,
+      ...(setup ? {readerType: setup.paymentTerminal} : {}),
       packageName: terminalPackageForDevice(
           initialDevice,
           stripeMode,
@@ -1730,7 +1764,7 @@ async function assignDevice(data, authState, dependencies) {
       expiresAt: issuedAt + ASSIGNMENT_COMMAND_TTL_MS,
     };
     command.signature = signCommand(command, privateKeyPem);
-  } else if (requiresTerminalCommand) {
+  } else if (!phoneOnly && requiresTerminalCommand) {
     const issuedAt = Date.now();
     command = {
       id: `terminal-${deviceId}-${issuedAt}-${crypto.randomBytes(4).toString("hex")}`,
@@ -1787,12 +1821,14 @@ async function assignDevice(data, authState, dependencies) {
     if (!transactionKioskSnapshot.exists) {
       throw new HttpsError("not-found", `Kiosk ${stationId} was not found.`);
     }
+    assertAppSetupMatchesKiosk(setup, transactionKioskSnapshot.data() || {}, stationId);
     if (terminalEnabled) {
       const currentConfig = terminalConfigForKiosk(stationId, {
         id: transactionKioskSnapshot.id,
         data: () => transactionKioskSnapshot.data() || {},
       }, {
         stripeMode: terminalConfig.stripeMode,
+        ...(setup ? {readerType: setup.paymentTerminal} : {}),
         packageName: terminalConfig.packageName,
       });
       if (currentConfig.moduleId !== terminalConfig.moduleId ||
@@ -1807,12 +1843,18 @@ async function assignDevice(data, authState, dependencies) {
       }
     }
     const transactionDevice = deviceSnapshot.data() || {};
+    const previousAssignment = previousSnapshot?.data();
+    if (phoneOnly && (!reportsNoPaymentApp(transactionDevice) ||
+        previousAssignment?.terminalEnabled === true || previousAssignment?.terminal?.enabled === true ||
+        previousAssignment?.terminal?.installationId)) {
+      throw new HttpsError("aborted", "The phone's payment status changed or conflicts with its assignment. Refresh before trying again.");
+    }
     if (transactionDevice.terminal?.enabled === true &&
         !previousTerminalReady(transactionDevice, deviceKind, previousInstallationSnapshot)) {
       throw new HttpsError("failed-precondition",
           "The current payment installation is not confirmed on this Android kiosk. Repair it before changing assignment.");
     }
-    if (transactionDevice.terminal?.enabled !== true &&
+    if (!phoneOnly && transactionDevice.terminal?.enabled !== true &&
         !confirmedLocalTerminalDisabled(transactionDevice, deviceKind, previousStationId)) {
       throw new HttpsError("failed-precondition",
           "The Android kiosk payment state does not match the disabled assignment. Repair it before changing assignment.");
@@ -1847,7 +1889,7 @@ async function assignDevice(data, authState, dependencies) {
       throw new HttpsError("failed-precondition",
           "Wait for the Android kiosk to finish the previous assignment before saving another.");
     }
-    if (command && activeCommandSnapshot &&
+    if ((command || phoneOnly) && activeCommandSnapshot &&
         ["queued", "delivered", "running"].includes(activeCommandSnapshot.data()?.status)) {
       throw new HttpsError(
           "failed-precondition",
@@ -1983,6 +2025,7 @@ async function assignDevice(data, authState, dependencies) {
       assignmentState: "assigned",
       market: normalizePhoneMarket(stationId.slice(0, 2)),
       terminal: terminalState,
+      assignmentError: admin.firestore.FieldValue.delete(),
       activeCommandId: command?.id || transactionDevice.activeCommandId || null,
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       updatedBy: authState.uid,
@@ -2322,14 +2365,20 @@ async function sendCommand(data, authState, dependencies) {
 }
 
 async function enrollDevice(data, dependencies) {
-  const {db, admin, privateKeyPem} = dependencies;
   const normalizedCode = normalizeEnrollmentCode(data?.enrollmentCode);
+  return enrollDeviceFromGrant(data, dependencies,
+      dependencies.db.collection(ENROLLMENTS_COLLECTION).doc(enrollmentHash(normalizedCode)));
+}
+
+// Server-only entry point. The SMS setup service supplies its own verified,
+// device-bound grant; a caller can never select a grant through the HTTP API.
+async function enrollDeviceFromGrant(data, dependencies, enrollmentRef) {
+  const {db, admin, privateKeyPem} = dependencies;
 
   const publicKeyBase64 = String(data?.publicKey || "").trim();
   parseDevicePublicKey(publicKeyBase64);
   const deviceId = deviceIdFromPublicKey(publicKeyBase64);
   const inventory = cleanDevicePayload(data?.inventory || {});
-  const enrollmentRef = db.collection(ENROLLMENTS_COLLECTION).doc(enrollmentHash(normalizedCode));
   // Integrated kiosks use this independent credential only for the hosted
   // media service. Store its hash in Firestore and return the secret once in
   // the TLS-protected enrollment response; it never belongs in the APK.
@@ -2345,6 +2394,10 @@ async function enrollDevice(data, dependencies) {
       throw new HttpsError("not-found", "Enrollment code was not found.");
     }
     const enrollment = enrollmentSnapshot.data() || {};
+    if (enrollment.boundPublicKey && enrollment.boundPublicKey !== publicKeyBase64) {
+      throw new HttpsError("permission-denied", "This setup belongs to another Android device.");
+    }
+    const setup = normalizeAppSetup(enrollment.setup);
     const enrollmentStationId = String(enrollment.stationId || "").trim();
     enrolledStationId = enrollmentStationId ? normalizeStationId(enrollmentStationId) : "";
     enrolledMarket = normalizePhoneMarket(
@@ -2376,10 +2429,19 @@ async function enrollDevice(data, dependencies) {
     const deviceRef = db.collection(DEVICES_COLLECTION).doc(deviceId);
     const assignmentRef = enrolledStationId ?
       db.collection(ASSIGNMENTS_COLLECTION).doc(enrolledStationId) : null;
-    const [deviceSnapshot, assignmentSnapshot] = await Promise.all([
+    const [deviceSnapshot, assignmentSnapshot, setupKioskSnapshot] = await Promise.all([
       transaction.get(deviceRef),
       assignmentRef ? transaction.get(assignmentRef) : Promise.resolve(null),
+      setup && enrolledStationId ?
+        transaction.get(db.collection("kiosks").doc(enrollment.setupProvisionId || enrolledStationId)) : Promise.resolve(null),
     ]);
+    if (setup && enrolledStationId) {
+      if (!setupKioskSnapshot?.exists ||
+          String(setupKioskSnapshot.data()?.stationid || setupKioskSnapshot.data()?.stationId || "").toUpperCase() !== enrolledStationId) {
+        throw new HttpsError("failed-precondition", "The selected station changed. Create a new setup code.");
+      }
+      assertAppSetupMatchesKiosk(setup, setupKioskSnapshot.data(), enrolledStationId);
+    }
     const assignedDeviceId = String(assignmentSnapshot?.data()?.deviceId || "");
     if (assignmentRef && assignedDeviceId && assignedDeviceId !== deviceId) {
       throw new HttpsError("already-exists", `${enrolledStationId} already has another managed phone.`);
@@ -2439,6 +2501,8 @@ async function enrollDevice(data, dependencies) {
         },
       } : {}),
       enrollmentState: "enrolled",
+      enrollmentId: enrollmentRef.id,
+      ...(setup ? {setup} : {}),
       enrolledAt: admin.firestore.FieldValue.serverTimestamp(),
       lastSeenAt: admin.firestore.FieldValue.serverTimestamp(),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
@@ -2542,6 +2606,18 @@ function confirmedLocalTerminalDisabled(device, deviceKind, stationId) {
     Number(timestampToMillis(device?.inventoryAt) || 0) > Date.now() - TERMINAL_INVENTORY_FRESH_MS &&
     (deviceKind !== DEVICE_KIND_KIOSK ||
       String(inventory?.agentStationId || "").trim().toUpperCase() === stationId);
+}
+
+function reportsNoPaymentApp(device) {
+  const inventory = device.inventory || {};
+  return device.deviceKind === DEVICE_KIND_PHONE &&
+    reportedDeviceKind(inventory) === DEVICE_KIND_PHONE &&
+    device.terminal?.enabled !== true && !device.terminal?.installationId &&
+    !inventory.stripeTerminal && !inventory.m2Terminal &&
+    Boolean(inventory.terminalPackageName) && inventory.terminalPackageInstalled === false &&
+    inventory.terminalLockdownDesired !== true && inventory.terminalLockdownPermitted !== true &&
+    inventory.terminalLockdownActive !== true &&
+    Number(timestampToMillis(device.inventoryAt) || 0) > Date.now() - TERMINAL_INVENTORY_FRESH_MS;
 }
 
 function previousTerminalReady(device, deviceKind, installationSnapshot) {
@@ -3200,6 +3276,7 @@ module.exports = {
   ensureStripeTerminalLocation,
   encryptCommandSecret,
   enrollDevice,
+  enrollDeviceFromGrant,
   enrollmentHash,
   expirePendingAssignments,
   getScreen,

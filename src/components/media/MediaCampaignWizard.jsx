@@ -143,7 +143,7 @@ function PreviewZone({
   );
 }
 
-function CampaignPreview({ campaignName, layout, orientation, mediaType, ownerBrand, zoneMedia, library, editing, upload, checkoutEnabled, onDropAsset, onUpload, onRemove }) {
+function CampaignPreview({ campaignName, layout, orientation, mediaType, ownerBrand, zoneMedia, library, editing, upload, onDropAsset, onUpload, onRemove }) {
   const assets = useMemo(() => Object.fromEntries(library.map((asset) => [asset.id, asset])), [library]);
   return (
     <aside className="cmw-preview-panel" aria-label="Live campaign preview">
@@ -169,10 +169,6 @@ function CampaignPreview({ campaignName, layout, orientation, mediaType, ownerBr
               onRemove={onRemove}
             />
           ))}
-          {checkoutEnabled && <div className="cmw-checkout-preview">
-            <span><i /> Ready for payment</span>
-            <button type="button" tabIndex="-1">Tap to rent</button>
-          </div>}
         </div>
         <div className="cmw-screen-base"><i /><i /><i /></div>
       </div>
@@ -198,7 +194,7 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
   const [step, setStep] = useState(0);
   const [campaignName, setCampaignName] = useState(initial.name);
   const [layoutId, setLayoutId] = useState(initial.layout);
-  const [checkoutEnabled, setCheckoutEnabled] = useState(initial.checkoutEnabled);
+  const checkoutEnabled = initial.checkoutEnabled;
   const [mediaType, setMediaType] = useState(initial.mediaType);
   const [zoneMedia, setZoneMedia] = useState(initial.zoneMedia);
   const [library, setLibrary] = useState([]);
@@ -413,36 +409,17 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
       <span className="cmw-kicker">STEP 2 OF 5</span>
       <h3>Choose the screen layout</h3>
       <p>Use the full page, or reserve the lower 20% for clear customer instructions.</p>
-      <label className={`cmw-checkout-toggle ${checkoutEnabled ? 'is-on' : ''}`}>
-        <span>
-          <strong>Checkout</strong>
-          <small>{checkoutEnabled ? 'On · Full-page media is required' : 'Off · Both layouts are available'}</small>
-        </span>
-        <input
-          type="checkbox"
-          role="switch"
-          checked={checkoutEnabled}
-          onChange={(event) => {
-            const enabled = event.target.checked;
-            setCheckoutEnabled(enabled);
-            if (enabled && layoutId !== 'full') {setLayoutId('full'); setLayoutOverride(null);}
-          }}
-          aria-label="Enable checkout"
-        />
-        <i aria-hidden="true"><b /></i>
-      </label>
+      <p className="rounded-xl bg-cyan-50 p-3 text-sm text-cyan-900">Checkout visibility and Touch / no touch are managed in Client profiles → Chargerent app.</p>
       <div className="cmw-layout-grid">
         {LAYOUTS.map(({ id, label, description, icon: LayoutIcon }) => (
           <button
             type="button"
             key={id}
-            className={`${layoutId === id ? 'is-selected' : ''} ${checkoutEnabled && id === 'stack' ? 'is-disabled' : ''}`}
+            className={layoutId === id ? 'is-selected' : ''}
             onClick={() => {setLayoutId(id); setLayoutOverride(null); setZoneMedia({});}}
-            disabled={checkoutEnabled && id === 'stack'}
-            title={checkoutEnabled && id === 'stack' ? 'Turn checkout off to use the instruction layout.' : ''}
           >
             <span className={`cmw-layout-mini ${id}`}>{Array.from({ length: LAYOUTS.find((item) => item.id === id).zones.length }, (_, index) => <i key={index} />)}</span>
-            <span><strong>{label}</strong><small>{checkoutEnabled && id === 'stack' ? 'Unavailable while checkout is on.' : description}</small></span>
+            <span><strong>{label}</strong><small>{description}</small></span>
             <LayoutIcon />
           </button>
         ))}
@@ -587,7 +564,6 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
           library={library}
           editing={step === 3}
           upload={upload}
-          checkoutEnabled={checkoutEnabled}
           onDropAsset={addAsset}
           onUpload={uploadFiles}
           onRemove={removeAsset}

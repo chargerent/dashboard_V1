@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {hasStationScreen} from '../functions/uiProfileSections.mjs';
 import {normalizeKioskData} from '../src/utils/helpers.js';
 import {createProfilePreviewApi} from '../src/utils/profilePreview.js';
+import {clientStationBrandDraftKey, readClientStationBrandDraft, saveClientStationBrandDraft, sharedStationBrand} from '../src/utils/stationBrand.js';
 
 test('screen eligibility accepts display sizes and excludes payment-terminal-only kiosks', () => {
   for (const screen of [7, '7in', '10IN', '21inch', '32inches', 'E21', '15.6', '49"'])
@@ -25,4 +26,26 @@ test('preview brand changes never mutate a shared profile or the source fixtures
   assert.equal(result.kiosk.stationBrand, 'eventcharging');
   assert.deepEqual(await api('uiProfile_list', {}), before);
   await assert.rejects(api('uiProfile_setStationBrand', {stationid: 'SAMPLE-M02', stationBrand: 'chargedrops', expectedStationBrand: 'chargerent'}), /screen/);
+});
+
+test('a shared brand reflects consistent stations and requires an explicit choice for mixed or unknown brands', () => {
+  assert.equal(sharedStationBrand([{stationBrand: 'chargedrops'}, {stationBrand: 'chargedrops'}]), 'chargedrops');
+  assert.equal(sharedStationBrand([{stationBrand: 'eventcharging'}, {stationBrand: 'chargedrops'}]), '');
+  assert.equal(sharedStationBrand([{stationBrand: 'unknown'}]), '');
+  assert.equal(sharedStationBrand([{}, {}]), 'chargerent');
+  assert.equal(sharedStationBrand(), 'chargerent');
+});
+
+test('shared owner drafts stay local to each client and user without modifying station records', () => {
+  const values = new Map(), storage = {getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value)};
+  const key = clientStationBrandDraftKey('admin', 'CLIENT');
+  assert.equal(readClientStationBrandDraft(storage, key), undefined);
+  saveClientStationBrandDraft(storage, key, 'eventcharging');
+  assert.equal(readClientStationBrandDraft(storage, key), 'eventcharging');
+  assert.equal(readClientStationBrandDraft(storage, clientStationBrandDraftKey('admin', 'OTHER')), undefined);
+  assert.equal(readClientStationBrandDraft(storage, clientStationBrandDraftKey('other-admin', 'CLIENT')), undefined);
+  assert.equal(readClientStationBrandDraft(storage, clientStationBrandDraftKey('admin', 'CLIENT', true)), undefined);
+  storage.setItem(key, JSON.stringify({version: 1, brand: 'unknown'}));
+  assert.throws(() => readClientStationBrandDraft(storage, key));
+  assert.throws(() => saveClientStationBrandDraft(storage, key, 'unknown'));
 });

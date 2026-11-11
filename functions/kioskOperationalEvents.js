@@ -278,6 +278,8 @@ const rentalInteractionCandidates = (before, after) => {
   const currentStatus = normalizeStatus(after.status);
   const uidRental = isUidRentalRecord(after);
   const candidates = [];
+  const authorizationOnly = after.paymentResolution === 'authorized' ||
+    (after.billingOwner === 'local_station_v1' && after.gatewayoptions === 'FULLPRICE');
 
   if (!uidRental && !before && after.rentalTime && [
     "payment_approved",
@@ -286,8 +288,8 @@ const rentalInteractionCandidates = (before, after) => {
     "purchased",
   ].includes(currentStatus)) {
     candidates.push({
-      type: "rental_paid",
-      summary: "Rental paid",
+      type: authorizationOnly ? "payment_authorized" : "rental_paid",
+      summary: authorizationOnly ? "Card hold authorized" : "Rental paid",
       occurredAt: after.rentalTime,
       stationId: normalizeText(after.rentalStationid),
       interactionId: rentalInteractionId(after),
@@ -297,8 +299,8 @@ const rentalInteractionCandidates = (before, after) => {
   } else if (!uidRental && previousStatus !== currentStatus &&
       currentStatus === "payment_approved") {
     candidates.push({
-      type: "rental_paid",
-      summary: "Rental paid",
+      type: authorizationOnly ? "payment_authorized" : "rental_paid",
+      summary: authorizationOnly ? "Card hold authorized" : "Rental paid",
       occurredAt: after.rentalTime || after.lastUpdate,
       stationId: normalizeText(after.rentalStationid),
       interactionId: rentalInteractionId(after),
@@ -408,7 +410,7 @@ const handleRentalWrite = async ({before, after, rentalId, sourceEventId, admin,
   const auditCandidates = rentalAuditInteractionCandidates(before, after);
   const hasPaymentApproval = auditCandidates.some(({type}) => type === "payment_approved");
   const candidates = [
-    ...statusCandidates.filter(({type}) => type !== "rental_paid" || !hasPaymentApproval),
+    ...statusCandidates.filter(({type}) => !["rental_paid", "payment_authorized"].includes(type) || !hasPaymentApproval),
     ...auditCandidates,
   ];
   if (!candidates.length) return;
@@ -440,6 +442,8 @@ const handleRentalWrite = async ({before, after, rentalId, sourceEventId, admin,
       slot: candidate.slot ?? null,
       details: {
         rentalId,
+        ...(after.billingOwner === 'local_station_v1' && after.localTransactionId ? {localTransactionId: after.localTransactionId} : {}),
+        ...(/^R\d{7}$/.test(after.customerReference || '') ? {customerReference: after.customerReference} : {}),
         ...(candidate.details || {}),
       },
     }, now);
@@ -498,6 +502,16 @@ const watchdogCandidates = (kiosk, monitor, nowMs) => {
   const kioskLastSeen = asMillis(kiosk?.lastUpdate ?? kiosk?.timestamp);
   const telemetryOverdue = kioskLastSeen != null && nowMs - kioskLastSeen > ONLINE_WINDOW_MS;
   const kioskOffline = kiosk?.mqtt === false || telemetryOverdue;
+  const local = kiosk?.localCheckout;
+  const localEntered = asMillis(local?.enteredAt);
+  if (!kioskOffline && kiosk.hardware?.checkoutExecution === 'local' && local?.timeoutMs && localEntered && nowMs - localEntered > local.timeoutMs) {
+    candidates.push({key: 'local-checkout-overdue', category: 'interaction', type: 'local_checkout_overdue',
+      severity: /dispens|releasing|recovering/.test(local.currentValue) ? 'critical' : 'error', source: 'watchdog',
+      summary: `${local.summary || local.currentValue} is overdue`, page: local.currentValue,
+      transactionId: local.transactionId || null, interactionId: local.interactionId || null, interactionKind: 'rental', sourceSurface: 'ui',
+      enteredAt: localEntered, expectedExitBy: localEntered + local.timeoutMs, durationMs: nowMs - localEntered,
+      details: {localState: local.currentValue, ...(local.details || {})}});
+  }
 
   if (kiosk?.mqtt === false) {
     candidates.push({
@@ -738,6 +752,8 @@ const resolveMissingIncidents = async ({
       state: "resolved",
       incidentKey: incident.incidentKey,
       summary: resolvedIncidentSummary(incident),
+      ...(incident.type === 'local_checkout_overdue' ? {transactionId: incident.transactionId || null,
+        interactionId: incident.interactionId || null, interactionKind: 'rental', sourceSurface: 'ui', details: incident.details || {}} : {}),
       durationMs: Math.max(0, now.toMillis() - openedAtMs),
       occurredAt: now,
       receivedAt: now,

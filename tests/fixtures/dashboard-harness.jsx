@@ -238,6 +238,11 @@ function DashboardHarness() {
         setStations(seedStations);
         setKiosksReady(true);
       },
+      setTargetLocalController() {
+        setStations((previous) => previous.map((station) => station.stationid === TARGET_STATION_ID
+          ? {...station, hardware: {...station.hardware, checkoutExecution: 'local', billingOwner: 'local_station_v1'}}
+          : station));
+      },
       setTargetOffline() {
         const offlineTimestamp = new Date(Date.now() - 15 * 60 * 1000).toISOString();
         setStations((previous) => previous.map((station) => (
@@ -295,14 +300,24 @@ function DashboardHarness() {
         onNavigateToPhoneControl={(stationId) => {
           window.__phoneControlNavigationTarget = stationId;
         }}
-        assignedPhoneStationIds={new Set([TARGET_STATION_ID])}
+        assignedDeviceAssignmentsByStationId={new Map([[TARGET_STATION_ID, {stationId: TARGET_STATION_ID, deviceKind: 'managed_phone'}]])}
         onNavigateToReporting={() => {}}
         onNavigateToTesting={() => {}}
         rentalData={useRentalDashboardSummaries ? [] : rentals}
         rentalDashboardStatsByStationId={rentalDashboardStats}
         useRentalDashboardSummaries={useRentalDashboardSummaries}
         allStationsData={stations}
-        onCommand={() => {}}
+        onCommand={(...args) => {
+          window.__dashboardLastCommand = args;
+          const [stationid, action] = args;
+          // Simulate the server's persisted response; never call a live station.
+          if (!['enable', 'disable'].includes(action) || stations.find(station => station.stationid === stationid)?.hardware?.checkoutExecution !== 'local') return;
+          const enabled = action === 'enable';
+          window.__dashboardRentalSetting = {stationid, enabled, disabled: !enabled};
+          setStations(previous => previous.map(station => station.stationid === stationid
+            ? {...station, enabled, disabled: !enabled} : station));
+          setCommandStatus({state: 'success', message: 'Rental setting saved. The station applies it at its next online sync.'});
+        }}
         commandStatus={commandStatus}
         setCommandStatus={setCommandStatus}
         firestoreError={null}

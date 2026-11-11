@@ -16,7 +16,7 @@ export function renderReceiptPage({transactionId, apiUrl, receipt = null, initia
 <html lang="${selected}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow,noarchive"><title>${text('pageTitle')}</title>
 <style>
 :root{color-scheme:light;--ink:#123e31;--muted:#53645d;--line:#dee6df;--paper:#fff;--wash:#f4f7f3;--tint:#eaf3eb}*{box-sizing:border-box}body{margin:0;background:var(--wash);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;font-size:15px;line-height:1.45}.receipt{max-width:480px;margin:32px auto;padding:32px;background:var(--paper);border-radius:20px}header{display:flex;gap:18px;align-items:center;justify-content:space-between;margin-bottom:32px}.logo{display:block;max-width:180px;max-height:58px;object-fit:contain;object-position:left center}.brand{font-size:20px;font-weight:650;overflow-wrap:anywhere}.eyebrow{color:var(--muted);font-size:13px;margin:0 0 6px}.tag{border-radius:20px;background:var(--tint);padding:5px 11px;white-space:nowrap;font-size:13px}h1{font-size:28px;line-height:1.2;margin:0 0 8px;font-weight:650}.summary{margin:0 0 26px;color:var(--muted)}.section{border-top:1px solid var(--line);padding:20px 0}.section h2{font-size:14px;font-weight:600;margin:0 0 14px}.row{display:flex;justify-content:space-between;gap:20px;padding:5px 0;align-items:start}.row dt{color:var(--muted)}.row dd{margin:0;text-align:right;overflow-wrap:anywhere;max-width:65%;font-variant-numeric:tabular-nums}.money{font-weight:600;color:var(--ink)}dl{margin:0}.payment-note{margin:12px 0 0;color:var(--muted);font-size:13px}.transaction{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;word-break:break-all}.pricing{padding:0;margin:12px 0 0;list-style:none;color:var(--muted);font-size:13px}.pricing li+li{margin-top:5px}.footer{padding-top:18px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}.actions{display:flex;gap:12px;margin-top:22px}button{font:inherit;min-height:44px;border:0;border-radius:12px;padding:10px 16px;background:var(--tint);color:var(--ink);cursor:pointer}button:first-child{background:var(--ink);color:var(--paper);flex:1}button:disabled{opacity:.6}.notice{font-size:13px;color:var(--muted);margin:12px 0 0}[hidden]{display:none!important}@media(max-width:520px){body{background:var(--paper)}.receipt{margin:0;max-width:none;padding:28px 22px;border-radius:0}}@media print{body{background:#fff}.receipt{margin:0;max-width:none}.actions,.notice{display:none}}
-:root{--ink:#153e31;--muted:#5b6c62;--line:#e1e9e1;--tint:#edf4ed}body{font-size:14px;line-height:1.5}.receipt{padding:28px}header{justify-content:flex-start;margin-bottom:26px}.brand{font-size:17px;font-weight:600;letter-spacing:1.2px;text-transform:uppercase}.eyebrow{font-size:11px;letter-spacing:1.5px;margin-bottom:7px}h1{font-weight:600;letter-spacing:-.5px;margin-bottom:10px}.summary{font-size:13px;margin-bottom:22px}.tag{display:inline-block;font-size:12px;margin-bottom:22px;padding:5px 10px}.section{padding:17px 0}.section h2{font-size:12px;margin-bottom:12px}.money{font-weight:400}.payment-note,.pricing{font-size:12px}.transaction{font-size:11px}.footer{border-top:0;padding-top:0}.actions{margin-top:20px}.actions button{font-size:14px;font-weight:500;border-radius:11px}.receipt-foot{font-size:11px;text-align:center;margin:14px 0 0}.updates{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;margin-top:12px}.updates button{background:transparent;font-size:12px;padding:0 5px;min-height:32px;text-decoration:underline}@media(max-width:520px){.receipt{padding:28px 22px}}@media print{.updates{justify-content:flex-start}.updates button{display:none}}
+:root{--ink:#153e31;--muted:#5b6c62;--line:#e1e9e1;--tint:#edf4ed}body{font-size:14px;line-height:1.5}.receipt{padding:28px}header{justify-content:flex-start;margin-bottom:26px}.brand{font-size:17px;font-weight:600;letter-spacing:1.2px;text-transform:uppercase}.eyebrow{font-size:11px;letter-spacing:1.5px;margin-bottom:7px}h1{font-weight:600;letter-spacing:-.5px;margin-bottom:10px}.summary{font-size:13px;margin-bottom:22px}.tag{display:inline-block;font-size:12px;margin-bottom:22px;padding:5px 10px}.section{padding:17px 0}.section h2{font-size:12px;margin-bottom:12px}.money{font-weight:400}.payment-note,.pricing{font-size:12px}.transaction{font-size:18px;font-weight:600;letter-spacing:1px}.footer{border-top:0;padding-top:0}.actions{margin-top:20px}.actions button{font-size:14px;font-weight:500;border-radius:11px}.receipt-foot{font-size:11px;text-align:center;margin:14px 0 0}.updates{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;margin-top:12px}.updates button{background:transparent;font-size:12px;padding:0 5px;min-height:32px;text-decoration:underline}@media(max-width:520px){.receipt{padding:28px 22px}}@media print{.updates{justify-content:flex-start}.updates button{display:none}}
 .row.total dt,.row.total dd{font-weight:700;color:var(--ink)}
 </style></head><body><main class="receipt" id="receipt-view" aria-label="Rental receipt" data-receipt-style="clean">
 <header><div><img class="logo" id="logo" hidden alt="Client logo" referrerpolicy="no-referrer"><span class="brand" id="brand">Chargerent</span></div></header>
@@ -31,7 +31,7 @@ export function renderReceiptPage({transactionId, apiUrl, receipt = null, initia
 
 function receiptBoot(config) {
   const el = id => document.getElementById(id);
-  let current = null, loading = false, copy, locale;
+  let current = null, loading = false, copy, locale, refreshTick=0;
   const applyPage = page => {
     const preferred=config.language || navigator.language?.split('-')[0];
     locale=page.enabledLanguages.includes(preferred)?preferred:page.defaultLanguage;
@@ -58,6 +58,12 @@ function receiptBoot(config) {
     if (!value || value.transactionId!==config.transactionId) throw new Error('This receipt does not match the transaction.');
     applyPage(value.page || config.page);
     current=value;
+    el('save').disabled=value.status==='syncing';
+    if(value.status==='syncing'){
+      el('heading').textContent=t('loadingTitle');el('summary').textContent=t('loadingSummary');el('status').textContent=t('loadingStatus');
+      el('rental-details').replaceChildren();el('payment-details').replaceChildren();el('pricing').replaceChildren();el('payment-note').textContent='';
+      el('transaction').textContent=value.customerReference;el('updated').textContent=t('checkingStatus');el('notice').textContent='';return;
+    }
     const returned=value.status==='returned',purchased=value.status==='purchased',payment=value.payment||{},currency=value.currency||'';
     const state=returned?'returned':purchased?'purchased':'renting';
     el('status').textContent=t(state+'Status');el('heading').textContent=t(state+'Title');el('summary').textContent=t(state+'Summary');
@@ -69,13 +75,13 @@ function receiptBoot(config) {
     el('rental-details').replaceChildren();row(el('rental-details'),t('rentalStationLabel'),location(value.station));row(el('rental-details'),t('rentedAtLabel'),date(value.rentedAt));
     if(returned){row(el('rental-details'),t('returnedAtLabel'),date(value.returnedAt));row(el('rental-details'),t('returnStationLabel'),location(value.returnStation));}
     el('payment-details').replaceChildren();
-    row(el('payment-details'),t(['pending','declined'].includes(payment.state)?'initialAmountLabel':payment.state==='authorized'?'cardHoldLabel':payment.upfrontKind==='deposit'?'depositLabel':'initialPaymentLabel'),money(payment.upfrontCents,currency),true,!returned&&!purchased&&payment.state==='captured');
+    row(el('payment-details'),t(['pending','declined'].includes(payment.state)?'initialAmountLabel':payment.upfrontKind==='hold'||payment.state==='authorized'?'cardHoldLabel':payment.upfrontKind==='deposit'?'depositLabel':'initialPaymentLabel'),money(payment.upfrontCents,currency),true,!returned&&!purchased&&payment.state==='captured');
     if(returned||purchased)row(el('payment-details'),t('finalChargeLabel'),money(payment.finalChargeCents,currency),true,true);
     if(Number.isSafeInteger(payment.refundedCents)&&payment.refundedCents>0)row(el('payment-details'),t('refundLabel'),money(payment.refundedCents,currency),true);
     if(Number.isSafeInteger(payment.releasedCents)&&payment.releasedCents>0)row(el('payment-details'),t('holdReleasedLabel'),money(payment.releasedCents,currency),true);
     el('payment-note').textContent=t(payment.state==='declined'?'offlineDeclinedNote':payment.state==='pending'&&payment.collectedOffline===true&&!returned&&!purchased?'offlinePendingNote':payment.refundedCents>0?'refundNote':payment.releasedCents>0?'holdReleasedNote':returned&&payment.state!=='settled'?'settlementPendingNote':payment.state==='authorized'?'authorizationNote':returned?'settledNote':'activeNote');
     el('pricing').replaceChildren();for(const line of value.pricingLines||[]){if(typeof line!=='string')continue;const item=document.createElement('li');item.textContent=line;el('pricing').append(item);}
-    el('transaction').textContent=value.transactionId;el('updated').textContent=t('lastUpdated').replaceAll('{updatedAt}',date(value.updatedAt));el('notice').textContent='';
+    el('transaction').textContent=(value.customerReference || value.localTransactionId || value.transactionId).slice(-10).toUpperCase();el('updated').textContent=t('lastUpdated').replaceAll('{updatedAt}',date(value.updatedAt));el('notice').textContent='';
   }
   async function refresh() {
     if(loading || config.preview)return;loading=true;el('refresh').disabled=true;
@@ -92,5 +98,5 @@ function receiptBoot(config) {
   el('logo').addEventListener('error',()=>{el('logo').hidden=true;el('brand').hidden=false;});
   if(!config.preview){el('save').addEventListener('click',()=>window.print());el('refresh').addEventListener('click',refresh);}
   if(config.receipt){try{render(config.receipt);}catch{ /* Refresh still verifies the transaction. */ }}
-  if(!config.preview){refresh();setInterval(()=>{if(!document.hidden)refresh();},15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});}
+  if(!config.preview){refresh();setInterval(()=>{if(!document.hidden && (current?.status==='syncing' || ++refreshTick%7===0))refresh();},2000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});}
 }

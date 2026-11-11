@@ -1,10 +1,12 @@
+import {isClientWorkspaceStation} from '../../utils/clientStationWorkspace.js';
 // src/components/kiosk/KioskPanel.jsx
 
 import { memo, useMemo, useCallback, useState } from 'react';
 import { BoltIcon, HeartIcon } from '@heroicons/react/24/solid';
-import { DevicePhoneMobileIcon } from '@heroicons/react/24/outline';
+import { ComputerDesktopIcon, CpuChipIcon, DevicePhoneMobileIcon } from '@heroicons/react/24/outline';
 import { isKioskOnline, getKioskPowerThreshold, isModuleOnline, isNewSchemaKiosk, isSlotActivelyCharging } from '../../utils/helpers';
 import { getPhonePowerState, phoneTimestampToMillis } from '../../utils/phoneControl';
+import { managedDeviceKind } from '../../utils/kioskManagedDevice.js';
 import RentalStats from '../Dashboard/RentalStats';
 import GatewayIcon from './GatewayIcon';
 import KioskStatusAlert from './KioskStatusAlert';
@@ -30,11 +32,12 @@ const getNumericVersion = (version) => {
     return Number.isFinite(parsedVersion) ? parsedVersion : null;
 };
 
-function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rentalData, rentalDashboardStats, clientInfo, t, onCommand, onShowRentalDetails, urgentIncidents, onNavigateToActivity, serverFlowVersion, hasAssignedPhone = false, phoneDevice = null, onNavigateToPhoneControl }) {
+function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rentalData, rentalDashboardStats, clientInfo, t, onCommand, onShowRentalDetails, urgentIncidents, onNavigateToActivity, serverFlowVersion, managedDevice = null, onNavigateToPhoneControl }) {
     const [scannerBarcodeModalOpen, setScannerBarcodeModalOpen] = useState(false);
     const isOnline = isKioskOnline(kiosk, mockNow);
     const isV2Kiosk = isNewSchemaKiosk(kiosk);
-    const canEditKiosk = isOnline || isV2Kiosk;
+    const usesClientWorkspace = isClientWorkspaceStation(kiosk, managedDevice);
+    const canEditKiosk = isOnline || isV2Kiosk || usesClientWorkspace;
     const canExpand = clientInfo.features.details;
     const isPending = String(kiosk.status || '').toLowerCase() === 'pending';
     const hasPricing = kiosk.pricing && Object.keys(kiosk.pricing).length > 0;
@@ -61,6 +64,9 @@ function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rental
             : kioskFlowNumber !== null && currentServerFlowNumber !== null && kioskFlowNumber > currentServerFlowNumber
                 ? 'ahead'
                 : 'unknown';
+    const deviceKind = managedDeviceKind(managedDevice);
+    const isPhone = deviceKind === 'managed_phone';
+    const phoneDevice = isPhone ? managedDevice : null;
     const phonePowerState = getPhonePowerState(
         phoneDevice,
         phoneTimestampToMillis(mockNow),
@@ -83,21 +89,26 @@ function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rental
         ? phoneDevice?.inventory?.batteryCharging === true ? 'charging' : 'connected to power'
         : phonePowerState === 'unplugged' ? 'unplugged' : 'offline';
     const phoneTitle = `Phone ${phonePowerDescription}${phoneBatteryLabel ? ` · ${phoneBatteryLabel}` : ''}`;
-    const phoneLink = hasAssignedPhone && typeof onNavigateToPhoneControl === 'function' ? (
+    const deviceLabel = deviceKind === 'integrated_kiosk' ? 'Kiosk controller' : 'Managed device';
+    const DeviceIcon = isPhone ? DevicePhoneMobileIcon : deviceKind === 'integrated_kiosk' ? ComputerDesktopIcon : CpuChipIcon;
+    const deviceTitle = isPhone ? `${phoneTitle}. Open phone assigned to ${kiosk.stationid}` : `${deviceLabel}. Open device management for ${kiosk.stationid}`;
+    const deviceLink = managedDevice && typeof onNavigateToPhoneControl === 'function' ? (
         <button
             type="button"
             onClick={(event) => {
                 event.stopPropagation();
-                onNavigateToPhoneControl(kiosk.stationid);
+                onNavigateToPhoneControl(kiosk.stationid, deviceKind);
             }}
-            className={`inline-flex min-h-6 items-center gap-0.5 rounded-full px-1 py-0.5 text-[10px] font-bold transition-colors ${phonePowerStyles[phonePowerState]}`}
-            title={`${phoneTitle}. Open phone assigned to ${kiosk.stationid}`}
-            aria-label={`${phoneTitle}. Open phone assigned to ${kiosk.stationid}`}
-            data-kiosk-phone-link={kiosk.stationid}
-            data-phone-power-state={phonePowerState}
+            className={`inline-flex min-h-6 items-center gap-0.5 rounded-full px-1 py-0.5 text-[10px] font-bold transition-colors ${isPhone ? phonePowerStyles[phonePowerState] : 'text-slate-600 hover:bg-slate-100 hover:text-slate-800'}`}
+            title={deviceTitle}
+            aria-label={deviceTitle}
+            data-kiosk-device-link={kiosk.stationid}
+            data-device-kind={deviceKind}
+            data-kiosk-phone-link={isPhone ? kiosk.stationid : undefined}
+            data-phone-power-state={isPhone ? phonePowerState : undefined}
         >
-            <DevicePhoneMobileIcon className="h-4 w-4" />
-            {phoneBatteryLabel && <span>{phoneBatteryLabel}</span>}
+            <DeviceIcon className="h-4 w-4" />
+            {isPhone ? phoneBatteryLabel && <span>{phoneBatteryLabel}</span> : <span>{deviceLabel}</span>}
         </button>
     ) : null;
     
@@ -183,14 +194,14 @@ function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rental
                         ) : (
                             <h3 className="font-bold text-lg text-gray-800">{kiosk.info.place}</h3>
                         )}
-                        {!clientInfo.features.stationid && phoneLink}
+                        {!clientInfo.features.stationid && deviceLink}
                         {isPending && (
                             <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800">
                                 {t('pending')}
                             </span>
                         )}
-                        {clientInfo.commands.edit && (
-                            <button onClick={(e) => { e.stopPropagation(); onToggleEdit(kiosk.stationid); }} disabled={!canEditKiosk} className="p-1 rounded-full text-gray-400 hover:text-gray-700 hover:bg-gray-200 transition-colors disabled:text-gray-300 disabled:hover:bg-transparent disabled:cursor-not-allowed">
+                        {(clientInfo.commands.edit || usesClientWorkspace && clientInfo.commands['client edit']) && (
+                            <button title={usesClientWorkspace ? 'Edit station in Client profiles' : 'Edit kiosk'} aria-label={`Edit ${kiosk.stationid}`} onClick={(e) => { e.stopPropagation(); onToggleEdit(kiosk.stationid); }} disabled={!canEditKiosk} className="p-1 rounded-full text-gray-400 hover:text-gray-700 hover:bg-gray-200 transition-colors disabled:text-gray-300 disabled:hover:bg-transparent disabled:cursor-not-allowed">
                                 <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.5L14.732 3.732z" /></svg>
                             </button>
                         )}
@@ -295,7 +306,7 @@ function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rental
                         data-kiosk-place-row={kiosk.stationid}
                     >
                         <p className="text-sm text-gray-500">{kiosk.info.place}</p>
-                        {phoneLink}
+                        {deviceLink}
                     </div>
                 )}
                 <div className={`grid ${clientInfo.commands.lock ? 'grid-cols-3' : 'grid-cols-3'} gap-2 text-center my-4`}>
@@ -324,7 +335,7 @@ function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rental
                         <div></div>
                     )}
                     <div className="-mb-4 flex select-none items-end justify-end">
-                        <span className="text-2xl font-black tracking-widest text-gray-300">{kiosk.hardware?.type}</span>
+                        <span className="text-2xl font-black tracking-widest text-gray-300">{kiosk.hardware?.model || kiosk.hardware?.type}</span>
                     </div>
                 </div>
                 {kiosk.disabled && <div className="mt-2 p-2 bg-red-100 text-red-700 text-center rounded-md text-sm font-semibold">{t('kiosk_disabled')}</div>}

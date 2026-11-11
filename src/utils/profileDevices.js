@@ -1,12 +1,19 @@
 import {resolveKioskUiProfileStatus} from './kioskUiProfileStatus.js';
 import {getChargerentAppProfile, getTerminalProfileCopy, isProfileSectionTarget} from '../../functions/uiProfileSections.mjs';
 
-export function isProfileDeviceSectionAvailable(section, capabilities = {}, matchingKiosks = [], profile = null) {
+export function resolveProfileKiosks(kiosks, capabilities = {}) {
+  if (!Array.isArray(capabilities.integratedKioskStationIds)) return kiosks;
+  const ids = new Set(capabilities.integratedKioskStationIds.map(id => String(id || '').trim().toUpperCase()));
+  return kiosks.map(kiosk => ({...kiosk, profileCapabilities: {
+    ...kiosk.profileCapabilities, chargerentApp: ids.has(String(kiosk.stationid || kiosk.stationId || '').trim().toUpperCase()),
+  }}));
+}
+
+export function isProfileDeviceSectionAvailable(section, capabilities = {}, matchingKiosks = []) {
   const hasMatchingKiosk = matchingKiosks.some((kiosk) => isProfileSectionTarget(kiosk, section));
   if (section !== 'chargerentApp') return hasMatchingKiosk;
 
-  const hasSavedAppProfile = Boolean(profile?.applicationProfiles?.chargerentMedia);
-  return capabilities.chargerentAppProfiles === 1 && (hasMatchingKiosk || hasSavedAppProfile);
+  return capabilities.chargerentAppProfiles === 1 && hasMatchingKiosk;
 }
 export function profileSectionContent(profile, section) {
   if (section === 'chargerentApp') return getChargerentAppProfile(profile) || {};

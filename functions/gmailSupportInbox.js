@@ -206,8 +206,8 @@ function isWebsiteFormNotification(parsed) {
       /\bSubmitted:\s*\d{4}-\d{2}-\d{2}T/i.test(body));
 }
 
-function failure(code, message, status = 0) {
-  return Object.assign(new Error(message), {code, status});
+function failure(code, message, status = 0, stage = "") {
+  return Object.assign(new Error(message), {code, status, stage});
 }
 
 async function mapLimit(values, limit, iteratee) {
@@ -219,7 +219,9 @@ async function mapLimit(values, limit, iteratee) {
       results.push(await iteratee(value));
     }
   });
-  await Promise.all(workers);
+  const settled = await Promise.allSettled(workers);
+  const failed = settled.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
   return results;
 }
 
@@ -234,6 +236,7 @@ function createGmailSupportInbox({
   recipientFilter = "",
   defaultCategory = "",
   syncDocument = "",
+  logger = console,
 } = {}) {
   const projectId = text(admin?.app?.().options?.projectId || env.GCLOUD_PROJECT || env.GOOGLE_CLOUD_PROJECT, 200);
   const mailbox = text(mailboxAddress || env.SUPPORT_GMAIL_INBOX || DEFAULT_MAILBOX, 254).toLowerCase();
@@ -261,7 +264,7 @@ function createGmailSupportInbox({
         redirect: "error",
       });
     } catch {
-      throw failure("unavailable", `Gmail ${stage} did not respond.`, 0);
+      throw failure("unavailable", `Gmail ${stage} did not respond.`, 0, stage);
     }
     let body;
     try {
@@ -272,12 +275,15 @@ function createGmailSupportInbox({
     if (!response.ok || !body || typeof body !== "object") {
       if (response.status === 401 || response.status === 403) {
         cachedToken = null;
-        throw failure("authorization", "Gmail inbox authorization is not configured.", response.status);
+        throw failure("authorization", "Gmail inbox authorization is not configured.", response.status, stage);
       }
       if (response.status === 404 && stage === "history") {
-        throw failure("history-expired", "Gmail history cursor expired.", response.status);
+        throw failure("history-expired", "Gmail history cursor expired.", response.status, stage);
       }
-      throw failure("unavailable", `Gmail ${stage} failed.`, response.status);
+      if (response.status === 404 && stage === "message") {
+        throw failure("message-not-found", "Gmail message is no longer available.", response.status, stage);
+      }
+      throw failure("unavailable", `Gmail ${stage} failed.`, response.status, stage);
     }
     return body;
   }
@@ -349,7 +355,7 @@ function createGmailSupportInbox({
     );
   }
 
-  async function processMessageId(messageId) {
+  async function importMessageId(messageId) {
     if (requiredRecipient) {
       const metadata = parseGmailMessage(await getMessage(messageId, {
         format: "metadata",
@@ -376,6 +382,17 @@ function createGmailSupportInbox({
       return {messageId, skipped: true, reason: "website-form-notification"};
     }
     return ticketService.importInboundEmail(parsed);
+  }
+
+  async function processMessageId(messageId) {
+    try {
+      return await importMessageId(messageId);
+    } catch (error) {
+      // History can outlive a message. Retrying a missing message blocks all
+      // later mail; authorization, quota, transport and server errors must retry.
+      if (error?.code !== "message-not-found") throw error;
+      return {messageId, skipped: true, reason: "message-not-found"};
+    }
   }
 
   async function processMessageIds(messageIds) {
@@ -409,18 +426,17 @@ function createGmailSupportInbox({
 
   async function acquireLease() {
     const owner = randomUUID();
-    let acquired = false;
-    await db.runTransaction(async (transaction) => {
+    // Firestore may rerun the callback. Only the committed attempt can claim the lease.
+    return db.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(stateRef);
       const state = snapshot.exists ? snapshot.data() || {} : {};
-      if (Number(state.leaseUntilMs) > clock()) return;
+      if (Number(state.leaseUntilMs) > clock()) return "";
       transaction.set(stateRef, {
         leaseOwner: owner,
-        leaseUntilMs: clock() + 180000,
+        leaseUntilMs: clock() + 600000,
       }, {merge: true});
-      acquired = true;
+      return owner;
     });
-    return acquired ? owner : "";
   }
 
   async function releaseLease(owner, error = null) {
@@ -430,8 +446,17 @@ function createGmailSupportInbox({
       transaction.set(stateRef, {
         leaseOwner: "",
         leaseUntilMs: 0,
-        ...(error ? {lastError: text(error.message, 500), lastErrorAtIso: new Date(clock()).toISOString()} : {
+        ...(error ? {
+          lastError: text(error.message, 500),
+          lastErrorAtIso: new Date(clock()).toISOString(),
+          lastErrorCode: text(error.code, 80),
+          lastErrorStage: text(error.stage, 80),
+          lastErrorStatus: Number(error.status) || 0,
+        } : {
           lastError: "",
+          lastErrorCode: "",
+          lastErrorStage: "",
+          lastErrorStatus: 0,
         }),
       }, {merge: true});
     });
@@ -459,10 +484,22 @@ function createGmailSupportInbox({
           if (entry?.message?.id) messageIds.push(entry.message.id);
         });
       });
-      latestHistoryId = text(response.historyId, 100) || latestHistoryId;
+      // response.historyId is the current mailbox cursor even when more pages
+      // remain. Checkpoint only fully processed history records on partial runs.
       pageToken = text(response.nextPageToken, 1000);
+      const records = Array.isArray(response.history) ? response.history : [];
+      latestHistoryId = pageToken ? text(records.at(-1)?.id, 100) : text(response.historyId, 100);
+      if (pageToken && !/^\d+$/.test(latestHistoryId)) {
+        throw failure("unavailable", "Gmail did not provide a safe history checkpoint.", 0, "history");
+      }
+      if (pageToken && BigInt(latestHistoryId) <= BigInt(startHistoryId)) {
+        throw failure("unavailable", "Gmail history checkpoint did not advance.", 0, "history");
+      }
+      // One bounded page per invocation. Push notifications and reconciliation
+      // continue from the checkpoint without resetting or dropping the backlog.
+      if (pageToken) return {messageIds, latestHistoryId, hasMore: true};
     } while (pageToken);
-    return {messageIds, latestHistoryId};
+    return {messageIds, latestHistoryId, hasMore: false};
   }
 
   async function syncMailbox({targetHistoryId = ""} = {}) {
@@ -476,8 +513,15 @@ function createGmailSupportInbox({
       const target = text(targetHistoryId, 100) || text(profile?.historyId, 100);
       if (!target) throw failure("unavailable", "Gmail did not provide a history cursor.");
 
+      if (targetHistoryId && /^\d+$/.test(state.historyId || "") && /^\d+$/.test(target) &&
+          BigInt(target) <= BigInt(state.historyId)) {
+        await releaseLease(leaseOwner);
+        return {ok: true, skipped: true, reason: "stale-notification"};
+      }
+
       let results = [];
       let nextHistoryId = target;
+      let backlogPending = false;
       if (!text(state.historyId, 100)) {
         results = await bootstrapRecent();
       } else if (String(state.historyId) !== String(target)) {
@@ -485,6 +529,7 @@ function createGmailSupportInbox({
           const history = await historyMessageIds(state.historyId);
           results = await processMessageIds(history.messageIds);
           nextHistoryId = history.latestHistoryId || target;
+          backlogPending = history.hasMore;
         } catch (error) {
           if (error?.code !== "history-expired") throw error;
           results = await bootstrapRecent();
@@ -492,18 +537,45 @@ function createGmailSupportInbox({
         }
       }
 
-      await stateRef.set({
+      const completedAt = new Date(clock()).toISOString();
+      const backlogSinceIso = backlogPending ?
+        (text(state.backlogSinceIso, 80) || text(state.lastSyncedAtIso, 80) || completedAt) : "";
+      await db.runTransaction(async (transaction) => {
+        const current = await transaction.get(stateRef);
+        if (current.data()?.leaseOwner !== leaseOwner) {
+          throw failure("unavailable", "Gmail sync lease is no longer owned.", 0, "checkpoint");
+        }
+        transaction.set(stateRef, {
         mailbox,
         historyId: String(nextHistoryId),
         lastSyncedAt: admin.firestore.FieldValue.serverTimestamp(),
-        lastSyncedAtIso: new Date(clock()).toISOString(),
+        lastSyncedAtIso: completedAt,
+        backlogPending,
+        backlogSinceIso,
+        ...(!backlogPending ? {lastCompletedSyncAtIso: completedAt} : {}),
         lastProcessedCount: results.filter((result) => !result?.skipped && !result?.duplicate).length,
         lastSeenCount: results.length,
-      }, {merge: true});
+        lastMissingCount: results.filter((result) => result?.reason === "message-not-found").length,
+        }, {merge: true});
+      });
       await releaseLease(leaseOwner);
-      return {ok: true, historyId: String(nextHistoryId), results};
+      const lagSeconds = backlogPending ? Math.max(0, Math.floor((clock() - Date.parse(backlogSinceIso)) / 1000)) : 0;
+      logger[backlogPending && lagSeconds >= 3600 ? "warn" : "info"](JSON.stringify({
+        event: backlogPending ? "gmail-inbox-sync-backlog" : "gmail-inbox-sync-complete",
+        stateDocument,
+        backlogPending,
+        lagSeconds,
+        seenCount: results.length,
+        importedCount: results.filter((result) => !result?.skipped && !result?.duplicate).length,
+        missingCount: results.filter((result) => result?.reason === "message-not-found").length,
+      }));
+      return {ok: true, historyId: String(nextHistoryId), backlogPending, results};
     } catch (error) {
       await releaseLease(leaseOwner, error);
+      logger.error(JSON.stringify({
+        event: "gmail-inbox-sync-failed", stateDocument,
+        stage: text(error.stage, 80), code: text(error.code, 80), upstreamStatus: Number(error.status) || 0,
+      }));
       throw error;
     }
   }

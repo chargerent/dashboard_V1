@@ -30,6 +30,7 @@ export const calculateRateArray = (pricing) => {
             rentprice.push({ time: DAY_IN_MINUTES, price: dailyprice });
             break;
         case "EVENT - SIMPLE":
+        case "EVENT - COMP":
         case "LEASE - SIMPLE DAILY":
             rentprice.push({ time: DAY_IN_MINUTES, price: 0 });
             for (let i = 1; i < overdueby; i++) {
@@ -45,3 +46,16 @@ export const calculateRateArray = (pricing) => {
     }
     return rentprice;
 };
+
+// Event Comp keeps Event Simple's presented prices and card authorization.
+// The server's immutable plan code controls the zero-charge settlement.
+export const eventCompPricing = (pricing = {}) => ({
+    ...pricing,
+    text: 'EVENT - COMP',
+    kioskmode: 'LEASE',
+    offline: false,
+    phoneCheckout: false,
+    cardCheckout: true,
+    stripeOfflinePayments: false,
+    rate: calculateRateArray({...pricing, text: 'EVENT - COMP'}),
+});

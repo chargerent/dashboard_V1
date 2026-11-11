@@ -15,6 +15,8 @@ import { ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import { db } from '../firebase-config';
 import { isKioskActive, isKioskOnline } from '../utils/helpers';
 import DashboardPageActions from '../components/UI/DashboardPageActions.jsx';
+import { localActivityDetails } from '../utils/localCheckoutActivity.js';
+import { groupRentalActivity, summarizeRental, rentalEventLabel, rentalIdentities, formatActivityMoney, activityMillis, isReaderStandby, latestConfirmedRental } from '../utils/activityRentalSummary.js';
 
 const HISTORY_BATCH_SIZE = 250;
 const FIRESTORE_IN_QUERY_SIZE = 30;
@@ -59,6 +61,7 @@ const RENTAL_INTERACTION_STYLE = 'border-emerald-200 bg-emerald-50 text-emerald-
 const PURCHASED_RENTAL_STYLE = 'border-sky-200 bg-sky-50 text-sky-900';
 const TRANSACTION_TIMELINE_EVENT_TYPES = new Set([
     'rental_paid',
+    'payment_authorized',
     'charger_reserved',
     'reservation_released',
     'payment_timed_out',
@@ -74,6 +77,10 @@ const TRANSACTION_TIMELINE_EVENT_TYPES = new Set([
     'rental_failed',
     'interaction_failed',
     'interaction_timed_out',
+    'checkout_state_changed',
+    'checkout_failed',
+    'local_checkout_overdue',
+    'local_checkout_overdue_resolved',
 ]);
 
 const chunkValues = (values, size = FIRESTORE_IN_QUERY_SIZE) => {
@@ -111,12 +118,7 @@ const unseenTime = (event) => (
     eventTime(event)
 );
 
-const timeValue = (value) => {
-    if (!value) return 0;
-    if (value instanceof Date) return value.getTime();
-    const parsed = new Date(value).getTime();
-    return Number.isFinite(parsed) ? parsed : 0;
-};
+const timeValue = activityMillis;
 
 const activityTimeLabel = (value) => {
     if (!value) return 'Time unavailable';
@@ -157,6 +159,7 @@ const relativeTimeLabel = (timestamp, nowMs = Date.now()) => {
 };
 
 const formatDuration = (durationMs) => {
+    if (Number(durationMs || 0) < 60000) return `${Math.max(0, Math.floor(Number(durationMs || 0) / 1000))}s`;
     const totalMinutes = Math.max(0, Math.floor(Number(durationMs || 0) / 60000));
     if (totalMinutes < 60) return `${totalMinutes}m`;
     return `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`;
@@ -273,20 +276,6 @@ const matchesInteractionSurface = (event, kioskSurface) => {
     return eventSurface === kioskSurface;
 };
 
-const interactionTitle = (events, cardKind = '') => {
-    if (cardKind === 'return') return 'Charger return';
-    if (cardKind === 'rental' && events.some((event) => event.type === 'charger_purchased')) {
-        return 'Rental closed — purchased';
-    }
-    if (cardKind === 'rental') return 'Rental interaction';
-    const kind = events.find((event) => event.interactionKind)?.interactionKind;
-    if (kind === 'rental' || kind === 'rent') return 'Rental interaction';
-    if (kind === 'return') return 'Return interaction';
-    const selectedAction = events.find((event) => event.action)?.action;
-    if (selectedAction) return `${String(selectedAction).replaceAll('_', ' ')} interaction`;
-    return 'Kiosk interaction';
-};
-
 const verifiedEventTransactionId = (event) => (
     TRANSACTION_TIMELINE_EVENT_TYPES.has(event.type)
         ? event.transactionId || event.details?.transactionId || ''
@@ -294,75 +283,23 @@ const verifiedEventTransactionId = (event) => (
 );
 
 const eventDetailLabels = (event) => [
-    verifiedEventTransactionId(event) && `Transaction ${verifiedEventTransactionId(event)}`,
+    !event.details?.localState && verifiedEventTransactionId(event) && `Transaction ${verifiedEventTransactionId(event)}`,
     (event.reservationId || event.details?.reservationId) && `Reservation ${event.reservationId || event.details.reservationId}`,
     event.moduleId && `Module ${event.moduleId}`,
     (event.slotId ?? event.slot) != null && `Slot ${event.slotId ?? event.slot}`,
     event.chargerId && `Charger ${event.chargerId}`,
-    event.page && `Screen: ${event.page}`,
+    !event.details?.localState && event.page && `Screen: ${event.page}`,
     event.terminalState && `Terminal: ${String(event.terminalState).replaceAll('_', ' ')}`,
-    event.error || event.errorMessage || event.failureReason || event.details?.failureReason,
+    !event.details?.failure && (event.error || event.errorMessage || event.failureReason || event.details?.failureReason),
 ].filter(Boolean);
 
-const rentalTimelineKey = (event) => String(
-    event.details?.rentalId || event.rentalId || event.transactionId || '',
-).trim();
-
-const uniqueTimelineEvents = (events) => [...new Map(
-    events.map((event) => [event.id, event]),
-).values()].sort((left, right) => (
+const uniqueTimelineEvents = (events) => [...new Map(events.map(event => [event.id, event])).values()].sort((left, right) => (
     timeValue(eventTime(left)) - timeValue(eventTime(right)) ||
+    (left.details?.sequence ?? 0) - (right.details?.sequence ?? 0) ||
     interactionSequence(left) - interactionSequence(right)
 ));
 
-const groupInteractionEvents = (activityEvents, relatedTimelineEvents = [], rentalRecords = {}) => {
-    const grouped = new Map();
-    const items = [];
-
-    activityEvents.forEach((event) => {
-        const transactionKey = rentalTimelineKey(event);
-        const isTransactionEvent = event.category === 'interaction' &&
-            transactionKey && TRANSACTION_TIMELINE_EVENT_TYPES.has(event.type);
-        if (!isTransactionEvent) {
-            items.push({ key: event.id, type: 'event', event, occurredAt: timeValue(eventTime(event)) });
-            return;
-        }
-        const cardKind = event.type === 'charger_returned' ? 'return' : 'rental';
-        const key = `${cardKind}:${transactionKey}`;
-        let group = grouped.get(key);
-        if (!group) {
-            group = { key, type: 'interaction', cardKind, transactionKey, events: [], occurredAt: 0 };
-            grouped.set(key, group);
-            items.push(group);
-        }
-        group.events.push(event);
-        group.occurredAt = Math.max(group.occurredAt, timeValue(eventTime(event)));
-    });
-
-    const timelinesByRental = new Map();
-    [...activityEvents, ...relatedTimelineEvents].forEach((event) => {
-        const key = rentalTimelineKey(event);
-        if (!key || event.category !== 'interaction' || !TRANSACTION_TIMELINE_EVENT_TYPES.has(event.type)) return;
-        const timeline = timelinesByRental.get(key) || [];
-        timeline.push(event);
-        timelinesByRental.set(key, timeline);
-    });
-    timelinesByRental.forEach((timeline, key) => {
-        timelinesByRental.set(key, uniqueTimelineEvents(timeline));
-    });
-
-    grouped.forEach((group) => {
-        group.events = uniqueTimelineEvents(group.events);
-        group.cardEvent = group.cardKind === 'return'
-            ? group.events.find((event) => event.type === 'charger_returned')
-            : group.events[0];
-        if (timelinesByRental.has(group.transactionKey)) {
-            group.events = timelinesByRental.get(group.transactionKey);
-        }
-        group.rentalRecord = rentalRecords[group.transactionKey] || null;
-    });
-    return items.sort((left, right) => right.occurredAt - left.occurredAt);
-};
+const groupInteractionEvents = groupRentalActivity;
 
 const activityStateKey = (event) => {
     if (event.type === 'module_disconnected' || event.type === 'module_connected') {
@@ -381,7 +318,7 @@ const activityStateKey = (event) => {
 
 const collapseRepeatedStates = (activityEvents) => activityEvents.reduce((collapsed, event) => {
     const previous = collapsed.at(-1);
-    if (previous && activityStateKey(previous) === activityStateKey(event)) return collapsed;
+    if (!event.details?.localState && !event.transactionId && previous && activityStateKey(previous) === activityStateKey(event)) return collapsed;
     collapsed.push(event);
     return collapsed;
 }, []);
@@ -414,6 +351,15 @@ const collapseRelatedModuleStates = (activityEvents) => activityEvents.filter((e
     return true;
 });
 
+function ActivityDiagnosticDetails({event}) {
+    const labels = localActivityDetails(event);
+    if (!labels.length) return null;
+    return <details open={Boolean(event.details?.failure)} className="mt-1 text-[11px]">
+        <summary className="cursor-pointer font-semibold opacity-75">{event.details?.failure ? 'Failure details' : 'Technical details'}</summary>
+        <p className="mt-1 whitespace-pre-wrap break-words font-mono opacity-80">{labels.join('\n')}</p>
+    </details>;
+}
+
 function ActivityRow({ event, open = false, onNavigateToDashboard }) {
     const style = SEVERITY_STYLES[event.severity] || SEVERITY_STYLES.info;
 
@@ -440,94 +386,86 @@ function ActivityRow({ event, open = false, onNavigateToDashboard }) {
                 {event.durationMs > 0 && <span>{formatDuration(event.durationMs)}</span>}
                 {eventDetailLabels(event).map((label) => <span key={label}>{label}</span>)}
             </div>
+            <ActivityDiagnosticDetails event={event} />
         </article>
     );
 }
 
-function InteractionCard({ events, cardEvent, cardKind, rentalRecord, onNavigateToDashboard }) {
-    const firstEvent = events[0];
-    const lastEvent = events.at(-1);
-    const displayEvent = cardEvent || firstEvent;
-    const severity = events.some(isGenuineErrorEvent)
-        ? 'error'
-        : events.some((event) => event.severity === 'warning') ? 'warning' : 'info';
-    const isRentalInteraction = events.some(isRentalActivityEvent);
-    const purchasedEvent = events.find((event) => event.type === 'charger_purchased');
-    const isPurchasedRental = Boolean(purchasedEvent);
-    const style = severity === 'info' && isPurchasedRental
-        ? PURCHASED_RENTAL_STYLE
-        : severity === 'info' && isRentalInteraction
-            ? RENTAL_INTERACTION_STYLE
-            : SEVERITY_STYLES[severity] || SEVERITY_STYLES.info;
-    const transactionIds = [...new Set(events.map((event) => event.transactionId).filter(Boolean))];
-    const completed = events.some((event) => [
-        'interaction_completed',
-        'charger_dispensed',
-        'charger_returned',
-        'charger_purchased',
-    ].includes(event.type));
-    const failed = events.some((event) => ['interaction_failed', 'interaction_timed_out', 'charger_dispense_failed'].includes(event.type));
-    const declined = events.some((event) => event.type === 'payment_declined');
-    const rentalStartedAt = events.find((event) => event.type === 'charger_rented');
-    const rentalReturnedAt = [...events].reverse().find((event) => event.type === 'charger_returned');
-    const rentalDurationMs = rentalStartedAt && rentalReturnedAt
-        ? Math.max(0, timeValue(eventTime(rentalReturnedAt)) - timeValue(eventTime(rentalStartedAt)))
-        : 0;
-    const rentalTime = rentalRecord?.rentalTime || purchasedEvent?.details?.rentalTime;
-    const overdueTime = rentalRecord?.overdueTime || purchasedEvent?.details?.overdueTime;
+function rentalPaymentLabels(summary, events, rentalRecord) {
+    const money = summary.payment;
+    const voided = !rentalRecord && events.some(event => event.details?.localState === 'payment_voided');
+    const refunded = !rentalRecord && events.some(event => event.details?.localState === 'payment_refunded');
+    return summary.noPayment ? ['No payment created'] : summary.idle ? ['No customer payment yet'] :
+        voided ? ['Authorization canceled · no charge'] : refunded ? ['Payment refunded'] : [
+        `Charged ${formatActivityMoney(money.chargedCents, money.currency)}`,
+        money.heldCents > 0 && `Hold ${formatActivityMoney(money.heldCents, money.currency)}`,
+        money.releasedCents > 0 && `Hold released ${formatActivityMoney(money.releasedCents, money.currency)}`,
+        money.refundedCents > 0 && `Refunded ${formatActivityMoney(money.refundedCents, money.currency)}`,
+        money.pending && 'Payment settlement pending',
+    ].filter(Boolean);
+}
 
+function InteractionCard({ events, cardEvent, rentalRecord, kiosk, onNavigateToDashboard }) {
+    const displayEvent = cardEvent || events[0];
+    const summary = summarizeRental(events, rentalRecord, kiosk);
+    const style = summary.tone === 'error' ? SEVERITY_STYLES.error : summary.tone === 'neutral' ? SEVERITY_STYLES.info : summary.purchased ? PURCHASED_RENTAL_STYLE : RENTAL_INTERACTION_STYLE;
+    const identifiers = [...new Set(events.flatMap(rentalIdentities))];
+    const money = summary.payment;
+    const paymentLabels = rentalPaymentLabels(summary, events, rentalRecord);
     return (
-        <details className={`group rounded-lg border ${style}`}>
+        <details className={`group rounded-lg border ${style}`} data-rental-entry={summary.idle ? undefined : summary.reference || displayEvent.id}
+            data-reader-session={summary.idle ? summary.reference : undefined}
+            data-payment-currency={money.currency} data-payment-settlement={rentalRecord?.paymentSettlement?.status || 'unavailable'}
+>
             <summary className="cursor-pointer list-none p-3 marker:hidden sm:p-4">
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
-                        <button
-                            type="button"
-                            className="text-xs font-bold uppercase tracking-wide hover:underline"
-                            onClick={(event) => {
-                                event.preventDefault();
-                                onNavigateToDashboard(displayEvent.stationId);
-                            }}
-                            aria-label={`Show ${displayEvent.stationId || 'unknown kiosk'} on dashboard`}
-                        >
-                            {displayEvent.stationId || 'Unknown kiosk'}
-                        </button>
-                        <p className="mt-1 text-sm font-semibold leading-5">{interactionTitle(events, cardKind)}</p>
+                        <button type="button" className="text-xs font-bold uppercase tracking-wide hover:underline"
+                            onClick={event => { event.preventDefault(); onNavigateToDashboard(displayEvent.stationId); }}
+                            aria-label={`Show ${displayEvent.stationId || 'unknown kiosk'} on dashboard`}>{displayEvent.stationId || 'Unknown kiosk'}</button>
+                        <p className="mt-1 text-sm font-semibold leading-5">{summary.idle ? 'Reader standby — next customer' : <>{summary.physical.confirmed ? 'Rental' : 'Checkout attempt'} · <span className="font-mono">Reference {summary.reference}</span></>}</p>
                     </div>
-                    <span className="shrink-0 rounded-full bg-white/70 px-2 py-1 font-mono text-[10px] font-bold uppercase">
-                        {failed ? 'Error' : declined ? 'Declined' : completed ? 'Complete' : 'In progress'}
-                    </span>
+                    <span className="rounded-full bg-white/70 px-2 py-1 text-xs font-bold" data-rental-status>{summary.label}</span>
                 </div>
-                <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] opacity-75">
+                <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm font-semibold" data-rental-payments>
+                    {paymentLabels.map(label => <span key={label}>{label}</span>)}
+                </p>
+                <p className="mt-2 text-xs" data-dispense-status>
+                    {summary.physical.confirmed ? '✓ Dispense confirmed' : summary.idle ? 'Ready for the next customer' : 'Dispense not confirmed'}
+                    {!summary.idle && summary.slot && ` · Slot ${summary.slot}`}{!summary.idle && summary.chargerId && ` · Power bank ${summary.chargerId}`}
+                </p>
+                <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] opacity-75">
                     <span>{eventTimeLabel(displayEvent)}</span>
-                    <span>{events.length} {events.length === 1 ? 'step' : 'steps'}</span>
-                    {transactionIds.map((transactionId) => <span key={transactionId}>Transaction {transactionId}</span>)}
-                    {rentalDurationMs > 0 && <span>Rental duration {formatDuration(rentalDurationMs)}</span>}
-                    {isPurchasedRental && rentalTime && <span>Rental {activityTimeLabel(rentalTime)}</span>}
-                    {isPurchasedRental && overdueTime && <span>Overdue {activityTimeLabel(overdueTime)}</span>}
-                    <span className="font-semibold group-open:hidden">View timeline</span>
+                    {summary.rentedAt && <span>Dispensed {activityTimeLabel(summary.rentedAt)}</span>}
+                    {summary.returnedAt && <span>Returned {activityTimeLabel(summary.returnedAt)}</span>}
+                    {summary.purchased && rentalRecord?.overdueTime && <span>Overdue {activityTimeLabel(rentalRecord.overdueTime)}</span>}
+                    {summary.rentedAt && summary.returnedAt && <span>Rental duration {formatDuration(timeValue(summary.returnedAt) - timeValue(summary.rentedAt))}</span>}
+                    <span className="font-semibold group-open:hidden">View {events.length} reported states</span>
                 </div>
+                {summary.failure && (summary.tone === 'error' || summary.idle) && <p className="mt-2 text-xs font-semibold">{summary.idle && 'Reader diagnostic · '}{[summary.failure.stage, summary.failure.code, summary.failure.message].filter(Boolean).join(' · ')}</p>}
             </summary>
-            <ol className="mx-3 mb-3 border-l border-current/20 pl-4 sm:mx-4 sm:mb-4">
-                {events.map((event) => (
-                    <li key={event.id} className="relative pb-3 last:pb-0">
+            <div className="border-t border-current/10 px-3 py-3 sm:px-4">
+                <p className="mb-3 text-xs font-bold">All {events.length} reported states</p>
+                <ol className="border-l border-current/20 pl-4">
+                    {events.map(event => <li key={event.id} className="relative pb-3 last:pb-0">
                         <span className="absolute -left-[1.18rem] top-1.5 h-2 w-2 rounded-full bg-current" />
                         <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-                            <p className="text-sm font-semibold">{event.summary || event.type}</p>
+                            <p className="text-sm font-semibold">{rentalEventLabel(event, rentalRecord)}</p>
                             <time className="text-[11px] opacity-70">{eventTimeLabel(event)}</time>
                         </div>
-                        {eventDetailLabels(event).length > 0 && (
-                            <p className="mt-0.5 text-[11px] opacity-75">{eventDetailLabels(event).join(' · ')}</p>
-                        )}
-                    </li>
-                ))}
-            </ol>
-            {lastEvent.durationMs > 0 && <p className="px-3 pb-3 text-[11px] opacity-70 sm:px-4 sm:pb-4">Duration {formatDuration(lastEvent.durationMs)}</p>}
+                        {eventDetailLabels(event).length > 0 && <p className="mt-0.5 text-[11px] opacity-75">{eventDetailLabels(event).join(' · ')}</p>}
+                        <ActivityDiagnosticDetails event={event} />
+                    </li>)}
+                </ol>
+                <details className="mt-3 text-xs"><summary className="cursor-pointer font-semibold">{summary.idle ? 'Reader session identifiers' : 'Transaction identifiers'}</summary>
+                    {identifiers.map(id => <p key={id} className="mt-1 break-all font-mono">{id}</p>)}
+                </details>
+            </div>
         </details>
     );
 }
 
-function ActivityTimeNavigator({ items, onJump, rangeStartMs, rangeEndMs }) {
+function ActivityTimeNavigator({ items, stationsById, onJump, rangeStartMs, rangeEndMs }) {
     const [hoverMarker, setHoverMarker] = useState(null);
     const rangeDurationMs = Math.max(1, rangeEndMs - rangeStartMs);
     const ticks = useMemo(() => items.map((item) => ({
@@ -537,10 +475,11 @@ function ActivityTimeNavigator({ items, onJump, rangeStartMs, rangeEndMs }) {
         position: Math.min(100, Math.max(0, ((rangeEndMs - item.occurredAt) / rangeDurationMs) * 100)),
         tone: (item.type === 'interaction' ? item.events : [item.event]).some(isGenuineErrorEvent)
             ? 'error'
-            : (item.type === 'interaction' ? item.events : [item.event]).some(isRentalActivityEvent)
+            : (item.type !== 'interaction' || !summarizeRental(item.events, item.rentalRecord, stationsById?.get(item.cardEvent?.stationId)).idle) &&
+                (item.type === 'interaction' ? item.events : [item.event]).some(isRentalActivityEvent)
                 ? 'rental'
                 : 'default',
-    })), [items, rangeDurationMs, rangeEndMs]);
+    })), [items, stationsById, rangeDurationMs, rangeEndMs]);
     if (ticks.length < 2) return null;
 
     const markerFromPointer = (event) => {
@@ -659,6 +598,7 @@ export default function ActivityPage({
     const [error, setError] = useState('');
     const [referenceTime, setReferenceTime] = useState(() => new Date().toISOString());
     const loadRequestRef = useRef(0);
+    const recentActivityRef = useRef([]);
     const [seenActivity, setSeenActivity] = useState(() => {
         try {
             return JSON.parse(localStorage.getItem(SEEN_STORAGE_KEY) || '{}');
@@ -773,12 +713,8 @@ export default function ActivityPage({
                 .filter((event) => event.type === 'charger_returned')
                 .map((event) => event.transactionId)
                 .filter(Boolean))];
-            const purchasedTransactionIds = [...new Set(nextEvents
-                .filter((event) => event.type === 'charger_purchased')
-                .map((event) => event.transactionId)
-                .filter(Boolean))];
+
             let nextRelatedEvents = [];
-            let nextRentalRecords = {};
             if (returnTransactionIds.length > 0) {
                 try {
                     const relatedSnapshots = await Promise.all(chunkValues(returnTransactionIds).map((transactionIds) => getDocs(query(
@@ -794,29 +730,9 @@ export default function ActivityPage({
                     console.warn('Unable to enrich returned rental timelines', timelineError);
                 }
             }
-            const rentalRecordIds = [...new Set([
-                ...returnTransactionIds,
-                ...purchasedTransactionIds,
-            ])];
-            if (rentalRecordIds.length > 0) {
-                try {
-                    const rentalSnapshots = await Promise.all(chunkValues(rentalRecordIds).map((recordIds) => getDocs(query(
-                        collection(db, 'rentals'),
-                        where(documentId(), 'in', recordIds),
-                    ))));
-                    if (loadRequestRef.current !== requestId) return;
-                    nextRentalRecords = Object.fromEntries(rentalSnapshots.flatMap((snapshot) => snapshot.docs).map((document) => [
-                        document.id,
-                        { id: document.id, ...document.data() },
-                    ]));
-                } catch (rentalError) {
-                    console.warn('Unable to load rental timing details', rentalError);
-                }
-            }
             if (loadRequestRef.current !== requestId) return;
-            setEvents(nextEvents);
-            setRelatedTimelineEvents(nextRelatedEvents);
-            setRentalRecords(nextRentalRecords);
+            setEvents(uniqueTimelineEvents([...nextEvents, ...recentActivityRef.current.filter(event => event.stationId === selectedStation)]));
+            setRelatedTimelineEvents(previous => uniqueTimelineEvents([...previous.filter(event => event.stationId === selectedStation), ...nextRelatedEvents]));
         } catch (loadError) {
             if (loadRequestRef.current !== requestId) return;
             console.error('Unable to load kiosk activity history', loadError);
@@ -832,6 +748,59 @@ export default function ActivityPage({
         setRentalRecords({});
         loadEvents();
     }, [loadEvents]);
+
+    useEffect(() => {
+        recentActivityRef.current = [];
+        if (!selectedStation || !allowedStationIds.has(selectedStation)) return undefined;
+        const liveQuery = query(collection(db, 'kioskEvents'), where('stationId', '==', selectedStation),
+            where('occurredAt', '>=', new Date(historyStartMs)), orderBy('occurredAt', 'desc'), limit(HISTORY_BATCH_SIZE));
+        return onSnapshot(liveQuery, snapshot => {
+            const incoming = snapshot.docs.map(document => normalizeActivityEvent({id: document.id, ...document.data()}, selectedStationSurface));
+            recentActivityRef.current = incoming;
+            setEvents(previous => uniqueTimelineEvents([...previous.filter(event => event.stationId === selectedStation && timeValue(eventTime(event)) >= historyStartMs), ...incoming]));
+        }, () => setError('Live activity updates are temporarily unavailable. Saved history is still shown.'));
+    }, [allowedStationIds, historyStartMs, selectedStation, selectedStationSurface]);
+
+    const rentalIdentityKey = useMemo(() => [...new Set([...events, ...relatedTimelineEvents].flatMap(rentalIdentities))].sort().join('\u0000'), [events, relatedTimelineEvents]);
+    useEffect(() => {
+        if (!selectedStation || !rentalIdentityKey) return undefined;
+        const identities = rentalIdentityKey.split('\u0000');
+        const buckets = new Map();
+        const listeners = [];
+        // Existing document IDs serve V1 and Stripe rentals. UUID queries also
+        // observe a local rental that is created after its first native states.
+        for (const field of [documentId(), 'localTransactionId']) {
+            const values = field === 'localTransactionId' ? identities.filter(id => /^[a-f0-9-]{36}$/i.test(id)) : identities;
+            for (const ids of chunkValues(values)) {
+                const key = `${String(field)}:${ids.join(',')}`;
+                listeners.push(onSnapshot(query(collection(db, 'rentals'), where(field, 'in', ids)), snapshot => {
+                    buckets.set(key, snapshot.docs.map(document => ({id: document.id, ...document.data()})));
+                    const records = [...buckets.values()].flat().filter(record =>
+                        record.rentalStationid === selectedStation || record.returnStationid === selectedStation);
+                    setRentalRecords(Object.fromEntries(records.map(record => [record.id, record])));
+                }, () => setError('Rental payment updates are temporarily unavailable. Amounts may be pending.')));
+            }
+        }
+        return () => listeners.forEach(unsubscribe => unsubscribe());
+    }, [rentalIdentityKey, selectedStation, historyStartMs]);
+
+    const linkedHistoryKey = useMemo(() => [...new Set(Object.values(rentalRecords).flatMap(record =>
+        [record.id, record.localTransactionId].filter(Boolean)))].sort().join('\u0000'), [rentalRecords]);
+    useEffect(() => {
+        if (!selectedStation || !linkedHistoryKey) return undefined;
+        let active = true;
+        Promise.all(chunkValues(linkedHistoryKey.split('\u0000')).map(ids => getDocs(query(
+            collection(db, 'kioskEvents'), where('transactionId', 'in', ids),
+        )))).then(snapshots => {
+            if (!active) return;
+            const incoming = snapshots.flatMap(snapshot => snapshot.docs)
+                .map(document => ({id: document.id, ...document.data()}))
+                .filter(event => event.stationId === selectedStation)
+                .map(event => normalizeActivityEvent(event, selectedStationSurface));
+            setRelatedTimelineEvents(previous => uniqueTimelineEvents([...previous, ...incoming]));
+        }).catch(() => { /* Keep the already loaded audit trail if enrichment is unavailable. */ });
+        return () => { active = false; };
+    }, [linkedHistoryKey, selectedStation, selectedStationSurface]);
 
     const operationalIncidents = useMemo(() => {
         const byStation = new Map();
@@ -892,6 +861,9 @@ export default function ActivityPage({
         relatedTimelineEvents,
         rentalRecords,
     ), [relatedTimelineEvents, rentalRecords, visibleEvents]);
+    const latestRental = useMemo(() => selectedStation ? latestConfirmedRental(groupRentalActivity(
+        surfaceEvents.filter(event => event.stationId === selectedStation), relatedTimelineEvents, rentalRecords,
+    )) : null, [selectedStation, surfaceEvents, relatedTimelineEvents, rentalRecords]);
     const activityListRef = useRef(null);
     const [activityListOffset, setActivityListOffset] = useState(0);
     const getActivityKey = useCallback((index) => {
@@ -999,6 +971,31 @@ export default function ActivityPage({
 
                 {error && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
 
+                {latestRental && <section className={`rounded-lg border p-4 ${RENTAL_INTERACTION_STYLE}`} aria-label="Latest confirmed rental">
+                    <p className="text-xs font-bold uppercase">Latest confirmed rental</p>
+                    <p className="mt-2 text-sm font-semibold">Receipt / bank reference</p>
+                    <p className="mt-1 font-mono text-xl font-bold" data-customer-reference>{latestRental.summary.reference}</p>
+                    <p className="mt-1 text-sm font-semibold">{latestRental.summary.label}</p>
+                    <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm font-semibold">
+                        {rentalPaymentLabels(latestRental.summary, latestRental.events, latestRental.rentalRecord).map(label => <span key={label}>{label}</span>)}
+                    </p>
+                    <p className="mt-2 text-xs">✓ Dispense confirmed{latestRental.summary.slot && ` · Slot ${latestRental.summary.slot}`}{latestRental.summary.chargerId && ` · Power bank ${latestRental.summary.chargerId}`}</p>
+                    {latestRental.summary.rentedAt && <p className="mt-1 text-xs">Dispensed {activityTimeLabel(latestRental.summary.rentedAt)}</p>}
+                </section>}
+
+                {selectedStation && stationsById.get(selectedStation)?.localCheckout && (() => {
+                    const kiosk = stationsById.get(selectedStation), current = kiosk.localCheckout, standby = isReaderStandby(kiosk);
+                    return <section className="rounded-lg border bg-white p-4" aria-label="Current kiosk checkout state">
+                        <p className="text-xs font-bold uppercase text-slate-500">{standby ? 'Reader status' : 'Current checkout state'}</p>
+                        <p className="mt-1 font-semibold">{standby ? 'Ready — waiting for the next customer' : current.summary || current.currentValue}</p>
+                        {standby && <p className="mt-1 text-sm text-slate-600">No customer payment yet. Rental references appear with the confirmed rentals.</p>}
+                        <p className="mt-1 text-xs text-slate-600">Entered {activityTimeLabel(current.enteredAt)} · {timeValue(current.enteredAt) ? formatDuration(Math.max(0, timeValue(referenceTime) - timeValue(current.enteredAt))) : 'Unknown duration'} in state</p>
+                        {current.transactionId && (standby ? <details className="mt-2 text-xs"><summary className="cursor-pointer font-semibold">Reader session diagnostics</summary><p className="mt-1 break-all font-mono">{current.transactionId}</p></details> :
+                            <p className="mt-1 font-mono text-xs">Reference {String(current.details?.customerReference || current.transactionId).slice(-10).toUpperCase()}</p>)}
+                        {current.details?.failureReason && <p className="mt-1 text-xs text-red-700">{current.details.failureReason}</p>}
+                    </section>;
+                })()}
+
                 <section>
                     <div className="mb-3 flex items-center justify-between">
                         <h2 className="flex items-center gap-2 text-base font-bold">
@@ -1061,7 +1058,7 @@ export default function ActivityPage({
                                         style={{ transform: `translateY(${virtualItem.start - activityListOffset}px)` }}
                                     >
                                         {item.type === 'interaction'
-                                            ? <InteractionCard key={`interaction:${item.key}`} events={item.events} cardEvent={item.cardEvent} cardKind={item.cardKind} rentalRecord={item.rentalRecord} onNavigateToDashboard={onNavigateToDashboard} />
+                                            ? <InteractionCard key={`interaction:${item.key}`} events={item.events} cardEvent={item.cardEvent} cardKind={item.cardKind} rentalRecord={item.rentalRecord} kiosk={stationsById.get(selectedStation)} onNavigateToDashboard={onNavigateToDashboard} />
                                             : <ActivityRow key={item.key} event={item.event} onNavigateToDashboard={onNavigateToDashboard} />}
                                     </div>
                                     );
@@ -1069,6 +1066,7 @@ export default function ActivityPage({
                             </div>
                             <ActivityTimeNavigator
                                 items={visibleActivityItems}
+                                stationsById={stationsById}
                                 onJump={jumpToActivity}
                                 rangeStartMs={historyStartMs}
                                 rangeEndMs={timeValue(referenceTime)}

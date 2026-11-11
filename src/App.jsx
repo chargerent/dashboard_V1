@@ -1,6 +1,7 @@
 // src/App.jsx
 import { Suspense, lazy, useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useIdleTimer } from './hooks/useIdleTimer';
+import { DASHBOARD_SESSION_TIMEOUT_MS, getDashboardSession, resumeDashboardSession } from './utils/dashboardSession';
 import InactivityModal from './components/InactivityModal';
 import { subscribeUserToPush } from './push';
 
@@ -12,11 +13,14 @@ import { callFunctionWithAuth } from './utils/callableRequest.js';
 import { CTF7_OPERATOR_ACTIONS, applyCtf7EjectResults } from './utils/ctf7.js';
 import { getFirestoreKioskStationId } from './utils/firestoreStationId.js';
 import { normalizePhoneDevice } from './utils/phoneControl.js';
+import { batchRentalStationIds } from './utils/clientStationWorkspace.js';
 import {
   applyRefundConfirmationToRental,
   isPendingRefundStatus,
+  isRecognizedRefundStatus,
   isSuccessfulRefundStatus,
   rentalMatchesRefundConfirmation,
+  resolveRefundConfirmationStatus,
 } from './utils/rentals.js';
 import {
   getCommandResponseAdminId,
@@ -40,7 +44,7 @@ import KioskScreenshotModal from './components/KioskScreenshotModal.jsx';
 // 🔥 firebase-config must export BOTH db and auth
 import { db, auth } from './firebase-config';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
-import { doc, documentId, getDoc, collection, onSnapshot, query, where } from 'firebase/firestore';
+import { doc, documentId, getDocFromServer, collection, onSnapshot, query, where } from 'firebase/firestore';
 
 const DemosPage = lazy(() => import('./pages/DemosPage.jsx'));
 const AdminPage = lazy(() => import('./pages/AdminPage.jsx'));
@@ -76,7 +80,7 @@ function readActivityNavigation() {
   return {
     page: import.meta.env.DEV && ['accounting-preview', 'payter-preview', 'profiles-preview', 'chargedrops-client-setup-preview', 'chargedrops-client-portal-preview', 'regional-partner-onboarding-preview', 'regional-partner-invite-preview'].includes(requestedPage)
       ? requestedPage
-      : requestedPage === 'demos' ? 'demos' : requestedPage === 'activity'
+      : requestedPage === 'admin' ? 'admin' : requestedPage === 'demos' ? 'demos' : requestedPage === 'activity'
         ? 'activity'
         : ['media', 'chargerent-media'].includes(requestedPage) ? 'media' : 'dashboard',
     stationId: String(params.get('station') || '').trim().toUpperCase(),
@@ -439,7 +443,6 @@ const EJECT_SLOT_TIMEOUT_MS = Number.isFinite(EJECT_SLOT_TIMEOUT_MS_CONFIG) && E
   ? EJECT_SLOT_TIMEOUT_MS_CONFIG
   : DEFAULT_EJECT_SLOT_TIMEOUT_MS;
 const EJECT_TIMEOUT_CHECK_INTERVAL_MS = 1000;
-const FIRESTORE_IN_QUERY_LIMIT = 30;
 const RAW_RENTAL_PAGES = new Set(['chargers', 'analytics', 'testing']);
 const ADMIN_RENTAL_SCOPE = Object.freeze({
   ready: true,
@@ -461,16 +464,6 @@ function uniqueSortedValues(values) {
       .map((value) => String(value || '').trim())
       .filter(Boolean)
   )].sort((left, right) => left.localeCompare(right));
-}
-
-function chunkValues(values, size = FIRESTORE_IN_QUERY_LIMIT) {
-  const chunks = [];
-
-  for (let index = 0; index < values.length; index += size) {
-    chunks.push(values.slice(index, index + size));
-  }
-
-  return chunks;
 }
 
 function getScopeValueVariants(value) {
@@ -528,37 +521,27 @@ function buildScopedKioskQuery(kiosksCollectionRef, clientInfo) {
   };
 }
 
-function buildScopedRentalQueries(rentalsCollectionRef, stationIds, dateThreshold) {
-  return chunkValues(stationIds).flatMap((stationIdChunk) => {
+function buildScopedRentalQueries(rentalsCollectionRef, stationIds, dateThreshold, sinceByStationId = {}) {
+  const groups = new Map();
+  stationIds.forEach(id => {
+    const since = sinceByStationId[id] || '';
+    const ids = groups.get(since) || []; ids.push(id); groups.set(since, ids);
+  });
+  return [...groups].flatMap(([since, ids]) => batchRentalStationIds(ids).flatMap(stationIdChunk => {
     const stationScope = stationIdChunk.length === 1
       ? where('rentalStationid', '==', stationIdChunk[0])
       : where('rentalStationid', 'in', stationIdChunk);
     const scopeKey = stationIdChunk.join('|');
-
+    const from = since > dateThreshold ? since : dateThreshold;
     return [
-      {
-        key: `rental-time:${scopeKey}`,
-        stationIds: stationIdChunk,
-        queryRef: query(
-          rentalsCollectionRef,
-          stationScope,
-          where('rentalTime', '>=', dateThreshold)
-        ),
-      },
-      {
-        // Compatibility path for vend failures created by legacy/backend writers
-        // before they have a canonical rentalTime. This is also server-bounded.
-        key: `vend-failed:${scopeKey}`,
-        stationIds: stationIdChunk,
-        queryRef: query(
-          rentalsCollectionRef,
-          stationScope,
-          where('status', '==', 'vend_failed'),
-          where('failedAt', '>=', dateThreshold)
-        ),
-      },
+      {key: `rental-time:${scopeKey}:${from}`, stationIds: stationIdChunk,
+        queryRef: query(rentalsCollectionRef, stationScope, where('rentalTime', '>=', from))},
+      // Transferred client scopes require a canonical rentalTime. Undated
+      // legacy failures cannot be attributed to the new client safely.
+      ...(!since ? [{key: `vend-failed:${scopeKey}`, stationIds: stationIdChunk,
+        queryRef: query(rentalsCollectionRef, stationScope, where('status', '==', 'vend_failed'), where('failedAt', '>=', dateThreshold))}] : []),
     ];
-  });
+  }));
 }
 
 function getRentalWindowTimestampMs(rental) {
@@ -667,6 +650,7 @@ function buildClientInfoFromProfile(profile, uid) {
     campaign_manager: false,
     ui_editor: false,
     phone_control: false,
+    demos: false,
   };
 
   const defaultCommands = {
@@ -715,6 +699,7 @@ function buildClientInfoFromProfile(profile, uid) {
       campaign_manager: true,
       ui_editor: true,
       phone_control: true,
+      demos: true,
       binding: false,
       testing: false,
     };
@@ -890,14 +875,16 @@ function normalizeNavigationSearch(value = '') {
 function App() {
   // ✅ Gate rendering until Firebase Auth has initialized
   const [authReady, setAuthReady] = useState(false);
+  const [loginMfa, setLoginMfa] = useState(null);
+  const [loginSessionVersion, setLoginSessionVersion] = useState(0);
 
   // Firebase ID token
-  const [token, setToken] = useState(localStorage.getItem('dashboardToken'));
+  const [token, setToken] = useState(null);
   const hasAuthToken = Boolean(token);
   const [clientInfo, setClientInfo] = useState(null);
   const [serverFlowVersion, setServerFlowVersion] = useState('');
   const [serverUiVersion, setServerUiVersion] = useState('');
-  const [assignedPhoneStationIds, setAssignedPhoneStationIds] = useState(() => new Set());
+  const [assignedDeviceAssignmentsByStationId, setAssignedDeviceAssignmentsByStationId] = useState(() => new Map());
   const [assignedPhoneDevicesByStationId, setAssignedPhoneDevicesByStationId] = useState(
     () => new Map(),
   );
@@ -911,6 +898,7 @@ function App() {
   const [activityInitialStation, setActivityInitialStation] = useState(() => readActivityNavigation().stationId);
   const [dashboardSearchTerm, setDashboardSearchTerm] = useState('');
   const [phoneControlInitialSearch, setPhoneControlInitialSearch] = useState('');
+  const [phoneControlInitialDeviceKind, setPhoneControlInitialDeviceKind] = useState('');
   const [chargerSearchTerm, setChargerSearchTerm] = useState('');
   const [rentalsInitialPeriod, setRentalsInitialPeriod] = useState('7days');
   const [rentalsInitialStationIds, setRentalsInitialStationIds] = useState([]);
@@ -982,8 +970,9 @@ function App() {
     clientInfo?.features?.client_commission === true ||
     clientInfo?.features?.rep_commission === true
   );
-  const useRentalDashboardSummaries = canViewRentalSummaries && rentalDashboardMetaReady;
-  const shouldLoadRawRentals = canViewRentalDetails && RAW_RENTAL_PAGES.has(page);
+  const hasTransferredClientStations = !clientInfo?.isAdmin && !isPartnerClient(clientInfo) && Object.keys(rentalScope.sinceByStationId || {}).length > 0;
+  const useRentalDashboardSummaries = canViewRentalSummaries && rentalDashboardMetaReady && !hasTransferredClientStations;
+  const shouldLoadRawRentals = canViewRentalDetails && RAW_RENTAL_PAGES.has(page) || hasTransferredClientStations && canViewRentalSummaries && ['dashboard', 'reporting'].includes(page);
 
   useEffect(() => {
     allStationsDataRef.current = allStationsData;
@@ -1174,17 +1163,17 @@ function App() {
     cancelDeferredAdminRentalLoad();
     outgoingCommandScopesRef.current.clear();
     currentSocketSessionIdRef.current = '';
+    localStorage.removeItem('dashboardToken');
+    setToken(null);
+    setClientInfo(null);
     try {
       await signOut(auth);
     } catch {
       // ignore
     }
-    localStorage.removeItem('dashboardToken');
-    setToken(null);
-    setClientInfo(null);
     setServerFlowVersion('');
     setServerUiVersion('');
-    setAssignedPhoneStationIds(new Set());
+    setAssignedDeviceAssignmentsByStationId(new Map());
     setAssignedPhoneDevicesByStationId(new Map());
     setLanguage('en');
     setPage('dashboard');
@@ -1209,7 +1198,11 @@ function App() {
   }, [ejectingSlots]);
 
   const { showWarning, handleStay, countdown: sessionCountdown } = useIdleTimer({
-    onLogout: handleLogout,
+    onLogout: () => {
+      if (auth.currentUser?.uid === clientInfo?.uid) handleLogout();
+    },
+    userId: clientInfo?.uid || '',
+    enabled: authReady && Boolean(clientInfo?.uid) && auth.currentUser?.uid === clientInfo.uid,
     idleTimeout: 1000 * 60 * 14, // 14 minutes
     promptTimeout: 1000 * 60 * 1, // 1 minute
   });
@@ -1231,8 +1224,9 @@ function App() {
     window.history.pushState({ dashboardActivityNavigation: true }, '', activityUrl(normalized));
   }, []);
 
-  const onNavigateToPhoneControl = useCallback((stationId = '') => {
+  const onNavigateToPhoneControl = useCallback((stationId = '', deviceKind = '') => {
     setPhoneControlInitialSearch(normalizeNavigationSearch(stationId));
+    setPhoneControlInitialDeviceKind(typeof deviceKind === 'string' ? deviceKind : '');
     setPage('phone-control');
   }, []);
 
@@ -1293,6 +1287,7 @@ function App() {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       if (!user) {
+        setLoginMfa(null);
         dataOwnerUidRef.current = '';
         outgoingCommandScopesRef.current.clear();
         currentSocketSessionIdRef.current = '';
@@ -1301,7 +1296,7 @@ function App() {
         setClientInfo(null);
         setServerFlowVersion('');
         setServerUiVersion('');
-        setAssignedPhoneStationIds(new Set());
+        setAssignedDeviceAssignmentsByStationId(new Map());
         setAssignedPhoneDevicesByStationId(new Map());
         setLanguage('en');
         setInitialStatusCheck(false);
@@ -1318,11 +1313,33 @@ function App() {
         return;
       }
 
+      setAuthReady(false);
       try {
-        const idToken = await user.getIdToken(false);
+        const identity = await user.getIdTokenResult(false);
+        if (auth.currentUser !== user) return;
+        if (!resumeDashboardSession(user.uid, Number(identity.claims.auth_time) * 1000)) {
+          await handleLogout();
+          setAuthReady(true);
+          return;
+        }
+        const idToken = identity.token;
         let tokenToUse = idToken;
 
-        const snap = await getDoc(doc(db, 'users', user.uid));
+        let snap;
+        try {
+          snap = await getDocFromServer(doc(db, 'users', user.uid));
+        } catch (error) {
+          if (error.code !== 'permission-denied') throw error;
+          const result = await callFunctionWithAuth('auth_httpDashboardMfa', { action: 'status' },
+            { timeoutMs: 15000, forceRefreshToken: false });
+          if (!result.required || auth.currentUser !== user) throw error;
+          localStorage.removeItem('dashboardToken');
+          setToken(null);
+          setClientInfo(null);
+          setLoginMfa(result);
+          setAuthReady(true);
+          return;
+        }
         if (!snap.exists()) {
           await handleLogout();
           setAuthReady(true);
@@ -1351,6 +1368,7 @@ function App() {
 
         const info = buildClientInfoFromProfile(profile, user.uid);
         setClientInfo(info);
+        setLoginMfa(null);
         setLanguage(info?.features?.defaultlanguage || 'en');
         setAuthReady(true);
       } catch (e) {
@@ -1361,7 +1379,7 @@ function App() {
     });
 
     return () => unsub();
-  }, [cancelDeferredAdminRentalLoad, handleLogout]);
+  }, [cancelDeferredAdminRentalLoad, handleLogout, loginSessionVersion]);
 
   const serverVersionListenerUid = clientInfo?.uid;
 
@@ -1405,17 +1423,19 @@ function App() {
 
   useEffect(() => {
     if (!hasAuthToken || !auth.currentUser || !serverVersionListenerUid || !canUsePhoneControl) {
-      setAssignedPhoneStationIds(new Set());
+      setAssignedDeviceAssignmentsByStationId(new Map());
       return undefined;
     }
 
     return onSnapshot(collection(db, 'phoneKioskAssignments'), (snapshot) => {
-      setAssignedPhoneStationIds(new Set(snapshot.docs
-        .map((assignment) => String(assignment.data()?.stationId || assignment.id || '').trim())
-        .filter(Boolean)));
+      setAssignedDeviceAssignmentsByStationId(new Map(snapshot.docs.flatMap((assignment) => {
+        const data = assignment.data() || {};
+        const stationId = String(data.stationId || assignment.id || '').trim().toUpperCase();
+        return stationId ? [[stationId, {...data, stationId}]] : [];
+      })));
     }, (error) => {
       console.warn('Unable to subscribe to managed-phone assignments:', error);
-      setAssignedPhoneStationIds(new Set());
+      setAssignedDeviceAssignmentsByStationId(new Map());
     });
   }, [canUsePhoneControl, hasAuthToken, serverVersionListenerUid]);
 
@@ -1469,6 +1489,15 @@ function App() {
     let refreshInFlight = false;
 
     const checkTokenOnFocus = async () => {
+      const user = auth.currentUser;
+      if (!authReady || !user || user.uid !== clientInfo?.uid) return;
+      const session = getDashboardSession(user.uid);
+      const now = Date.now();
+      if (!session || session.lastActivityAt > now ||
+        now - session.lastActivityAt >= DASHBOARD_SESSION_TIMEOUT_MS) {
+        await handleLogout();
+        return;
+      }
       const currentToken = localStorage.getItem('dashboardToken');
       if (!currentToken) {
         const currentUser = auth.currentUser;
@@ -1540,7 +1569,7 @@ function App() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pageshow', checkTokenOnFocus);
     };
-  }, [handleLogout]);
+  }, [handleLogout, authReady, clientInfo?.uid]);
 
   const listenerHasClientInfo = Boolean(clientInfo);
   const listenerUid = clientInfo?.uid || '';
@@ -1678,12 +1707,16 @@ function App() {
           ready: !listenerIsAdmin,
           scopeType: kioskScope.scopeType,
           stationIds: nextRentalStationIds,
+          sinceByStationId: listenerIsPartner ? {} : Object.fromEntries(querySnapshot.docs
+            .filter(doc => doc.data()?.clientAssignment?.assignedAt)
+            .map(doc => [getFirestoreKioskStationId(doc), doc.data().clientAssignment.assignedAt])),
         };
 
         return (
           prevScope.ready === nextScope.ready &&
           prevScope.scopeType === nextScope.scopeType &&
-          arraysEqual(prevScope.stationIds, nextScope.stationIds)
+          arraysEqual(prevScope.stationIds, nextScope.stationIds) &&
+          JSON.stringify(prevScope.sinceByStationId || {}) === JSON.stringify(nextScope.sinceByStationId)
         ) ? prevScope : nextScope;
       });
 
@@ -1775,7 +1808,7 @@ function App() {
 
     const summaryQuerySpecs = listenerIsAdmin
       ? [{ key: 'all', queryRef: summaryCollectionRef }]
-      : chunkValues(scopedStationIds).map((stationIdChunk) => ({
+      : batchRentalStationIds(scopedStationIds).map((stationIdChunk) => ({
           key: stationIdChunk.join('|'),
           queryRef: query(summaryCollectionRef, where(documentId(), 'in', stationIdChunk)),
         }));
@@ -1877,7 +1910,7 @@ function App() {
             ),
           },
         ]
-      : buildScopedRentalQueries(rentalsCollectionRef, effectiveRentalStationIds, dateThreshold);
+      : buildScopedRentalQueries(rentalsCollectionRef, effectiveRentalStationIds, dateThreshold, effectiveRentalScope.sinceByStationId);
     const rentalSnapshotsByQuery = new Map();
     let publishTimer = null;
 
@@ -2309,14 +2342,21 @@ function App() {
       : null;
     const targetIsV2Kiosk = isV2Kiosk(targetKiosk);
     const kioskType = String(targetKiosk?.hardware?.type || '').trim();
-    if (targetKiosk?.hardware?.checkoutExecution === 'local' && (action.startsWith('eject') || action === 'check')) {
+    if (targetKiosk?.hardware?.checkoutExecution === 'local' && (action.startsWith('eject') || action === 'check' || action === 'reload ui' || action === 'recover reader' || action === 'exit app' || action === 'enable' || action === 'disable')) {
       const requestId = createCommandRequestId(action, stationid, moduleid);
       setCommandStatus({ state: 'sending', message: t('sending_command') });
       try {
-        let receipt = await callFunctionWithAuth('kiosk_localStationCommand', {stationid, moduleid, action, requestId, slotid: details?.slotid});
+        let receipt = await callFunctionWithAuth('kiosk_localStationCommand', {stationid, moduleid, action, requestId, slotid: details?.slotid, confirmed: action === 'recover reader' || action === 'exit app'});
+        if (receipt.kiosk && ['enable', 'disable'].includes(action)) {
+          setAllStationsData((stations) => stations.map((station) => {
+            if (station.stationid !== stationid) return station;
+            const updated = {...station, enabled: receipt.kiosk.enabled, disabled: receipt.kiosk.disabled};
+            return {...updated, count: normalizeKioskData([updated])[0].count};
+          }));
+        }
         const deadline = Date.now() + 180000;
         while (['queued', 'running'].includes(receipt.state) && Date.now() < deadline) {
-          setCommandStatus({state: 'pending', message: 'Waiting for the local controller result…'});
+          setCommandStatus({state: 'pending', message: action === 'exit app' ? 'Waiting for the kiosk app to exit safely…' : action === 'recover reader' ? 'Waiting for the card reader to reconnect…' : action === 'reload ui' ? 'Waiting for the transaction flow to reset safely…' : 'Waiting for the local controller result…'});
           await new Promise(resolve => setTimeout(resolve, 1000));
           receipt = await callFunctionWithAuth('kiosk_localStationCommandStatus', {requestId});
         }
@@ -2728,22 +2768,24 @@ function App() {
           const data = JSON.parse(event.data);
           console.log('[WS Receive]', data);
 
-          const refundStatus = data.refund_status || data.status;
+          const refundStatus = resolveRefundConfirmationStatus(data);
           const flowUpdateResponse = parseKioskSoftwareUpdateResponse(data, 'flow');
           const uiUpdateResponse = parseKioskSoftwareUpdateResponse(data, 'ui');
 
-          if (data.action === 'refund' && (isSuccessfulRefundStatus(refundStatus) || isPendingRefundStatus(refundStatus)) && (data.orderId || data.transactionid)) {
+          if (data.action === 'refund' && isRecognizedRefundStatus(refundStatus)) {
+            const refundConfirmation = {
+              ...data,
+              refundStatus,
+              receivedAt: Date.now(),
+            };
             setRentalData(prevData =>
               prevData.map(rental =>
-                rentalMatchesRefundConfirmation(rental, data)
-                  ? applyRefundConfirmationToRental(rental, data)
+                rentalMatchesRefundConfirmation(rental, refundConfirmation)
+                  ? applyRefundConfirmationToRental(rental, refundConfirmation)
                   : rental
               )
             );
-            setRentalRefundConfirmation({
-              ...data,
-              receivedAt: Date.now(),
-            });
+            setRentalRefundConfirmation(refundConfirmation);
           }
 
           if (data.action === 'screenshot') {
@@ -3236,7 +3278,6 @@ function App() {
       language={language}
       setLanguage={setLanguage}
       onNavigateToAdmin={() => setPage('admin')}
-      onNavigateToDemos={clientInfo?.isAdmin === true ? () => setPage('demos') : undefined}
       onNavigateToAiBooths={openObailixConciergeWorkspace}
       onNavigateToBinding={() => setPage('binding')}
       onNavigateToRentals={(selection = '7days') => {
@@ -3259,7 +3300,7 @@ function App() {
       onNavigateToCustomerSupport={clientInfo?.isAdmin === true && isCustomerSupportDesktopViewport
         ? () => setPage('customer-support')
         : undefined}
-      assignedPhoneStationIds={assignedPhoneStationIds}
+      assignedDeviceAssignmentsByStationId={assignedDeviceAssignmentsByStationId}
       assignedPhoneDevicesByStationId={assignedPhoneDevicesByStationId}
       operationalActivityEnabled={clientInfo?.isAdmin === true}
       initialSearch={dashboardSearchTerm}
@@ -3267,7 +3308,7 @@ function App() {
         if (isDesktopOnlyViewport) setPage('reporting');
       }}
       onNavigateToTesting={() => setPage('testing')}
-      onNavigateToUiProfiles={() => {setProfileNavigation({}); setPage('ui-profiles');}}
+      onNavigateToUiProfiles={(navigation = {}) => {setProfileNavigation(navigation); setPage('ui-profiles');}}
       onNavigateToAnalytics={onNavigateToAnalytics}
       onNavigateToKioskEditor={() => setPage('kiosk-editor')}
       rentalData={rentalData}
@@ -3409,6 +3450,15 @@ function App() {
       );
     }
 
+    if (loginMfa) {
+      return <LoginPage mfa={loginMfa} onCancel={handleLogout} onLogin={() => {
+        setAuthReady(false);
+        setLoginMfa(null);
+        setLoginSessionVersion(version => version + 1);
+        handleLogin();
+      }} />;
+    }
+
     if (auth.currentUser && (!token || !clientInfo)) {
       return (
         <div className="flex items-center justify-center h-screen bg-gray-100">
@@ -3428,13 +3478,14 @@ function App() {
     const hasMediaAccess = clientInfo.isAdmin || clientInfo.features?.media === true;
     const isPartnerAccount = clientInfo.partner === true || clientInfo.role === 'partner';
     const hasCampaignManagerAccess = clientInfo.isAdmin || (isPartnerAccount && clientInfo.features?.campaign_manager === true);
-    const hasUiProfilesAccess = clientInfo.isAdmin || clientInfo.features?.ui_editor === true || clientInfo.commands?.['client edit'] === true;
+    const hasUiProfilesAccess = clientInfo.isAdmin || clientInfo.features?.ui_editor === true || clientInfo.commands?.edit === true || clientInfo.commands?.['client edit'] === true;
     const hasPhoneControlAccess = clientInfo.isAdmin || clientInfo.features?.phone_control === true;
     const hasCustomerSupportAccess = clientInfo.isAdmin === true && isCustomerSupportDesktopViewport;
     const hasPayterAccess = clientInfo.isAdmin === true;
     const hasAccountingAccess = clientInfo.isAdmin === true;
     const hasChargersAccess = canViewRentalDetails || clientInfo.features?.search === true;
-    const canOpenAdminTools = clientInfo.isAdmin || clientInfo.commands?.['client edit'] === true || hasMediaAccess || hasCampaignManagerAccess || hasUiProfilesAccess;
+    const hasDemosAccess = clientInfo.isAdmin || clientInfo.features?.demos === true;
+    const canOpenAdminTools = hasDemosAccess || clientInfo.commands?.['client edit'] === true || hasMediaAccess || hasCampaignManagerAccess || hasUiProfilesAccess;
     const hasAiBoothsAccess = clientInfo.isAdmin || clientInfo.commands?.['client edit'] === true || hasMediaAccess || hasUiProfilesAccess;
     const isRegularReportingUser = !clientInfo.isAdmin && clientInfo.role !== 'partner';
     const isChargeDropsClient = !clientInfo.isAdmin && (
@@ -3443,20 +3494,21 @@ function App() {
       clientInfo.products?.chargedrops === true
     );
 
-    if (isChargeDropsClient) {
+    if (isChargeDropsClient && !(hasDemosAccess && ['admin', 'demos'].includes(page))) {
       return (
         <ChargeDropsClientPortalPage
           clientInfo={clientInfo}
           stations={dedupedStationsData}
           rentals={rentalData}
           onLogout={handleLogout}
+          onNavigateToAdmin={hasDemosAccess ? () => setPage('admin') : undefined}
         />
       );
     }
 
     switch (page) {
       case 'demos':
-        if (!clientInfo.isAdmin) return dashboard;
+        if (!hasDemosAccess) return dashboard;
         return <DemosPage currentUser={clientInfo} onLogout={handleLogout} onNavigateToDashboard={() => setPage('dashboard')} onNavigateToAdmin={() => setPage('admin')} t={t} />;
       case 'activity':
         if (clientInfo?.isAdmin !== true) {
@@ -3486,6 +3538,7 @@ function App() {
             currentUser={clientInfo}
             allStationsData={dedupedStationsData}
             initialSearch={phoneControlInitialSearch}
+            initialDeviceKind={phoneControlInitialDeviceKind}
             t={t}
           />
         );
@@ -3532,7 +3585,7 @@ function App() {
               setMediaInitialTab('legacy');
               setPage('media');
             }}
-            onNavigateToUiProfiles={() => {setProfileNavigation({}); setPage('ui-profiles');}}
+            onNavigateToUiProfiles={(navigation = {}) => {setProfileNavigation(navigation); setPage('ui-profiles');}}
             onNavigateToAiBooths={openObailixConciergeWorkspace}
             onNavigateToPayouts={() => setPage('payouts')}
             onNavigateToAccounting={() => setPage('accounting')}
@@ -3624,6 +3677,11 @@ function App() {
         return (
           <UiProfilesPage
             {...profileNavigation}
+            onStationUpdated={kiosk => {
+              ignoredKiosksRef.current = {...ignoredKiosksRef.current, [kiosk.stationid]: Date.now() + 5000};
+              const normalized = normalizeKioskData([kiosk])[0];
+              setAllStationsData(stations => stations.map(station => station.stationid === normalized.stationid ? normalized : station));
+            }}
             allowCampaignManager={hasCampaignManagerAccess}
             onLogout={handleLogout}
             onNavigateToDashboard={(searchTerm = '') => {
@@ -3658,7 +3716,7 @@ function App() {
           return dashboard;
         }
 
-        if (hasCampaignManagerAccess && (mediaInitialTab === 'campaign' || !hasMediaAccess)) return <UiProfilesPage initialSection="campaigns" allowCampaignManager currentUser={clientInfo} allStationsData={dedupedStationsData} referenceTime={latestTimestamp} onCommand={onCommand} t={t} onLogout={handleLogout} onNavigateToDashboard={() => onNavigateFromMedia('dashboard')} onNavigateToAdmin={() => onNavigateFromMedia('admin')}/>;
+        if (hasCampaignManagerAccess && (mediaInitialTab === 'campaign' || !hasMediaAccess)) return <UiProfilesPage initialSection="campaigns" allowCampaignManager currentUser={clientInfo} allStationsData={dedupedStationsData} referenceTime={latestTimestamp} onCommand={onCommand} t={t} onLogout={handleLogout} onNavigateToDashboard={(searchTerm = '') => {setDashboardSearchTerm(normalizeNavigationSearch(searchTerm)); onNavigateFromMedia('dashboard');}} onNavigateToAdmin={() => onNavigateFromMedia('admin')}/>;
 
         return (
           <ChargerentMediaPage

@@ -32,6 +32,7 @@ test('edit saves a draft and publishes the same campaign only after review @desk
   await page.getByRole('button',{name:'Edit',exact:true}).click();
   await expect(page.getByLabel('Campaign name',{exact:true})).toHaveValue('Original client campaign');
   await expect(page.getByText('16:9',{exact:true})).toBeVisible();
+  await expect(page.getByLabel('Enable checkout',{exact:true})).toHaveCount(0);
   await page.getByLabel('Campaign name',{exact:true}).fill('Edited campaign');
   await page.getByRole('button',{name:'Save draft',exact:true}).click();
   await expect(page.getByRole('status')).toContainText('draft saved');

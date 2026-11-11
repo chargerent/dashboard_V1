@@ -1,5 +1,6 @@
 /* eslint-env node */
 const crypto = require("node:crypto");
+const {approvedLiveReader} = require("./stripeTerminalPolicy");
 const {CONFIG_PATH: V2_CHECKOUT_CONFIG_PATH, selectV2AmazonRoute} = require("./v2AmazonGateway");
 const ctf7Rental = require("./ctf7Rental");
 
@@ -121,6 +122,7 @@ function normalizePricingPlan(value) {
     "LEASE - SIMPLE DAILY": "LEASE_SIMPLE_DAILY",
     "LEASE - MIXED DAILY": "LEASE_MIXED_DAILY",
     "EVENT - SIMPLE": "EVENT_SIMPLE",
+    "EVENT - COMP": "EVENT_COMP",
   };
   const planCode = plans[normalized];
   if (!planCode) {
@@ -178,13 +180,16 @@ function terminalPaymentCurrency(installation, configuredCurrency) {
   return configuredCurrency;
 }
 
-function resolveKioskOffer(installation, kiosk) {
+function resolveKioskOffer(installation, kiosk, {allowComp = false} = {}) {
   const pricing = kiosk && typeof kiosk.pricing === "object" ? kiosk.pricing : {};
   const hardware = kiosk && typeof kiosk.hardware === "object" ? kiosk.hardware : {};
   if ((hardware.type === "CTF7" || hardware.protocol === "lm-tcp-v1") && !ctf7Rental.stationReady(kiosk)) {
     fail(503, "ctf7-commissioning", "CTF7 paid rentals are awaiting hardware verification.");
   }
   const {planCode, planLabel} = normalizePricingPlan(pricing.text);
+  if (planCode === "EVENT_COMP" && !allowComp) {
+    fail(409, "checkout-method", "EVENT - COMP requires local settlement support.");
+  }
   const configuredCurrency = normalizeKioskCurrency(pricing.currency);
   const currency = terminalPaymentCurrency(installation, configuredCurrency);
   const configuredKioskCurrency = cleanString(pricing.currency, 10).toUpperCase();
@@ -231,8 +236,12 @@ function resolveKioskOffer(installation, kiosk) {
       break;
     case "LEASE_SIMPLE_DAILY":
       pricingLines.push("Free for the first 24 hours");
-      pricingLines.push(`${dailyPrice} for each additional 24-hour period`);
-      pricingLines.push(`${buyPrice} if not returned after ${overdueDays} days`);
+      if (overdueDays > 1) {
+        pricingLines.push(`${dailyPrice} for each additional 24-hour period`);
+        pricingLines.push(`${buyPrice} if not returned after ${overdueDays} days`);
+      } else {
+        pricingLines.push(`${buyPrice} if not returned within 24 hours`);
+      }
       break;
     case "LEASE_MIXED_DAILY":
       pricingLines.push(`Free for the first ${initialPeriodHours} hours`);
@@ -240,6 +249,7 @@ function resolveKioskOffer(installation, kiosk) {
       pricingLines.push(`${buyPrice} if not returned after ${overdueDays} days`);
       break;
     case "EVENT_SIMPLE":
+    case "EVENT_COMP":
       pricingLines.push("Free if returned by end of day (first 24 hours)");
       pricingLines.push(`${dailyPrice} for each additional 24-hour period`);
       pricingLines.push(`${buyPrice} if not returned after ${overdueDays} days`);
@@ -416,14 +426,13 @@ function validateInstallation(installation) {
   }
   const stripeAccountCountry = normalizeStripeAccountCountry(installation.stripeAccountCountry);
   if (stripeMode === "live" && (
-    stripeAccountCountry !== "FR" ||
-    cleanString(installation.stripeReaderType, 40).toLowerCase() !== "bbpos_wisepad3" ||
+    !approvedLiveReader(stripeAccountCountry, cleanString(installation.stripeReaderType, 40).toLowerCase()) ||
     cleanString(installation.packageName, 160) !== "com.chargerent.media.lab"
   )) {
     fail(
         503,
         "live-terminal-not-approved",
-        "Live Stripe Terminal is approved only for the French integrated kiosk app with WisePad 3.",
+        "Live Stripe Terminal requires the integrated kiosk app with US Stripe M2 or French WisePad 3.",
     );
   }
   if (!cleanString(installation.stripeLocationId, 160).startsWith("tml_")) {
@@ -480,6 +489,7 @@ function createFirestoreKioskTerminalStore(db) {
   if (!db) throw new TypeError("A Firestore instance is required.");
 
   return {
+    allocateCustomerReference: (installation, transactionId) => require('./customerReferenceRegistry').createCustomerReferenceRegistry({db}).allocateOne(installation, transactionId),
     async getV2CheckoutConfig() {
       const snapshot = await db.doc(V2_CHECKOUT_CONFIG_PATH).get();
       return snapshot.exists ? snapshot.data() : null;
@@ -1014,8 +1024,12 @@ function createKioskTerminalService({
 
       const timestamp = now();
       const route = await checkoutRoute(installation);
+      const interactionId = randomUUID();
+      const customerReference = typeof store.allocateCustomerReference === 'function' ?
+        await store.allocateCustomerReference(installation, interactionId) : null;
       const interaction = await store.reserveInteraction({
-        id: randomUUID(),
+        id: interactionId,
+        ...(customerReference ? {customerReference} : {}),
         installationId: installation.id,
         stationId: installation.stationId,
         stripeAccountCountry: installation.stripeAccountCountry,
@@ -1097,7 +1111,8 @@ function createKioskTerminalService({
         currency: interaction.currency,
         payment_method_types: ["card_present"],
         capture_method: fullPrice ? "manual" : "automatic",
-        description: `Chargerent ${interaction.stationId} kiosk rental`,
+        description: interaction.customerReference ? require('./transactionReference').paymentDescription(interaction.id, interaction.stationId, interaction.customerReference) : `Chargerent ${interaction.stationId} kiosk rental`,
+        ...(interaction.customerReference ? {statement_descriptor_suffix: interaction.customerReference} : {}),
         metadata: {
           chargerent_interaction_id: interaction.id,
           chargerent_station_id: interaction.stationId,
@@ -1312,6 +1327,9 @@ function createKioskTerminalService({
           const paymentResolution = returnedHoldReleased ? "canceled" :
             paymentIntent.status === "requires_capture" ? "authorized" : "captured";
           const completedAt = now();
+          if (interaction.customerReference) {
+            await store.updateBesiterRental(interaction.paymentIntentId, {customerReference: interaction.customerReference});
+          }
           if (interaction.billingOwner === "amazon_v2") {
             await store.updateBesiterRental(interaction.paymentIntentId, {
               billingOwner: "amazon_v2", stripeAccountId: interaction.stripeAccountId,

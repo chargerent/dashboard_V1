@@ -23,8 +23,9 @@ capability. Changing a campaign's established client is rejected.
 - **Review & publish** names the affected kiosks and warns about replacing another
   campaign. The server verifies the reviewed existing assignment IDs again.
 - Edits retain the campaign ID, existing orientation, zone IDs/geometry,
-  playlist timing/rotation/fit, popup messages, and checkout settings. The client
-  profile remains authoritative for checkout presentation.
+  playlist timing/rotation/fit, popup messages, and legacy checkout settings.
+  Checkout visibility and interaction now live in **Chargerent app**; campaign
+  editing offers both layouts without a second checkout switch.
 - An edit version rejects stale browser sessions. Campaign mutations are
   serialized, and failed persistence restores campaign/assignment state.
 - Five previous publications are retained per campaign. **Restore previous draft**
@@ -32,6 +33,30 @@ capability. Changing a campaign's established client is rejected.
 - Leaving an unsaved editor prompts before discarding changes.
 
 ## Existing campaigns
+
+App profiles have one shared client draft. Publish from a kiosk's row, check
+individual kiosks and use **Publish selected**, or use **Publish all**. Publication
+pins each selected kiosk to an immutable `uiProfileAppReleases` snapshot through
+`kiosk.ui.profileSections.chargerentApp.releaseId`. Later draft saves or publishing
+to another kiosk cannot change that snapshot. Current client and integrated app
+assignments are rechecked in the transaction and when the media service reads it.
+
+Checkout interaction is optional in existing drafts: **Keep each kiosk’s current
+setting** preserves `pricing.touch`. Explicit Touch or No touch is copied only to
+the selected kiosks at publication. A no-touch publication is rejected atomically
+if a target uses no-card rental mode. Rates, reader setup and payment settings
+remain station-owned. The native checkout schema is unchanged.
+
+Scoped publications own checkout visibility. Until a station is republished with
+this flow, its legacy client publication and campaign checkout visibility remain
+active. Receipt pages also resolve the station's pinned release.
+
+Release order: ship the companion media service's scoped profile reader and
+manifest checkout precedence first, then the profile list/upsert/apply handlers
+(callable and HTTP wrappers), receipt API, and dashboard. The
+`chargerentAppKioskPublishing: 1` capability exposes the controls only after the
+profile service is ready. These changes do not require an APK rebuild. Production
+release and actual kiosk adoption must be verified separately.
 
 At hosted service startup, legacy campaigns receive a stored client only when
 every current published kiosk resolves to the same non-empty client ID. This
@@ -64,8 +89,9 @@ API additions are `GET /api/campaign-clients`, client-filtered `GET /api/campaig
 require `id` and `expectedVersion`. Publishing replacements additionally supplies
 `expectedAssignments` keyed by station ID.
 
-Production has not been changed by this implementation. Release the backend and
-dashboard together; the previous dashboard does not supply mandatory client IDs.
+Scoped app profile backend support was deployed on 2026-10-20; see
+`docs/releases/2026-10-20-kiosk-profile-backend.md`. Campaign API changes require
+the matching dashboard; the previous dashboard does not supply mandatory client IDs.
 Before an authorized release, follow `docs/media-service-storage.md`, back up only
 the changed runtime files and persistent campaign state, and compare against the
 current live files so unrelated local changes are not deployed accidentally.

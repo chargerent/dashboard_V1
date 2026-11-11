@@ -1,3 +1,5 @@
+import {stationBackground} from './stationBackground.js';
+import {selectScreenTemplate,screenTemplateStyle} from './screenTemplates.js';
 import {MEDIA_HOSTED,mediaUrl,mediaFetch} from './mediaApi.js';
 /* eslint-disable react-refresh/only-export-components */
 import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from 'react';
@@ -5,7 +7,7 @@ import {createPortal} from 'react-dom';
 import {customerHelpQrDataUrl,customerHelpUrl,customerHelpTermsUrl,stripeQrDataUrl} from './stripeQr.js';
 
 import {STRIPE_UI_LANGUAGES,defaultStripeUi,validateStripeUi,stripeText,stripeRentReturnText,rentReturnOverrides,stripePageText,resolveStripeLanguage,eventReturnDeadline,directTapFooterKeys} from './stripeUi.js';
-import {checkoutMoney,checkoutUsesColumns,checkoutLinkUrl,checkoutReturnReceiptUrl,normalizeCheckoutReturnNotice,canPresentCheckoutReturn,canPreviewCheckoutReturn,checkoutReturnContext,mayDismissCheckoutReturn,returnReceiptSizing,floatingCheckoutGeometry,directTapCheckoutGeometry,IDLE_CHECKOUT_FLOW,checkoutScreenTimeoutMs,checkoutInactivityTimeoutMs,refreshCheckoutNotice,checkoutInactivityAction,enabledCheckoutPages,beginCheckoutFlow,nextCheckoutPage,previousCheckoutPage,canCreateCheckout} from './checkoutFlow.js';
+import {checkoutMoney,checkoutReviewPriceSummary,checkoutUsesColumns,checkoutLinkUrl,checkoutReturnReceiptUrl,normalizeCheckoutReturnNotice,canPresentCheckoutReturn,canPreviewCheckoutReturn,checkoutReturnContext,mayDismissCheckoutReturn,returnReceiptSizing,floatingCheckoutGeometry,directTapCheckoutGeometry,IDLE_CHECKOUT_FLOW,checkoutScreenTimeoutMs,checkoutInactivityTimeoutMs,refreshCheckoutNotice,checkoutInactivityAction,enabledCheckoutPages,beginCheckoutFlow,nextCheckoutPage,previousCheckoutPage,canCreateCheckout} from './checkoutFlow.js';
 import {checkoutTransactionReceipt,checkoutVendReceipt,enrichCheckoutNoticeReceipt} from './checkoutReceipt.js';
 import {DashboardIcon} from './DashboardIcons.jsx';
 import {checkoutHowItWorks,checkoutHowItWorksGeometry,formatPricingMoney} from './howItWorks.js';
@@ -117,11 +119,12 @@ function normalizeCheckoutVendNotice(event,timeoutMs) {
   const result=normalizeCheckoutReturnNotice({...event,type:'charger_returned'},{timeoutMs});
   return result?{...result,type:'rental_dispensed'}:null;
 }
-function ReturnInstructions({text,className=''}) {
-  return <div className={`ms-checkout-return-guidance ${className}`}><DashboardIcon name="returnSlot" className="ms-checkout-return-icon"/><div className="ms-checkout-return-copy"><p className="ms-checkout-return-instruction">{text('returnAnySlot')}</p><small className="ms-checkout-terms">{text('returnConfirmationHint')}</small></div></div>;
+function ReturnInstructions({text,className='',inlineIcon=false}) {
+  const icon=<DashboardIcon name="returnSlot" className="ms-checkout-return-icon"/>;
+  return <div className={`ms-checkout-return-guidance ${inlineIcon?'ms-checkout-inline-return':''} ${className}`}>{!inlineIcon && icon}<div className="ms-checkout-return-copy"><p className="ms-checkout-return-instruction">{inlineIcon && <>{icon}{'\u00a0'}</>}{text('returnAnySlot')}</p><small className="ms-checkout-terms">{text('returnConfirmationHint')}</small></div></div>;
 }
 
-const CUSTOMER_STAGES=new Set(['start','ready','sold_out','page','review','waiting_for_card','authorizing','dispensing','succeeded','declined','cancelled','failed','returning','returned','information','terms','map','out_of_order','loading']);
+const CUSTOMER_STAGES=new Set(['start','ready','sold_out','page','review','waiting_for_card','authorizing','dispensing','succeeded','declined','cancelled','failed','returning','returned','information','terms','map','out_of_order','loading','please_wait','preparing_payment','checking_charger','cancelling_payment']);
 const LINK_STAGES=new Set(['terms','map']);
 const INFORMATION_STAGES=new Set(['information',...LINK_STAGES]);
 
@@ -146,7 +149,7 @@ function FlagPicker({language,languages,label,onChange,disabled=false}) {
 
 // The editor selects a stage explicitly. This uses the customer presentation at
 // native canvas dimensions and never creates, pays, cancels or resets a rental.
-export function CheckoutPanel({checkout={},previewOnly=false,previewStage,previewPageId,previewLanguage,previewStageChange,previewLanguageChange,stripeUi,height=.32,viewportWidth=1080,viewportHeight=1920,onLanguageChange,returnOnly=false,inactivityTimeoutMs}) {
+export function CheckoutPanel({checkout={},previewOnly=false,previewStage,previewPageId,previewLanguage,previewStageChange,previewLanguageChange,stripeUi,height=.32,viewportWidth=1080,viewportHeight=1920,fontScale=1,screenTemplate,onLanguageChange,returnOnly=false,inactivityTimeoutMs}) {
   const profile=useMemo(()=>{
     let value;try{value=validateStripeUi(stripeUi || defaultStripeUi());}catch{value=defaultStripeUi();}
     if(previewOnly && STRIPE_UI_LANGUAGES.some(item=>item.key===previewLanguage) && !value.enabledLanguages.includes(previewLanguage))value={...value,enabledLanguages:[...value.enabledLanguages,previewLanguage]};
@@ -201,7 +204,9 @@ export function CheckoutPanel({checkout={},previewOnly=false,previewStage,previe
   const currentPage=phase==='idle' && shownFlow.step==='page'?(controlled?profile.pages:pages).find(page=>page.id===shownFlow.pageId):null;
   const localStage=shownFlow.step==='page' && !currentPage?'review':shownFlow.step;
   const auxiliary=INFORMATION_STAGES.has(localStage) && phase==='idle';
-  const outOfOrder=!previewOnly && phase==='idle' && ['start','ready'].includes(localStage) && (!connected || !offer || offer.controllerOnline===false || directTap && (checkout.availabilityFresh===false || offer.reader?.status==='disconnected'));
+  const template=screenTemplate || selectScreenTemplate(viewportWidth,viewportHeight,{kioskModel:checkout.kioskModel});
+  const sharedCardStyle=['CTS12','CK40'].includes(template.model);
+  const outOfOrder=!previewOnly && phase==='idle' && ['start','ready'].includes(localStage) && (!connected || !offer || offer.controllerOnline===false || sharedCardStyle && checkout.assignmentTransitionPending===true || directTap && (checkout.availabilityFresh===false || offer.reader?.status==='disconnected'));
   const restoring=recovering || (!previewOnly && !connected && interaction && !ended);
   const returnSafe=canPresentCheckoutReturn({flow,phase,busy,recovering:restoring,suppressed:documentHidden || checkout.noticeSuppressed});
   const returnContext=checkoutReturnContext({flow,phase,interaction,returnEvent:returnNotice});
@@ -212,7 +217,8 @@ export function CheckoutPanel({checkout={},previewOnly=false,previewStage,previe
   const noticePresentation=showingReturn || (controlled && selectedStage==='returned');
   const transactionStage=phase==='awaiting_payment'?'waiting_for_card':phase==='succeeded' && (!Number.isSafeInteger(interaction?.slot) || interaction.slot<=0)?'failed':returned?'returned':CUSTOMER_STAGES.has(phase)?phase:'dispensing';
   const soldOut=phase==='idle' && ['start','ready'].includes(localStage) && !outOfOrder && offer?.controllerOnline!==false && offer?.availableCount===0 && checkout.availabilityFresh!==false;
-  const stage=controlled?(directTap && ['start','ready','waiting_for_card'].includes(selectedStage)?'touch_ready':selectedStage):showingReturn?'returned':showingVend?'succeeded':restoring?transactionStage:auxiliary?localStage:outOfOrder?'out_of_order':soldOut?'sold_out':phase==='idle'?(directTap?'touch_ready':localStage):transactionStage;
+  const resolvedStage=controlled?(directTap && ['start','ready','waiting_for_card'].includes(selectedStage)?'touch_ready':selectedStage):showingReturn?'returned':showingVend?'succeeded':restoring?transactionStage:auxiliary?localStage:outOfOrder?'out_of_order':soldOut?'sold_out':phase==='idle'?(directTap?'touch_ready':localStage):transactionStage;
+  const stage=directTap && ['preparing_payment','loading'].includes(resolvedStage)?'please_wait':sharedCardStyle?({out_of_order:'sold_out',preparing_payment:'please_wait'}[resolvedStage] || resolvedStage):resolvedStage;
   const inactivityAction=directTap || showingReturn || showingVend?'none':checkoutInactivityAction({stage,phase,busy,previewOnly,returnOnly,suppressed:checkout.noticeSuppressed || restoring});
   const activeInactivityTimeoutMs=checkoutInactivityTimeoutMs(profile,phase,inactivityTimeoutMs);
   useEffect(()=>{if(showingReturn){if(shownReturn.current?.eventId!==returnNotice.eventId)shownReturn.current={eventId:returnNotice.eventId,context:returnContext};setQrOpen(false);}},[showingReturn,returnNotice?.eventId,returnContext]);
@@ -225,9 +231,19 @@ export function CheckoutPanel({checkout={},previewOnly=false,previewStage,previe
   },[returnNotice,noticeNow,returnSafe,returnContext,ended,previewOnly,returnOnly]);
   useEffect(()=>{if(!vendNotice || vendNotice.noticeExpiresAt>noticeNow)return;if(mayDismissCheckoutReturn(shownVend.current,vendNotice.eventId,returnContext,returnSafe)){setFlow({...IDLE_CHECKOUT_FLOW});if(!returnOnly && !previewOnly && ended)checkout.reset?.();}setVendNotice(null);setQrOpen(false);},[vendNotice,noticeNow,returnSafe,returnContext,ended,previewOnly,returnOnly]);
   const eventReview=stage==='review' && !currentPage?checkoutEventSimpleReview(checkout,language):null;
-  const baseGeometry=checkoutHowItWorksGeometry(floatingCheckoutGeometry(viewportWidth,viewportHeight,returnOnly ? .16 : height),viewportWidth,viewportHeight,stage);
+  const showGenericError=!sharedCardStyle || !['failed','sold_out'].includes(stage);
+  const baseGeometry=checkoutHowItWorksGeometry(floatingCheckoutGeometry(viewportWidth,viewportHeight,returnOnly ? .16 : height,fontScale,template),viewportWidth,viewportHeight,stage);
   const touchGeometry=directTapCheckoutGeometry(baseGeometry,viewportWidth,viewportHeight,stage,directTap);
-  const geometry=checkoutEventSimpleReviewGeometry(touchGeometry,viewportWidth,viewportHeight,eventReview),idle=stage==='start' || stage==='loading';
+  const geometry=checkoutEventSimpleReviewGeometry(touchGeometry,viewportWidth,viewportHeight,stage==='review'),idle=stage==='start' || stage==='loading' && !(directTap && sharedCardStyle);
+  const previousIdle=useRef(idle),[contentTransition,setContentTransition]=useState(false);
+  useLayoutEffect(()=>{
+    if(previousIdle.current===idle)return;
+    previousIdle.current=idle;
+    if(window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+    setContentTransition(true);
+    const timer=setTimeout(()=>setContentTransition(false),320);
+    return()=>clearTimeout(timer);
+  },[idle]);
   const receiptSizing=returnReceiptSizing(geometry.expandedHeight,geometry.scale);
   useEffect(()=>{
     for(const scroller of panel.current?.querySelectorAll('.ms-checkout-main,.ms-checkout-actions') || [])scroller.scrollTop=0;
@@ -242,14 +258,13 @@ export function CheckoutPanel({checkout={},previewOnly=false,previewStage,previe
   const text=key=>useRentReturnCopy?stripeRentReturnText(profile,language,key,planCode,!directTap,{...values,eventCharge,overdueDays:eventDeadline.days ?? '—'}):stripeText(profile,language,key,{...values,eventCharge,overdueDays:eventDeadline.days ?? '—'});
   const pageText=key=>stripePageText(profile,currentPage,language,key,{...values,eventCharge,overdueDays:eventDeadline.days ?? '—'});
   const liveTerminalEnabled=checkout.liveTerminalEnabled===true;
-  const presentationStage=liveTerminalEnabled && !directTap && stage==='authorizing'?'waiting_for_card':stage;
-  const eventSimple=(offer?.planCode || offer?.pricing?.planCode)==='EVENT_SIMPLE';
+  const presentationStage=stage;
+  const eventSimple=['EVENT_SIMPLE','EVENT_COMP'].includes(offer?.planCode || offer?.pricing?.planCode);
   const borrowingScreen=['touch_ready','waiting_for_card'].includes(presentationStage) && (directTap || eventSimple);
   const title=eventReview?.title ?? (currentPage?pageText('title'):borrowingScreen?text(directTap?'touchBorrowTitle':'eventBorrowTitle'):text(`${presentationStage}.title`)),body=eventReview || borrowingScreen?'':currentPage?pageText('body'):text(`${presentationStage}.body`);
-  const reviewPricing=liveTerminalEnabled && Array.isArray(offer?.pricingLines) && offer.pricingLines.length
-    ? [`${values.deposit} deposit`,...offer.pricingLines].join(' · ')
-    : text('pricing');
-  const themeStyle={...Object.fromEntries(Object.entries(profile.theme).map(([key,value])=>[`--checkout-${key}`,value])),'--checkout-pixel':`calc(var(--ms-preview-pixel) * ${geometry.scale*(idle?1:geometry.contentScale)})`};
+  const reviewPricing=checkoutReviewPriceSummary({liveTerminalEnabled,offer,deposit:values.deposit,fallback:text('pricing')});
+  const typeScale=Math.min(viewportWidth/template.width,viewportHeight/template.height)*fontScale;
+  const themeStyle={...screenTemplateStyle(template),'--checkout-title-size':`calc(var(--ms-preview-pixel) * ${32*typeScale})`,'--checkout-body-size':`calc(var(--ms-preview-pixel) * ${18*typeScale})`,'--station-accent':stationBackground(checkout.stationBrand).accent,'--checkout-font-scale':fontScale,...Object.fromEntries(Object.entries(profile.theme).map(([key,value])=>[`--checkout-${key}`,value])),'--checkout-pixel':`calc(var(--ms-preview-pixel) * ${geometry.scale*template.card.typographyScale*(idle?1:geometry.contentScale)})`};
   const px=value=>`calc(var(--ms-preview-pixel) * ${value})`;
   const cardStyle={...themeStyle,'--checkout-card-opacity':`${profile.cardOpacityPercent}%`,'--return-qr-size':px(receiptSizing.qr),'--return-done-height':px(receiptSizing.done),'--return-gap':px(receiptSizing.gap),width:px(idle?geometry.idleWidth:geometry.expandedWidth),height:px(idle?geometry.idleHeight:geometry.expandedHeight),bottom:px(geometry.bottom),borderRadius:px(geometry.radius)};
   const canSubmit=!previewOnly && canCreateCheckout(flow,{connected,available:offer?.canRent,busy,recovering,quoteKey});
@@ -286,11 +301,18 @@ export function CheckoutPanel({checkout={},previewOnly=false,previewStage,previe
   const helpStationId=String(checkout.stationId || STATION).trim().toUpperCase(),helpTemplate=profile.links?.help || '',helpLink=directTap?customerHelpTermsUrl(helpTemplate,helpStationId,offer?.planCode || offer?.pricing?.planCode,language):customerHelpUrl(helpTemplate,helpStationId);
   const tapToRent=directTap && !currentPage && ['touch_ready','waiting_for_card'].includes(stage);
   const unavailableScreen=stage==='out_of_order';
-  const portraitTap=(tapToRent || directTap && unavailableScreen) && viewportHeight>viewportWidth;
+  const portraitTap=(tapToRent || directTap && unavailableScreen) && template.portraitTap;
+  const balancedCardTap=tapToRent && sharedCardStyle && !portraitTap;
   const footerKeys=directTapFooterKeys(offer?.gatewayOption || offer?.pricing?.gatewayOption);
   const freeDay=text('eventFreeDay'),freeBreak=freeDay.indexOf(' ');
-  const showHelpQr=!currentPage && (unavailableScreen || (directTap?tapToRent:stage==='ready' || stage==='sold_out')) && !!helpLink;
-  const helpInOwnColumn=!directTap && showHelpQr && checkoutUsesColumns(viewportWidth,viewportHeight,returnOnly ? .16 : height);
+  const compactSupport=sharedCardStyle && ['sold_out','failed','declined','cancelled'].includes(stage);
+  const showHelpQr=!currentPage && (unavailableScreen || compactSupport || (directTap?tapToRent:stage==='ready' || stage==='sold_out')) && !!helpLink;
+  const sectionedModel=sharedCardStyle && !currentPage;
+  const sectionedReceipt=sectionedModel && ['succeeded','returned'].includes(stage);
+  const sectionedLink=sectionedModel && LINK_STAGES.has(stage) && !!(link || mockLink);
+  const helpInOwnColumn=showHelpQr && (sectionedModel || !directTap && checkoutUsesColumns(viewportWidth,viewportHeight,returnOnly ? .16 : height));
+  const sectionedQr=sectionedModel && (helpInOwnColumn || sectionedReceipt || sectionedLink);
+  const singleDividerQr=directTap && sectionedQr && ['returned','declined','cancelled','failed'].includes(stage);
   useEffect(()=>{let active=true;setQrImage(null);setQrOpen(false);if(link)stripeQrDataUrl(link).then(value=>{if(active)setQrImage(value);}).catch(()=>{});return()=>{active=false;};},[link]);
   useEffect(()=>{let active=true;setHelpQrImage(null);if(helpLink)(directTap?stripeQrDataUrl(helpLink):customerHelpQrDataUrl(helpTemplate,helpStationId)).then(value=>{if(active)setHelpQrImage(value);}).catch(()=>{});return()=>{active=false;};},[helpLink,helpTemplate,helpStationId,directTap]);
   function selectFlow(value){if(controlled){previewStageChange?.(value.step,value.pageId);return;}setFlow(value);}
@@ -321,7 +343,7 @@ export function CheckoutPanel({checkout={},previewOnly=false,previewStage,previe
     else if(inactivityAction==='finish'){idlePending.current=false;done();}
     else if(inactivityAction==='cancel' && !busy){checkout.cancel?.();}
   },[inactivityAction,busy,phase,stage]);
-  const action=(label,onClick,{secondary=false,disabled=false,key=label,presentationOnly=false}={})=><button key={key} type="button" className={secondary?'ms-checkout-secondary':'ms-checkout-primary'} disabled={disabled} onClick={()=>{if(!controlled || presentationOnly)onClick?.();}}>{label}</button>;
+  const action=(label,onClick,{secondary=false,disabled=false,key=label,presentationOnly=false,invisible=false}={})=><button key={key} type="button" className={`${secondary?'ms-checkout-secondary':'ms-checkout-primary'}${key==='done'?' ms-checkout-done':''}`} disabled={disabled || invisible} aria-hidden={invisible || undefined} style={invisible?{visibility:'hidden'}:undefined} onClick={()=>{if(!invisible && (!controlled || presentationOnly))onClick?.();}}>{label}</button>;
   const button=(key,onClick,options={})=>action(text(key),onClick,{...options,key});
   const busyMessage=key=><div className="ms-checkout-progress" role="status"><span>{text(key)}</span><i/></div>;
   const instructions=checkoutHowItWorks(checkout,language,{title:text('information.chargeTitle'),body:text('information.chargeBody')});
@@ -333,50 +355,60 @@ export function CheckoutPanel({checkout={},previewOnly=false,previewStage,previe
     <div className="ms-checkout-step-header"><span className="ms-checkout-step-number">{String(index+1).padStart(2,'0')}</span><span className="ms-checkout-step-icon" data-step-icon={CHECKOUT_STEP_ICONS[key]}><DashboardIcon name={CHECKOUT_STEP_ICONS[key]}/></span></div>
     <div className="ms-checkout-step-copy"><strong>{instructions.cards[index].title}</strong>{instructions.cards[index].lines.map((line,lineIndex)=><p key={lineIndex}>{line}</p>)}</div>
   </div>;
+  function renderReceipt(){return <div className="ms-return-receipt" aria-label={text('receipt.title')}>{directTap || sectionedReceipt?<><span className="ms-return-qr-slot">{link && qrImage?<img className="ms-checkout-qr" src={qrImage} alt={text('receiptScan')}/>:receiptPreview?<span className="ms-return-qr-preview" data-receipt-preview="true"><MockQrCode label={text('receiptScan')}/></span>:null}</span><span className="ms-receipt-caption-stack"><p className="ms-receipt-scan-caption" style={{visibility:receiptReady?'visible':'hidden'}} aria-hidden={!receiptReady}>{text('receiptScan')}</p><p style={{visibility:receiptReady?'hidden':'visible'}} aria-hidden={receiptReady} role={receiptReady?undefined:'status'} aria-live={receiptReady?undefined:'polite'}>{text('receiptPending')}</p></span></>:link && qrImage?<><img className="ms-checkout-qr" src={qrImage} alt={text('receiptScan')}/><p>{text('receiptScan')}</p></>:receiptPreview?<><span className="ms-return-qr-preview" data-receipt-preview="true"><MockQrCode label={text('receiptScan')}/></span><p>{text('receiptScan')}</p></>:<p role="status" aria-live="polite">{text('receiptPending')}</p>}</div>;}
   function renderActions(){
-    if(directTap && !['succeeded','returned'].includes(stage))return null;
-    if(stage==='sold_out')return button('return',()=>selectFlow({step:'returning',pageId:null,consent:false,returnAfter:Date.now()}),{secondary:true,presentationOnly:true});
-    if(stage==='ready')return <>{button('rent',begin,{disabled:!!busy || unavailable,presentationOnly:true})}<div className="ms-checkout-row">{button('return',()=>selectFlow({step:'returning',pageId:null,consent:false,returnAfter:Date.now()}),{secondary:true,disabled:!!busy,presentationOnly:true})}{button('cancel',done,{secondary:true,disabled:!!busy,presentationOnly:true})}</div><div className="ms-checkout-utilities">{navigation.map!==false && button('map',()=>showInformation('map'),{secondary:true,presentationOnly:true})}{navigation.terms!==false && button('termsButton',()=>showInformation('terms'),{secondary:true,presentationOnly:true})}{navigation.information!==false && button('information',()=>showInformation('information'),{secondary:true,presentationOnly:true})}</div></>;
+    if(directTap && !['succeeded','returned'].includes(stage))return sharedCardStyle && ['loading','please_wait','preparing_payment','checking_charger','authorizing','cancelling_payment','dispensing','returning'].includes(stage)?<div className="ms-checkout-progress" role="status" aria-label={title}><i/></div>:null;
+    if(stage==='sold_out')return button('return',()=>selectFlow({step:'returning',pageId:null,consent:false,returnAfter:Date.now()}),{secondary:true,disabled:!!busy || resolvedStage==='out_of_order' && (!connected || checkout.assignmentTransitionPending===true),presentationOnly:true});
+    if(stage==='ready')return <>{button('rent',begin,{disabled:!!busy || unavailable,presentationOnly:true})}<div className="ms-checkout-row">{button('return',()=>selectFlow({step:'returning',pageId:null,consent:false,returnAfter:Date.now()}),{secondary:true,disabled:!!busy,presentationOnly:true})}{button('cancel',done,{secondary:true,disabled:!!busy,presentationOnly:true})}</div>
+      <div className="ms-checkout-utilities">
+        {button('map',()=>showInformation('map'),{secondary:true,presentationOnly:true,invisible:navigation.map===false})}
+        {button('termsButton',()=>showInformation('terms'),{secondary:true,presentationOnly:true,invisible:navigation.terms===false})}
+        {button('information',()=>showInformation('information'),{secondary:true,presentationOnly:true,invisible:navigation.information===false})}
+      </div></>;
     if(currentPage)return <div className="ms-checkout-row">{action(pageText('nextLabel') || text('continue'),()=>selectFlow(nextCheckoutPage(shownFlow,flowPages)),{disabled:!!busy,presentationOnly:true})}{button('back',back,{secondary:true,disabled:!!busy,presentationOnly:true})}</div>;
     if(stage==='review')return <>{offerChanged && <p className="ms-checkout-error" role="status">{text('offerChanged')}</p>}<label className="ms-checkout-consent"><input type="checkbox" checked={controlled?previewConsent:flow.consent} disabled={!!busy} onChange={event=>{if(controlled)setPreviewConsent(event.target.checked);else selectFlow({...flow,consent:event.target.checked,quoteKey});}}/><span>{text('consent')}</span></label><div className="ms-checkout-row">{button(busy==='start'?'starting':'continue',()=>{if(controlled)previewStageChange?.('waiting_for_card');else if(canSubmit)checkout.start?.();},{disabled:controlled?!previewConsent:!canSubmit,presentationOnly:controlled})}{button('back',back,{secondary:true,disabled:!!busy,presentationOnly:true})}</div></>;
+    if(['please_wait','preparing_payment','checking_charger','cancelling_payment'].includes(stage))return <>{busyMessage(stage==='checking_charger'?'checkingStatus':`${stage}.title`)}{stage!=='cancelling_payment' && button('cancel',cancelPayment,{secondary:true,disabled:!connected,presentationOnly:controlled})}</>;
     if(stage==='waiting_for_card')return <>{liveTerminalEnabled && !restoring && busyMessage('tap')}{button('cancel',cancelPayment,{secondary:true,disabled:!!busy || !connected,presentationOnly:controlled})}</>;
-    if(stage==='authorizing')return <>{!restoring && busyMessage(liveTerminalEnabled?'tap':'authorizing.body')}{button('cancel',cancelPayment,{secondary:true,disabled:!connected,presentationOnly:controlled})}</>;
+    if(stage==='authorizing')return <>{!restoring && busyMessage('authorizing.body')}{button('cancel',cancelPayment,{secondary:true,disabled:!connected,presentationOnly:controlled})}</>;
     if(stage==='dispensing')return busyMessage('waitingSlot');
     if(stage==='loading')return busyMessage('connecting');
     if(stage==='out_of_order')return null;
     if(INFORMATION_STAGES.has(stage))return <>{stage!=='terms' && link && button('openLink',()=>setQrOpen(true),{disabled:!qrImage,presentationOnly:true})}{button('back',back,{secondary:true,presentationOnly:true})}</>;
     if(stage==='returning')return <>{busyMessage('returnPending')}{button('cancel',()=>selectFlow({...IDLE_CHECKOUT_FLOW,step:'ready'}),{secondary:true,disabled:!!busy,presentationOnly:true})}</>;
-    if(stage==='returned' || stage==='succeeded')return <><div className="ms-return-receipt" aria-label={text('receipt.title')}>{directTap?<><span className="ms-return-qr-slot">{link && qrImage?<img className="ms-checkout-qr" src={qrImage} alt={text('receiptScan')}/>:receiptPreview?<span className="ms-return-qr-preview" data-receipt-preview="true"><MockQrCode label={text('receiptScan')}/></span>:null}</span><span className="ms-receipt-caption-stack"><p className="ms-receipt-scan-caption" style={{visibility:receiptReady?'visible':'hidden'}} aria-hidden={!receiptReady}>{text('receiptScan')}</p><p style={{visibility:receiptReady?'hidden':'visible'}} aria-hidden={receiptReady} role={receiptReady?undefined:'status'} aria-live={receiptReady?undefined:'polite'}>{text('receiptPending')}</p></span></>:link && qrImage?<><img className="ms-checkout-qr" src={qrImage} alt={text('receiptScan')}/><p>{text('receiptScan')}</p></>:receiptPreview?<><span className="ms-return-qr-preview" data-receipt-preview="true"><MockQrCode label={text('receiptScan')}/></span><p>{text('receiptScan')}</p></>:<p role="status" aria-live="polite">{text('receiptPending')}</p>}</div>{!directTap && button('done',done,{disabled:!!busy,presentationOnly:true})}</>;
+    if(stage==='returned' || stage==='succeeded')return <>{!sectionedReceipt && renderReceipt()}{!directTap && button('done',done,{disabled:!!busy,presentationOnly:true})}</>;
     if(['declined','cancelled','failed'].includes(stage))return button('done',done,{disabled:!!busy,presentationOnly:true});
     return null;
   }
   const settlementKey=({voided:'settlementVoided',refunded:'settlementRefunded',captured:'settlementCaptured',authorized:'settlementAuthorized'})[interaction?.moneyStatus];
   const overlayTarget=panel.current?.closest('[data-kiosk-viewport],.ms-screen') || panel.current?.parentElement;
-  const flags=!directTap && navigation.language!==false?<FlagPicker language={language} languages={profile.enabledLanguages} label={text('language')} onChange={changeLanguage} disabled={!!busy}/>:null;
+  const languageVisible=stage==='start' && !directTap && navigation.language!==false;
+  const flags=languageVisible?<FlagPicker language={language} languages={profile.enabledLanguages} label={text('language')} onChange={changeLanguage} disabled={!!busy}/>:null;
   const helpTitle=text(directTap?'helpTermsTitle':'helpTitle').trim().replace(/\s*[?？]\s*$/u,'');
-  const helpCard=showHelpQr?<div className="ms-checkout-help" data-help-url={helpLink}><div className="ms-checkout-help-heading"><strong className="ms-checkout-help-title">{helpTitle}</strong>{!directTap && <span className="ms-checkout-help-mark" aria-hidden="true">?</span>}</div>{helpQrImage?<img className="ms-checkout-help-qr" src={helpQrImage} alt={`${directTap?'Help and rental terms':'Help'} QR code for ${helpStationId}`}/>:<span className="ms-checkout-help-pending" aria-hidden="true"/>}<span className="ms-checkout-help-scan">{text('helpScan')}</span></div>:null;
+  const helpCard=showHelpQr?<div className="ms-checkout-help" data-help-url={helpLink}><div className="ms-checkout-help-heading"><strong className="ms-checkout-help-title">{helpTitle}</strong>{!directTap && !['CTS12','CK40'].includes(template.model) && <span className="ms-checkout-help-mark" aria-hidden="true">?</span>}</div>{helpQrImage?<img className="ms-checkout-help-qr" src={helpQrImage} alt={`${directTap?'Help and rental terms':'Help'} QR code for ${helpStationId}`}/>:<span className="ms-checkout-help-pending" aria-hidden="true"/>}<span className="ms-checkout-help-scan">{text('helpScan')}</span></div>:null;
+  const linkQr=LINK_STAGES.has(stage) && (link?(qrImage?<img className="ms-checkout-qr" src={qrImage} alt={title}/>:<p className="ms-checkout-terms">{text('connecting')}</p>):mockLink?<MockQrCode label={text('mockQr')}/>:<p className="ms-checkout-terms">{text('linkUnavailable')}</p>);
   const dialog=qrOpen && overlayTarget?createPortal(<div className="ms-checkout-dialog-shade" role="presentation" style={themeStyle} onPointerDown={noteActivity} onKeyDown={noteActivity}><section role="dialog" aria-modal="true" aria-label={title} className="ms-checkout-dialog"><h2>{title}</h2>{qrImage && <img src={qrImage} alt={title}/>}<p className="ms-checkout-dialog-url">{link}</p><button type="button" onClick={()=>setQrOpen(false)}>{text('back')}</button></section></div>,overlayTarget):null;
   if(returnOnly && !showingReturn && !showingVend && !(controlled && ['returned','succeeded'].includes(stage)))return <div className="ms-checkout-viewport" style={themeStyle}/>;
-  return <div className="ms-checkout-viewport" style={themeStyle}><section ref={panel} className={`ms-checkout-panel ${stage} ${directTap?'direct-tap':''} ${portraitTap?'portrait-tap':''} ${idle?'start':''} ${checkoutUsesColumns(viewportWidth,viewportHeight,stage==='information' || eventReview?geometry.expandedHeight/viewportHeight:returnOnly ? .16 : height)?'compact':''} ${helpInOwnColumn?'help-column':''}`} style={{...cardStyle,...(portraitTap?{borderRadius:px(28*geometry.scale)}:{})}} lang={language} aria-label="Floating payment card" data-receipt-transaction={link?(showingVend?vendNotice:showingReturn?returnNotice:interaction)?.transactionId:undefined} data-checkout-phase={stage} data-viewport-orientation={viewportWidth>viewportHeight?'landscape':'portrait'} data-language-enabled={!directTap && navigation.language!==false} data-floating-state={idle?'idle':'expanded'} data-inactivity-timeout-ms={activeInactivityTimeoutMs} onPointerDown={noteActivity} onKeyDown={noteActivity}>
-    {idle?<div className="ms-idle-actions">{button('start',()=>selectFlow({step:'ready',pageId:null,consent:false}),{disabled:stage==='loading' || !!busy,presentationOnly:true})}{flags}</div>:<>
+  return <div className="ms-checkout-viewport" style={themeStyle}><section ref={panel} className={`ms-checkout-panel ${stage} ${sharedCardStyle?'uniform-card-type':''} ${directTap?'direct-tap':''} ${balancedCardTap?'balanced-card-tap':''} ${portraitTap?'portrait-tap':''} ${idle?'start':''} ${checkoutUsesColumns(viewportWidth,viewportHeight,stage==='information' || eventReview?geometry.expandedHeight/viewportHeight:returnOnly ? .16 : height)?'compact':''} ${helpInOwnColumn || sectionedReceipt || sectionedLink?'help-column':''} ${sectionedQr?'sectioned-choices':''} ${singleDividerQr?'single-divider-qr':''}`} style={{...cardStyle,...(portraitTap?{borderRadius:px(template.portrait.cornerRadius*geometry.scale*geometry.contentScale*template.card.typographyScale)}:{})}} lang={language} aria-label="Floating payment card" data-receipt-transaction={link?(showingVend?vendNotice:showingReturn?returnNotice:interaction)?.transactionId:undefined} data-checkout-phase={stage} data-screen-template={template.id} data-template-revision={template.revision} data-help-placement={template.helpAtBottom?'bottom':'inline'} data-viewport-orientation={viewportWidth>viewportHeight?'landscape':'portrait'} data-language-enabled={languageVisible} data-content-transition={contentTransition} aria-busy={contentTransition} onTransitionEnd={event=>{if(event.target===event.currentTarget && ['width','height'].includes(event.propertyName))setContentTransition(false);}} data-floating-state={idle?'idle':'expanded'} data-inactivity-timeout-ms={activeInactivityTimeoutMs} onPointerDown={noteActivity} onKeyDown={noteActivity}>
+    {idle?<div className="ms-idle-actions">{button(sharedCardStyle && stage==='loading'?'loading.title':'start',()=>selectFlow({step:'ready',pageId:null,consent:false}),{disabled:stage==='loading' || !!busy,presentationOnly:true})}{flags}</div>:<>
     {flags && <div className="ms-checkout-language-corner">{flags}</div>}
-    {(tapToRent || portraitTap) && <h2 className="ms-checkout-tap-heading">{title}</h2>}
-    <div className="ms-checkout-main" key={`copy-${stage}-${currentPage?.id || ''}`}>{!(tapToRent || portraitTap) && <h2>{title}</h2>}{stage==='returned' && <p className="ms-return-slot">{text('returnSlot')}</p>}{body && stage!=='information' && !(directTap && stage==='succeeded') && (!LINK_STAGES.has(stage) || link || mockLink) && <p className="ms-checkout-body">{body}</p>}
+    {((tapToRent && !balancedCardTap) || portraitTap) && <h2 className="ms-checkout-tap-heading">{title}</h2>}
+    <div className="ms-checkout-main" key={`copy-${stage}-${currentPage?.id || ''}`}>{(!(tapToRent || portraitTap) || balancedCardTap) && <h2>{title}</h2>}{stage==='returned' && <p className="ms-return-slot">{text('returnSlot')}</p>}{body && stage!=='information' && !(directTap && stage==='succeeded') && (!LINK_STAGES.has(stage) || link || mockLink) && <p className="ms-checkout-body">{body}</p>}
       {stage==='information' && <><div className="ms-how-it-works-steps" data-gateway-step={instructions.gateway}>{[instructions.gateway,'charge','return'].map(howItWorksStep)}</div><p className="ms-how-it-works-bank">{instructions.footer}</p></>}
-      {stage==='review' && (eventReview?<div className="ms-event-simple-review">{eventReview.paragraphs.map((paragraph,index)=><p key={index} className={index===3?'ms-review-bank':undefined}>{paragraph}</p>)}</div>:<><p className="ms-checkout-pricing">{reviewPricing}</p><p className="ms-checkout-terms">{text('terms')}</p></>)}
+      {stage==='review' && (eventReview?<div className="ms-event-simple-review">{eventReview.paragraphs.map((paragraph,index)=>sharedCardStyle && index===3?null:<p key={index} className={index===3?'ms-review-bank':undefined}>{paragraph}</p>)}</div>:<><p className="ms-checkout-pricing">{reviewPricing}</p><p className="ms-checkout-terms">{text('terms')}</p></>)}
       {tapToRent && <p className="ms-checkout-pricing">{tapPricingLines.map((line,index)=><span key={index} className={eventSimple && index===0?'ms-checkout-free-day':undefined}>{portraitTap && eventSimple && index===0 && freeBreak>0 && rentReturnPricing===undefined?<><strong className="ms-checkout-free-emphasis">{freeDay.slice(0,freeBreak)}</strong>{freeDay.slice(freeBreak)}</>:line}</span>)}</p>}
       {portraitTap && <ReturnInstructions text={text} className="ms-checkout-stacked-return"/>}
-      {directTap && !portraitTap && helpCard}
-      {directTap && stage==='succeeded' && <ReturnInstructions text={text} className="ms-checkout-vend-return"/>}
+      {directTap && !portraitTap && !helpInOwnColumn && helpCard}
+      {directTap && !sectionedReceipt && stage==='succeeded' && <ReturnInstructions text={text} className="ms-checkout-vend-return"/>}
       {!directTap && stage==='sold_out' && <ReturnInstructions text={text}/>}
       {stage==='ready' && unavailable && <p className="ms-reader-caption">{text(offer?.reader?.status==='disconnected'?'readerUnavailable':'unavailable')}</p>}
-      {LINK_STAGES.has(stage) && (link?(qrImage?<img className="ms-checkout-qr" src={qrImage} alt={title}/>:<p className="ms-checkout-terms">{text('connecting')}</p>):mockLink?<MockQrCode label={text('mockQr')}/>:<p className="ms-checkout-terms">{text('linkUnavailable')}</p>)}
-      {!noticePresentation && !previewOnly && error && connected && <p className="ms-checkout-error" role="alert">{text(stage==='returning'?'returnPending':'errorGeneric')}</p>}
-      {!noticePresentation && !previewOnly && !connected && !recovering && <p className="ms-checkout-error" role="status">{text(stage==='returning'?'returnPending':'connectionLost')}</p>}
-      {!noticePresentation && !showingVend && !['succeeded','returned'].includes(stage) && phase!=='idle' && settlementKey && !auxiliary && <p className="ms-checkout-settlement">{text(settlementKey)}</p>}
-      {!directTap && !helpInOwnColumn && helpCard}
+      {!sectionedLink && linkQr}
+      {showGenericError && !noticePresentation && !previewOnly && error && connected && <p className="ms-checkout-error" role="alert">{text(stage==='returning'?'returnPending':'errorGeneric')}</p>}
+      {showGenericError && !noticePresentation && !previewOnly && !connected && !recovering && <p className="ms-checkout-error" role="status">{text(stage==='returning'?'returnPending':'connectionLost')}</p>}
+      {!balancedCardTap && !noticePresentation && !showingVend && !['succeeded','returned','dispensing'].includes(stage) && phase!=='idle' && settlementKey && !auxiliary && <p className="ms-checkout-settlement">{text(settlementKey)}</p>}
     </div>
-    {(helpInOwnColumn || portraitTap) && <div className="ms-checkout-help-zone">{helpCard}</div>}
-    <div className="ms-checkout-actions" key={`actions-${stage}-${currentPage?.id || ''}`}>{!portraitTap && (directTap && (tapToRent || stage==='sold_out') || unavailableScreen) && <ReturnInstructions text={text}/>}{renderActions()}</div>{tapToRent && <div className={`ms-checkout-tap-footer${footerKeys.length>1?' has-upfront':''}`}>{footerKeys.map(key=><p key={key} className={key==='touchConsent'?'ms-checkout-tap-consent':'ms-checkout-tap-upfront'}>{text(key)}</p>)}</div>}</>}
+    {!directTap && !helpInOwnColumn && helpCard}
+    {stage==='review' && eventReview && sharedCardStyle && <p className="ms-checkout-review-footer">{eventReview.paragraphs[3]}</p>}
+    {(helpInOwnColumn || portraitTap || sectionedReceipt || sectionedLink) && <div className="ms-checkout-help-zone">{sectionedReceipt?renderReceipt():sectionedLink?linkQr:helpCard}</div>}
+    <div className="ms-checkout-actions" key={`actions-${stage}-${currentPage?.id || ''}`}>{sectionedReceipt && directTap && stage==='succeeded' && <ReturnInstructions text={text}/>}{!portraitTap && (directTap && (tapToRent || stage==='sold_out') || unavailableScreen) && <ReturnInstructions text={text} inlineIcon={sharedCardStyle && directTap && stage==='sold_out'}/>}{renderActions()}</div>{tapToRent && <div className={`ms-checkout-tap-footer${footerKeys.length>1?' has-upfront':''}`}>{footerKeys.map(key=><p key={key} className={key==='touchConsent'?'ms-checkout-tap-consent':'ms-checkout-tap-upfront'}>{text(key)}</p>)}</div>}</>}
   </section>{dialog}</div>;
 }

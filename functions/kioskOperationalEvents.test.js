@@ -409,3 +409,23 @@ test("correlates new rental audit events with one interaction", () => {
   assert.equal(events[1].details.failureReason, "motor_error");
   assert.deepEqual(events[1].details.processLog, [{event: "vend_failed"}]);
 });
+
+test('local checkout stages open overdue incidents and normal waiting/settled states do not', () => {
+  const now = Date.now();
+  const kiosk = {stationid: 'US8008', mqtt: true, timestamp: new Date(now), hardware: {type: 'CK40', checkoutExecution: 'local'},
+    localCheckout: {currentValue: 'processing', summary: 'Processing payment', enteredAt: new Date(now-91000), timeoutMs: 90000,
+      transactionId: 'transaction-exact', details: {failureReason: 'CONNECTION_TOKEN_PROVIDER_ERROR'}}};
+  const incident = watchdogCandidates(kiosk, {}, now).find(e => e.type === 'local_checkout_overdue');
+  assert.equal(incident.transactionId, 'transaction-exact'); assert.equal(incident.durationMs, 91000);
+  assert.equal(incident.details.failureReason, 'CONNECTION_TOKEN_PROVIDER_ERROR');
+  for (const state of ['waiting_for_input', 'ready', 'payment_not_created']) {
+    kiosk.localCheckout = {...kiosk.localCheckout, currentValue: state, timeoutMs: null};
+    assert.equal(watchdogCandidates(kiosk, {}, now).some(e => e.type === 'local_checkout_overdue'), false);
+  }
+});
+
+test('local manual authorization is reported as a hold rather than a paid rental', () => {
+  const events = rentalInteractionCandidates(null, {status:'rented', rentalStationid:'US8010', rentalTime:'2026-10-18T15:49:00Z', billingOwner:'local_station_v1', gatewayoptions:'FULLPRICE', paymentResolution:'authorized'});
+  assert.deepEqual(events.map(e=>e.type), ['payment_authorized','charger_rented']);
+  assert.equal(events[0].summary,'Card hold authorized');
+});

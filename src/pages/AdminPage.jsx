@@ -1,6 +1,6 @@
 // src/pages/AdminPage.jsx
 import { useState, useMemo, useEffect, useCallback } from 'react';
-import { BanknotesIcon, CalculatorIcon, CreditCardIcon, PaintBrushIcon, PhotoIcon, SparklesIcon, UserGroupIcon } from '@heroicons/react/24/outline';
+import { BanknotesIcon, CalculatorIcon, CreditCardIcon, IdentificationIcon, PhotoIcon, SparklesIcon, UserGroupIcon } from '@heroicons/react/24/outline';
 import ConfirmationModal from '../components/UI/ConfirmationModal.jsx';
 import LoadingSpinner from '../components/UI/LoadingSpinner.jsx';
 import ClientAdminCard from './ClientAdminCard.jsx';
@@ -16,8 +16,8 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { collection, getDocs } from 'firebase/firestore';
 
 // permission keys
-const featuresList = ['rentals', 'details', 'stationid', 'address', 'status', 'reporting', 'lease_revenue', 'rental_counts', 'rental_revenue', 'client_commission', 'rep_commission', 'search', 'media', 'campaign_manager', 'ui_editor', 'phone_control', 'binding', 'testing'];
-const commandsList = ['edit', 'lock', 'eject', 'eject_0e', 'eject_multiple', 'updates', 'connectivity', 'reboot', 'reload', 'audio', 'disable', 'client edit'];
+const featuresList = ['rentals', 'details', 'stationid', 'address', 'status', 'reporting', 'lease_revenue', 'rental_counts', 'rental_revenue', 'client_commission', 'rep_commission', 'search', 'media', 'campaign_manager', 'ui_editor', 'phone_control', 'demos', 'binding', 'testing'];
+const commandsList = ['edit', 'lock', 'eject', 'eject_0e', 'eject_multiple', 'updates', 'connectivity', 'reboot', 'reload', 'audio', 'disable', 'refund', 'client edit'];
 const paymentAdminEmails = {
   arthur: 'arthur@charge.rent',
   george: 'george@charge.rent',
@@ -79,6 +79,7 @@ function AdminPage({
   const [credentialsError, setCredentialsError] = useState('');
 
   const isAdmin = currentUser?.role === 'admin' || currentUser?.username === 'chargerent';
+  const canAccessDemos = isAdmin || currentUser?.features?.demos === true;
   const canManageClients = isAdmin || currentUser?.commands?.['client edit'] === true;
   const canAccessMedia = isAdmin || currentUser?.features?.media === true;
   const isPartner = currentUser?.partner === true || currentUser?.role === 'partner';
@@ -151,7 +152,7 @@ function AdminPage({
   }, [canManageClients, ensureSignedIn, firebaseUser]);
 
   useEffect(() => {
-    if (!canManageClients) return;
+    if (!canManageClients) { setLoading(false); return; }
     if (!firebaseUser) {
       setLoading(false);
       return;
@@ -568,11 +569,11 @@ function AdminPage({
         </div>
       )}
 
-      <header className="bg-white shadow-sm">
-        <div className="max-w-7xl mx-auto py-4 px-4 sm:px-6 lg:px-8 flex justify-between items-center">
+      <header className="bg-white shadow-sm" data-admin-page-header>
+        <div className="max-w-7xl mx-auto py-4 px-4 sm:px-6 lg:px-8 flex flex-wrap justify-between items-center gap-3">
           <DashboardLanguageToggle language={language} setLanguage={setLanguage} />
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             {canUseProvisionTools && (
               <button onClick={onNavigateToProvisionPage} className="p-2 rounded-md bg-blue-100 text-blue-700 hover:bg-blue-200" title={t('provision_kiosk')}>
                 <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -623,7 +624,7 @@ function AdminPage({
               </button>
             )}
 
-            {isAdmin && <button onClick={onNavigateToDemos} className="rounded-md bg-blue-100 px-3 py-2 font-semibold text-blue-800 hover:bg-blue-200" type="button">Demos</button>}
+            {canAccessDemos && onNavigateToDemos && <button data-demos-link onClick={onNavigateToDemos} className="rounded-md bg-blue-100 px-3 py-2 font-semibold text-blue-800 hover:bg-blue-200" type="button">Demos</button>}
 
             {isAdmin && (
               <button onClick={onNavigateToPayter} className="p-2 rounded-md bg-cyan-100 text-cyan-800 hover:bg-cyan-200" title="Payter terminals">
@@ -652,7 +653,7 @@ function AdminPage({
 
             {canAccessUiProfiles && (
               <button onClick={onNavigateToUiProfiles} className="inline-flex rounded-md bg-sky-100 p-2 text-sky-700 hover:bg-sky-200" title="Client profiles">
-                <PaintBrushIcon className="h-6 w-6" />
+                <IdentificationIcon className="h-6 w-6" aria-hidden="true" />
               </button>
             )}
 
@@ -715,6 +716,11 @@ function AdminPage({
                         <ClientAdminCard
                           key={client.uid}
                           client={client}
+                          onLoginMfaUpdate={loginMfa => {
+                            const update = list => list.map(account => account.uid === client.uid ? { ...account, loginMfa } : account);
+                            setClients(update);
+                            setOriginalClients(update);
+                          }}
                           onPermissionChange={(uid, type, key, value) => handlePermissionChange(uid, type, key, value)}
                           isEditing={editingClientUid === client.uid}
                           editedData={editedClientData}
@@ -771,6 +777,10 @@ function AdminPage({
                   </div>
                 )}
               </>
+            )}
+
+            {!canManageClients && canAccessDemos && !canAccessMediaControl && !canAccessUiProfiles && (
+              <p className="mx-auto max-w-2xl rounded-xl bg-white p-8 text-gray-700 shadow-md">Demos are enabled for this account. Open Demos from the header to manage your client station experiences.</p>
             )}
 
             {!canManageClients && canAccessMediaControl && (

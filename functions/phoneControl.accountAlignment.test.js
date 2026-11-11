@@ -107,3 +107,48 @@ test("a cached location permission failure stops reprovisioning without creating
   }), (error) => error === permissionError);
   assert.equal(created, 0);
 });
+
+test("US live M2 provisioning selects the US account and a separate live location", async () => {
+  const {kiosk} = frKioskWithCachedLocation();
+  const data = kiosk.data();
+  data.info = {...data.info, country: "US", address: "1 Main Street", city: "Orlando",
+    state: "FL", zip: "32801"};
+  data.pricing.currency = "US";
+  data.paymentTerminal.readerType = "stripe_m2";
+  data.paymentTerminal.stripeLocations.test_US = {locationId: "tml_test_only"};
+  let created = 0;
+  const options = {stripeMode: "live", packageName: "com.chargerent.media.lab"};
+  const config = await provisionTerminalConfigForKiosk("US8012", kiosk, {
+    ...options,
+    getStripeClient(selection) {
+      assert.deepEqual(selection, {accountCountry: "US", mode: "live"});
+      return {
+        accounts: {retrieve: async () => ({country: "US", details_submitted: true, charges_enabled: true})},
+        terminal: {locations: {create: async (body, requestOptions) => {
+          created += 1;
+          assert.equal(body.address.country, "US");
+          assert.match(requestOptions.idempotencyKey, /^chargerent-terminal-location-live-US-/);
+          return {id: "tml_us_live"};
+        }}},
+      };
+    },
+  });
+  assert.equal(created, 1);
+  assert.equal(config.stripeLocationId, "tml_us_live");
+  assert.equal(config.stripeLocationCacheKey, "live_US");
+  assert.equal(config.currency, "usd");
+  assert.equal(config.stripeReaderType, "stripe_m2");
+  const command = terminalCommandArguments(config, {algorithm: "fixture"});
+  assert.equal(command.restrictions.stripe_mode, "live");
+  assert.equal(command.restrictions.stripe_location_id, "tml_us_live");
+  for (const account of [
+    {country: "FR", details_submitted: true, charges_enabled: true},
+    {country: "US", details_submitted: true, charges_enabled: false},
+  ]) {
+    await assert.rejects(provisionTerminalConfigForKiosk("US8012", kiosk, {
+      ...options,
+      getStripeClient: () => ({accounts: {retrieve: async () => account},
+        terminal: {locations: {create: async () => {throw new Error("Must not create a location");}}}}),
+    }), /configured Stripe live account is FR|enable live charges/);
+  }
+});

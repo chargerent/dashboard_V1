@@ -25,6 +25,7 @@ import {
 } from '@heroicons/react/24/outline';
 
 import ConfirmationModal from '../components/UI/ConfirmationModal.jsx';
+import { deviceManagementTab } from '../utils/kioskManagedDevice.js';
 import CommandStatusToast from '../components/UI/CommandStatusToast.jsx';
 import DashboardPageActions from '../components/UI/DashboardPageActions.jsx';
 import LoadingSpinner from '../components/UI/LoadingSpinner.jsx';
@@ -2001,6 +2002,7 @@ export default function PhoneControlPage({
   currentUser,
   allStationsData = [],
   initialSearch = '',
+  initialDeviceKind = '',
   t = (key) => key,
 }) {
   const [devices, setDevices] = useState([]);
@@ -2008,7 +2010,7 @@ export default function PhoneControlPage({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const normalizedInitialSearch = String(initialSearch || '').trim();
-  const [deviceTab, setDeviceTab] = useState(normalizedInitialSearch ? 'phones' : 'apps');
+  const [deviceTab, setDeviceTab] = useState(() => deviceManagementTab(initialDeviceKind, normalizedInitialSearch));
   const [search, setSearch] = useState(normalizedInitialSearch);
   const [phoneCardFilter, setPhoneCardFilter] = useState('all');
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
@@ -2667,6 +2669,7 @@ export default function PhoneControlPage({
               currentUser={currentUser}
               kiosks={accessibleKiosks}
               referenceTime={now}
+              initialSearch={normalizedInitialSearch}
               onStatus={setCommandStatus}
             />
           </section>

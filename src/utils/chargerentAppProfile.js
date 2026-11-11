@@ -18,12 +18,13 @@ export function normalizeChargerentAppProfile(value) {
     ? source.checkout
     : fallback.checkout;
   const height = Number(checkout.height ?? 0.32);
-  if (typeof checkout.enabled !== 'boolean' || !Number.isFinite(height) || height < 0.15 || height > 0.50) {
-    throw new Error('The Chargerent checkout panel must be enabled or disabled and use 15% to 50% of the screen.');
+  if (typeof checkout.enabled !== 'boolean' || !Number.isFinite(height) || height < 0.10 || height > 0.50) {
+    throw new Error('The Chargerent checkout panel must be enabled or disabled and use 10% to 50% of the screen.');
   }
+  if (checkout.touch !== undefined && typeof checkout.touch !== 'boolean') throw new Error('Choose Touch or No touch for the checkout interaction.');
   const stripeUi=validateStripeUi(source.stripeUi || fallback.stripeUi);
   return {
-    checkout: {enabled: checkout.enabled, height},
+    checkout: {enabled: checkout.enabled, height, ...(checkout.touch !== undefined ? {touch: checkout.touch} : {})},
     stripeUi,
     receiptPage: normalizeReceiptPage({...(source.receiptPage || fallback.receiptPage),defaultLanguage:stripeUi.defaultLanguage,enabledLanguages:stripeUi.enabledLanguages}),
   };
@@ -31,6 +32,9 @@ export function normalizeChargerentAppProfile(value) {
 
 export function chargerentAppProfileForService(value, savedValue, capabilities = {}, {hasReceiptLogoFile = false} = {}) {
   const normalized=normalizeChargerentAppProfile(value);
+  if (normalized.checkout.touch !== undefined && capabilities.chargerentAppKioskPublishing !== 1) {
+    throw new Error('Checkout interaction changes require the updated app profile service. Your draft is kept.');
+  }
   if (capabilities.receiptPages === 1) return normalized;
   const currentReceipt=normalizeReceiptPage(value?.receiptPage || defaultReceiptPage());
   const savedReceipt=normalizeReceiptPage(savedValue?.receiptPage || defaultReceiptPage());
@@ -48,8 +52,6 @@ export function readChargerentAppProfile(profile) {
   const source = profile?.applicationProfiles?.[CHARGERENT_APP_PROFILE_KEY];
   if (!source || typeof source !== 'object' || Array.isArray(source)) return fallback;
   const checkout = {...fallback.checkout, ...(source.checkout || {})};
-  const legacyHeight = Number(checkout.height);
-  if (legacyHeight >= .10 && legacyHeight < .15) checkout.height = .15;
   return {
     checkout,
     stripeUi: source.stripeUi || fallback.stripeUi,

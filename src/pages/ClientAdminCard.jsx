@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { EnvelopeIcon } from '@heroicons/react/24/outline';
 import MultiSwitch from '../utils/MultiSwitch';
 import ReceiptLogoField from '../components/ReceiptLogoField.jsx';
+import ClientLoginMfa from '../components/profiles/ClientLoginMfa.jsx';
 
 const REVENUE_MODEL_OPTIONS = [
     { value: 'lease', label: 'Lease' },
@@ -61,7 +62,7 @@ const getEffectiveAdminFeatures = (account, featuresList) => {
     };
 };
 
-const ClientAdminCard = ({ client, onPermissionChange, featuresList, commandsList, t, isEditing, editedData, onEdit, onCancel, onSave, onDataChange, onDelete, currentUser, lockoutData, onUnlock, onSendLoginInvite, inviteBusy, workspaceStatusContent, receiptLogoFile, onReceiptLogoFileChange, saving = false }) => {
+const ClientAdminCard = ({ client, onPermissionChange, featuresList, commandsList, t, isEditing, editedData, onEdit, onCancel, onSave, onDataChange, onDelete, currentUser, lockoutData, onUnlock, onSendLoginInvite, inviteBusy, workspaceStatusContent, receiptLogoFile, onReceiptLogoFileChange, saving = false, onLoginMfaUpdate }) => {
     const [openSection, setOpenSection] = useState(null);
     const [receiptLogoChecking, setReceiptLogoChecking] = useState(false);
 
@@ -130,7 +131,7 @@ const ClientAdminCard = ({ client, onPermissionChange, featuresList, commandsLis
             <span className="text-sm font-medium text-gray-700 capitalize">{formatPermissionLabel(label)}</span>
             <label className={`flex shrink-0 items-center ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
                 <div className="relative">
-                   <input type="checkbox" className="sr-only" checked={!!isChecked} onChange={e => !disabled && onChange(e.target.checked)} disabled={disabled} />
+                   <input type="checkbox" aria-label={formatPermissionLabel(label)} className="sr-only" checked={!!isChecked} onChange={e => !disabled && onChange(e.target.checked)} disabled={disabled} />
                    <div className={`block w-10 h-6 rounded-full transition ${isChecked ? (disabled ? 'bg-blue-300' : 'bg-blue-600') : 'bg-gray-300'}`}></div>
                    <div className={`dot absolute left-1 top-1 bg-white w-4 h-4 rounded-full transition-transform ${isChecked ? 'translate-x-4' : ''}`}></div>
                 </div>
@@ -407,6 +408,9 @@ const ClientAdminCard = ({ client, onPermissionChange, featuresList, commandsLis
                         isChecked={client.active}
                         onChange={(value) => handlePermissionToggle(null, 'active', value)}
                         disabled={!canManageActiveState} />
+                )}
+                {canManageActiveState && showActiveToggle && client.uid !== currentUser.uid && (
+                    <ClientLoginMfa client={client} onUpdate={onLoginMfaUpdate} />
                 )}
                 <div className="p-2">
                     <SectionButton section="features" />

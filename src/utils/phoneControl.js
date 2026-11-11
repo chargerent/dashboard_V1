@@ -1,3 +1,5 @@
+import {managedDeviceKind} from './kioskManagedDevice.js';
+
 const PHONE_ONLINE_WINDOW_MS = 90 * 1000;
 const ACTIVE_PHONE_WEBRTC_STATES = new Set([
   'awaiting_permission',
@@ -19,16 +21,12 @@ export const PHONE_DEVICE_KINDS = [
 ];
 
 export function isIntegratedKiosk(device = {}) {
-  const safeDevice = device && typeof device === 'object' && !Array.isArray(device) ? device : {};
-  const inventory = safeDevice.inventory && typeof safeDevice.inventory === 'object' && !Array.isArray(safeDevice.inventory)
-    ? safeDevice.inventory
-    : {};
-  return String(safeDevice.deviceKind || inventory.deviceKind || '').trim().toLowerCase() ===
-    'integrated_kiosk' || String(inventory.deviceKind || '').trim().toLowerCase() === 'media_kiosk';
+  return managedDeviceKind(device) === 'integrated_kiosk';
 }
 
 export function phoneDeviceTypeLabel(device = {}) {
-  return isIntegratedKiosk(device) ? 'Integrated kiosk' : 'Managed phone';
+  const kind = managedDeviceKind(device);
+  return kind === 'integrated_kiosk' ? 'Integrated kiosk' : kind === 'managed_phone' ? 'Managed phone' : 'Managed device';
 }
 
 export function getPhoneStationCountryCode(stationId) {
@@ -253,10 +251,7 @@ export function normalizePhoneDevice(rawDevice = {}, documentId = '') {
     : inventory.m2Terminal && typeof inventory.m2Terminal === 'object'
       ? inventory.m2Terminal
       : {};
-  const deviceKind = String(safeDevice.deviceKind || '').trim().toLowerCase() === 'integrated_kiosk' ||
-    String(inventory.deviceKind || '').trim().toLowerCase() === 'media_kiosk'
-    ? 'integrated_kiosk'
-    : 'managed_phone';
+  const deviceKind = managedDeviceKind(safeDevice);
   const latitude = Number(rawLocation.latitude);
   const longitude = Number(rawLocation.longitude);
   const hasCoordinates = Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 &&
@@ -312,6 +307,8 @@ export function normalizePhoneDevice(rawDevice = {}, documentId = '') {
     deviceKind,
     packageName: String(safeDevice.packageName || inventory.packageName || '').trim(),
     enrollmentState: String(safeDevice.enrollmentState || safeDevice.status || 'pending').toLowerCase(),
+    enrollmentId: String(safeDevice.enrollmentId || ''),
+    setup: safeDevice.setup || null,
     lastSeenAtMs,
     lastSeenAt: safeDevice.lastSeenAt || safeDevice.heartbeatAt || null,
     inventoryAtMs: phoneTimestampToMillis(safeDevice.inventoryAt),
@@ -471,6 +468,11 @@ export function normalizePhoneDevice(rawDevice = {}, documentId = '') {
         stationLinkReady: inventory.media?.stationLinkReady === true,
         stationLinkConnected: inventory.media?.stationLinkConnected === true,
         supportsStationBackground: inventory.media?.supportsStationBackground === true,
+        moduleControl: {
+          state: String(inventory.media?.moduleControl?.state || ''),
+          hardwareVendor: String(inventory.media?.moduleControl?.hardwareVendor || ''),
+          inventoryFresh: inventory.media?.moduleControl?.inventoryFresh === true,
+        },
       },
       m2Terminal: {
         configured: rawM2Terminal.configured === true,
@@ -486,6 +488,9 @@ export function normalizePhoneDevice(rawDevice = {}, documentId = '') {
         stripeLocationId: String(rawM2Terminal.stripeLocationId || '').trim(),
         expectedReaderSerial: String(rawM2Terminal.expectedReaderSerial || '').trim(),
         connectedReaderSerial: String(rawM2Terminal.connectedReaderSerial || '').trim(),
+        readerReady: rawM2Terminal.readerReady === true,
+        hardwareVendor: String(rawM2Terminal.hardwareVendor || ''),
+        checkoutExecution: String(rawM2Terminal.checkoutExecution || ''),
       },
       storageAvailableBytes: Number(inventory.storageAvailableBytes || 0),
       storageTotalBytes: Number(inventory.storageTotalBytes || 0),
@@ -515,6 +520,23 @@ export function isPhoneTerminalEnabledConfirmed(device, stationId, now = Date.no
 export function getPhoneConnectionState(device, now = Date.now()) {
   if (!device?.lastSeenAtMs) return 'never';
   return now - device.lastSeenAtMs <= PHONE_ONLINE_WINDOW_MS ? 'online' : 'offline';
+}
+
+export function getControllerWifiStatus(device, stationId, referenceTime) {
+  const inventory = device?.inventory;
+  if (!isIntegratedKiosk(device) || device.stationId !== stationId ||
+    (inventory?.agentStationId && inventory.agentStationId !== stationId) ||
+    !inventory?.wifiConnected || !inventory.wifiSsid) return null;
+
+  const reportedAt = device.inventoryAtMs || device.lastSeenAtMs || null;
+  const now = phoneTimestampToMillis(referenceTime) || Date.now();
+  return {
+    ssid: inventory.wifiSsid,
+    source: 'controller',
+    signalDbm: inventory.wifiRssiDbm,
+    reportedAt,
+    stale: !reportedAt || now - reportedAt > PHONE_ONLINE_WINDOW_MS,
+  };
 }
 
 export function getPhonePowerState(device, now = Date.now()) {

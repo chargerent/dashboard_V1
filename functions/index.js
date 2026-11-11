@@ -1,12 +1,16 @@
 const {createCtf7Checkout, createCtf7CheckoutHandler} = require("./ctf7Checkout");
+const {createStripeRentalRefunds, StripeRentalRefundError} = require("./stripeRentalRefunds");
+Object.assign(exports, require("./yyzStripeFunctions"));
 /* eslint-env node */
 const {onCall, onRequest, HttpsError} = require("firebase-functions/v2/https");
+const {createDashboardMfa, requireDashboardMfa} = require("./dashboardMfa");
 const {onSchedule} = require("firebase-functions/v2/scheduler");
 const {onDocumentWritten} = require("firebase-functions/v2/firestore");
 const {onMessagePublished} = require("firebase-functions/v2/pubsub");
 const {defineSecret} = require("firebase-functions/params");
 const crypto = require("node:crypto");
 const {setStationBrand} = require("./stationBranding");
+const {createCustomerHelpHandler} = require("./customerHelp");
 const admin = require("firebase-admin");
 const Stripe = require("stripe");
 const twilio = require("twilio");
@@ -93,6 +97,7 @@ const {
   runWatchdog: runKioskOperationalWatchdog,
 } = require("./kioskOperationalEvents");
 const {syncKioskAccessFromWrite} = require("./kioskAccessScope");
+const {createClientStationWorkspace} = require("./clientStationWorkspace");
 const {
   buildPublicAssetId,
   buildPublicAssetStoragePath,
@@ -121,9 +126,12 @@ const {
   setManualPhoneNumber: setPhoneManualPhoneNumber,
 } = require("./phoneControl");
 const {createV2AmazonGateway} = require("./v2AmazonGateway");
+const {createInstallerEnrollment, pruneInstallerSetup} = require("./kioskInstallerEnrollment");
+const kioskSetupDirectory = require("./config/kioskSetupInstallers.json");
 
 admin.initializeApp();
 const db = admin.firestore();
+exports.demosAccess = onRequest({cors: ["https://chargerentstations.com"], invoker: "public"}, require("./demosAccess").createDemosAccessHandler({auth: admin.auth(), db}));
 const gmailApiSender = createGmailApiSender({admin});
 const workspaceProvisioning = createWorkspaceProvisioning({admin, db});
 const workspaceNotification = createWorkspaceNotification({db, sendEmail: sendLoginInviteEmail});
@@ -174,6 +182,7 @@ const PHONE_CONTROL_SIGNING_PRIVATE_KEY = defineSecret("PHONE_CONTROL_SIGNING_PR
 const TURN_SHARED_SECRET = defineSecret("TURN_SHARED_SECRET");
 const STRIPE_TEST_SECRET_KEY = defineSecret("STRIPE_TEST_SECRET_KEY");
 const STRIPE_FR_LIVE_SECRET_KEY = defineSecret("STRIPE_FR_LIVE_SECRET_KEY");
+const STRIPE_US_LIVE_SECRET_KEY = defineSecret("STRIPE_US_LIVE_SECRET_KEY");
 const STRIPE_CONNECT_SECRET_KEY = defineSecret("STRIPE_CONNECT_SECRET_KEY");
 const STRIPE_CONNECT_WEBHOOK_SECRET = defineSecret(
     "STRIPE_CONNECT_WEBHOOK_SECRET",
@@ -768,17 +777,11 @@ function getStripeTerminalClient(options = {}) {
   const accountCountry = String(options.accountCountry || options.stripeAccountCountry || "US")
       .trim().toUpperCase();
   const mode = String(options.mode || options.stripeMode || "test").trim().toLowerCase();
-  if (!new Set(["test", "live"]).has(mode) ||
-      !new Set(["US", "CA", "FR"]).has(accountCountry)) {
-    throw new Error("A supported Stripe Terminal mode and account country are required.");
-  }
-  if (mode === "live" && accountCountry !== "FR") {
-    throw new Error("Live Stripe Terminal is currently enabled only for the French account.");
-  }
+  const secretName = require("./stripeTerminalPolicy").terminalSecretName(accountCountry, mode);
   const cacheKey = `${mode}:${accountCountry}`;
   if (stripeTerminalClients.has(cacheKey)) return stripeTerminalClients.get(cacheKey);
-  const secretParameter = mode === "live" ? STRIPE_FR_LIVE_SECRET_KEY : STRIPE_TEST_SECRET_KEY;
-  const secretName = mode === "live" ? "STRIPE_FR_LIVE_SECRET_KEY" : "STRIPE_TEST_SECRET_KEY";
+  const secretParameter = {STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY,
+    STRIPE_US_LIVE_SECRET_KEY}[secretName];
   const expectedPrefix = mode === "live" ? "sk_live_" : "sk_test_";
   const secretKey = String(secretParameter.value() || "").trim();
   if (!secretKey.startsWith(expectedPrefix)) {
@@ -839,6 +842,7 @@ const kioskTerminalStore = createFirestoreKioskTerminalStore(db);
 const getStripeReceiptClientForAccount = createStripeReceiptClientResolver({sources: [
   {mode: "test", getClient: () => getStripeTerminalClient({accountCountry: "US", mode: "test"})},
   {mode: "live", getClient: () => getStripeTerminalClient({accountCountry: "FR", mode: "live"})},
+  {mode: "live", getClient: () => getStripeTerminalClient({accountCountry: "US", mode: "live"})},
 ]});
 const rentalReceiptService = createReceiptService({
   store: createFirestoreReceiptStore(db),
@@ -879,7 +883,7 @@ function getRequestData(req) {
   return body;
 }
 
-async function getAuthorizedProfileFromRequest(req, data) {
+async function getAuthorizedProfileFromRequest(req, data, {passwordSession = false} = {}) {
   let uid = "";
   let tokenClaims = {};
   const authorization = String(req.headers.authorization || "").trim();
@@ -888,7 +892,7 @@ async function getAuthorizedProfileFromRequest(req, data) {
     const idToken = authorization.slice("Bearer ".length).trim();
 
     try {
-      const decodedToken = await admin.auth().verifyIdToken(idToken);
+      const decodedToken = await admin.auth().verifyIdToken(idToken, passwordSession);
       uid = String(decodedToken?.uid || "").trim();
       tokenClaims = decodedToken || {};
     } catch {
@@ -896,7 +900,7 @@ async function getAuthorizedProfileFromRequest(req, data) {
     }
   }
 
-  if (!uid) {
+  if (!uid && !passwordSession) {
     const idToken = String(data?.__authToken || "").trim();
 
     if (idToken) {
@@ -921,6 +925,7 @@ async function getAuthorizedProfileFromRequest(req, data) {
   }
 
   const profile = snap.data() || {};
+  if (!passwordSession) requireDashboardMfa(profile, tokenClaims);
   const tokenRole = String(tokenClaims.role || "").trim().toLowerCase();
   const tokenUsername = normalizeUsername(tokenClaims.username);
   const isAdmin = (tokenRole === "admin" && profile.role === "admin") ||
@@ -943,6 +948,7 @@ async function getAuthorizedProfileFromContext(context) {
 
   const profile = snap.data() || {};
   const tokenClaims = context.auth.token || {};
+  requireDashboardMfa(profile, tokenClaims);
   const tokenRole = String(tokenClaims.role || "").trim().toLowerCase();
   const tokenUsername = normalizeUsername(tokenClaims.username);
   const isAdmin = (tokenRole === "admin" && profile.role === "admin") ||
@@ -2324,10 +2330,11 @@ function sendFunctionError(res, error) {
   });
 }
 
-function handleHttpFunction(handler, runtimeOptions = null) {
+function handleHttpFunction(handler, runtimeOptions = null, {noStore = false} = {}) {
   const builder = runtimeOptions ? functions.runWith(runtimeOptions) : functions;
   return builder.https.onRequest(async (req, res) => {
     setCorsHeaders(req, res);
+    if (noStore) res.set("Cache-Control", "no-store");
 
     if (req.method === "OPTIONS") {
       res.status(204).send("");
@@ -2362,6 +2369,8 @@ function cleanProfile(input) {
   delete clean.Email;
   delete clean.email;
   delete clean.token;
+  // Login policy and its session version are managed by the dedicated MFA endpoint.
+  delete clean.loginMfa;
   // Mailbox state is maintained by the provisioning service, never profile input.
   delete clean.workspaceMailbox;
   return clean;
@@ -2600,31 +2609,42 @@ function chunkArray(values, size) {
   return chunks;
 }
 
-function canEditKiosk(authState, kiosk) {
-  if (authState.isAdmin) {
-    return true;
-  }
-
-  const userClientId = String(authState.profile?.clientId || "").trim();
-  if (!userClientId) {
-    return false;
-  }
-
-  const kioskClient = String(kiosk?.info?.client || kiosk?.info?.clientId || "").trim();
-  const kioskRep = String(kiosk?.info?.rep || "").trim();
-  const canAccessKiosk = kioskClient === userClientId || kioskRep === userClientId;
-
-  if (!canAccessKiosk) {
-    return false;
-  }
-
-  const commands = authState.profile?.commands || authState.profile?.Commands || {};
-  if (commands["client edit"] !== true) {
-    return false;
-  }
-
-  return true;
+function hasStationEditFeature(authState) {
+  const commands = authState?.profile?.commands || authState?.profile?.Commands || {};
+  return authState?.isAdmin || commands.edit === true || commands["client edit"] === true;
 }
+
+function canEditKiosk(authState, kiosk) {
+  if (authState.isAdmin) return true;
+  if (!hasStationEditFeature(authState)) return false;
+  const clientId = String(authState.profile?.clientId || "").trim().toUpperCase();
+  const partner = authState.profile?.partner === true || authState.profile?.role === 'partner';
+  const scope = partner ? kiosk?.info?.rep : kiosk?.info?.client || kiosk?.info?.clientId;
+  return Boolean(clientId) && String(scope || '').trim().toUpperCase() === clientId;
+}
+
+const clientStationWorkspace = createClientStationWorkspace({
+  db, HttpsError: functions.https.HttpsError,
+  isV2: isNewSchemaKioskDocument, canEdit: canEditKiosk,
+  prepareShared: async (kiosk, sections, autoGeocode, previous) => {
+    const next = {...kiosk};
+    if (sections.includes('info')) {
+      next.info = normalizeKioskInfoForSchema(next.info, true);
+      if (autoGeocode && hasAddressChanged(previous.info, next.info)) {
+        const coordinates = await geocodeKioskAddress(next.info);
+        if (coordinates) Object.assign(next.info, coordinates);
+      }
+    }
+    if (sections.includes('marketingoptions')) next.marketingoptions = normalizeMarketingOptions(next.marketingoptions);
+    if (sections.some(section => ['hardware', 'pricing'].includes(section)) && (next.pricing?.phoneCheckout === true || next.pricing?.barcodeCheckout === true)) {
+      if (next.hardware?.checkoutExecution !== 'local' || next.hardware?.billingOwner !== 'local_station_v1') {
+        throw new functions.https.HttpsError('failed-precondition', `${next.stationid}: ${next.pricing?.barcodeCheckout === true ? 'Barcode' : 'Phone'} checkout requires a locally controlled station. Update shared Hardware first.`);
+      }
+      next.pricing.touch = true;
+    }
+    return recalculateKioskTotals(next);
+  },
+});
 
 function canLockKiosk(authState, kiosk) {
   if (authState.isAdmin) {
@@ -3720,6 +3740,8 @@ async function kioskUpdateSectionImpl(data, authState) {
     );
   }
 
+  if (section === 'info' && data.locationOnly === true) return clientStationWorkspace.saveLocation(data, authState);
+
   console.info("kioskUpdateSection.request", {
     stationid,
     section,
@@ -3735,9 +3757,10 @@ async function kioskUpdateSectionImpl(data, authState) {
 
   const snapshot = await db.collection("kiosks")
       .where("stationid", "==", stationid)
-      .limit(1)
+      .limit(2)
       .get();
 
+  if (snapshot.docs.length > 1) throw new functions.https.HttpsError('failed-precondition', 'Station duplicated. Reload before editing.');
   if (snapshot.empty) {
     throw new functions.https.HttpsError(
         "not-found",
@@ -3764,7 +3787,10 @@ async function kioskUpdateSectionImpl(data, authState) {
       );
     }
 
-    if (section !== "active" && !isNewSchemaKioskDocument(liveKiosk)) {
+    await clientStationWorkspace.validateSave(transaction, liveKiosk, data, authState);
+    const isEditableStation = isNewSchemaKioskDocument(liveKiosk) ||
+      (data.expectedSectionHash !== undefined && await clientStationWorkspace.eligible(transaction, liveKiosk));
+    if (section !== "active" && !isEditableStation) {
       throw new functions.https.HttpsError(
           "failed-precondition",
           `${stationid} is not a V2 kiosk.`,
@@ -3787,6 +3813,8 @@ async function kioskUpdateSectionImpl(data, authState) {
     }
 
     if (section === "info") {
+      if (data.locationOnly === true) nextSectionValue = {...liveKiosk.info, ...nextSectionValue};
+      if (data.placeOnly === true) nextSectionValue = {...liveKiosk.info, place: String(nextSectionValue.place || '').trim().toUpperCase()};
       nextSectionValue = normalizeKioskInfoForSchema(nextSectionValue, true);
     }
 
@@ -3796,6 +3824,11 @@ async function kioskUpdateSectionImpl(data, authState) {
 
     if (section === "media") {
       nextSectionValue = normalizeMediaOptions(nextSectionValue);
+    }
+    if (section === 'pricing' && (nextSectionValue.phoneCheckout === true || nextSectionValue.barcodeCheckout === true)) {
+      if (liveKiosk.hardware?.checkoutExecution !== 'local' || liveKiosk.hardware?.billingOwner !== 'local_station_v1')
+        throw new functions.https.HttpsError('failed-precondition', `${nextSectionValue.barcodeCheckout === true ? 'Barcode' : 'Phone'} checkout requires a locally controlled station.`);
+      nextSectionValue.touch = true;
     }
 
     const mergedKiosk = {
@@ -3882,10 +3915,7 @@ async function kioskUpdateSectionImpl(data, authState) {
       requestId: requestId || null,
       geocoded,
       message,
-      kiosk: {
-        ...recalculatedKiosk,
-        ...updateData,
-      },
+      ...clientStationWorkspace.describe({...recalculatedKiosk, ...updateData}),
     };
   });
 }
@@ -8698,28 +8728,39 @@ async function uiProfileListImpl(authState) {
           .filter(Boolean),
   ));
 
-  const integratedDeviceSnap = await db.collection("phoneDevices").get();
-  const integratedDeviceStationIds = Array.from(new Set(integratedDeviceSnap.docs
-      .map((doc) => doc.data() || {})
-      .filter((device) => String(device.deviceKind || "").trim().toLowerCase() === "integrated_kiosk" ||
-        String(device.inventory?.deviceKind || "").trim().toLowerCase() === "media_kiosk")
-      .map((device) => normalizeStationId(device.stationId || ""))
-      .filter(Boolean)));
+  const {getProfileAppAssignments} = await import('./profileDeviceAssignments.mjs');
+  const assignmentSnap = await db.collection('phoneKioskAssignments').get();
+  const appAssignments = await getProfileAppAssignments({db, stationIds: assignmentSnap.docs.map(doc => doc.id)});
+  const integratedDeviceStationIds = [...appAssignments.keys()];
   const integratedKioskStationIds = [];
   for (const chunk of chunkArray(integratedDeviceStationIds, 30)) {
     const kiosks = await db.collection("kiosks").where("stationid", "in", chunk).get();
     kiosks.docs.forEach((doc) => {
       const kiosk = doc.data() || {};
       const clientId = String(kiosk.info?.client || kiosk.info?.clientId || "").trim().toUpperCase();
-      if (clientId && canManageUiProfileClient(authState, clientId)) {
+      if (clientId && (canManageUiProfileClient(authState, clientId) || canEditKiosk(authState, kiosk))) {
         integratedKioskStationIds.push(normalizeStationId(kiosk.stationid || doc.id));
       }
     });
   }
 
+  const transferReadiness = (await db.collection('server').doc('clientStationWorkspace').get()).data() || {};
+  const stationClients = new Set();
+  if (authState.isAdmin) {
+    const users = await db.collection('users').select('clientId').get();
+    users.docs.forEach(doc => {const id = String(doc.data()?.clientId || '').trim().toUpperCase(); if (id) stationClients.add(id);});
+  }
   return {
+    clients: [...stationClients].sort(),
     profiles: [...profilesByClient.values()],
     capabilities: {
+      stationSettings: 1,
+      clientStationSettings: 1,
+      clientStationLocations: 1,
+      clientStationPricingOverrides: 1,
+      librarySierraSettings: 1,
+      clientStationAssignment: transferReadiness.mediaClientTransfers === 1 && transferReadiness.rentalOwnershipRules === 1 ? 1 : 0,
+      clientProfileCreation: authState.isAdmin ? 1 : 0,
       scopedProfiles: 1,
       stationBranding: 1,
       apolloScreens: 1,
@@ -8729,10 +8770,61 @@ async function uiProfileListImpl(authState) {
       apolloProfileTestsEnabled: runtime.apolloProfileTestsEnabled === true,
       apolloTestStationIds,
       chargerentAppProfiles: 1,
+      chargerentAppKioskPublishing: 1,
       receiptPages: 1,
       integratedKioskStationIds: [...new Set(integratedKioskStationIds)].sort(),
     },
   };
+}
+
+async function uiProfileCreateClientImpl(data, authState) {
+  if (!authState.isAdmin) {
+    throw new functions.https.HttpsError('permission-denied', 'Only administrators can create client profiles.');
+  }
+  const clientId = String(data?.clientId || '').trim().toUpperCase();
+  if (!clientId || clientId.length > 120 || clientId.includes('/') ||
+      [...clientId].some((character) => character.charCodeAt(0) < 32)) {
+    throw new functions.https.HttpsError('invalid-argument', 'Enter a valid client ID.');
+  }
+  const profiles = db.collection(UI_PROFILES_COLLECTION);
+  const targetRef = profiles.doc(normalizeUiProfileId(clientId));
+  return db.runTransaction(async (transaction) => {
+    const [target, matchingProfiles, matchingUsers, primaryKiosks, legacyKiosks, templates] = await Promise.all([
+      transaction.get(targetRef),
+      transaction.get(profiles.where('clientId', '==', clientId)),
+      transaction.get(db.collection('users').where('clientId', '==', clientId)),
+      transaction.get(db.collection('kiosks').where('info.client', '==', clientId)),
+      transaction.get(db.collection('kiosks').where('info.clientId', '==', clientId)),
+      transaction.get(profiles.where('clientId', '==', 'TEST')),
+    ]);
+    if (target.exists || matchingProfiles.docs.length || matchingUsers.docs.length || primaryKiosks.docs.length || legacyKiosks.docs.length) {
+      throw new functions.https.HttpsError('already-exists', 'That client already exists. Choose it from the client list.');
+    }
+    const template = selectCanonicalUiProfileDoc(templates.docs);
+    if (!template) {
+      throw new functions.https.HttpsError('failed-precondition', 'The default TEST profile is unavailable. Restore it before creating a client.');
+    }
+    const source = template.data() || {};
+    const timestamp = admin.firestore.FieldValue.serverTimestamp();
+    transaction.set(targetRef, {
+      name: `${clientId} Kiosk UI`,
+      clientId,
+      status: normalizeUiProfileStatus(source.status),
+      version: 1,
+      admin: clonePlain(source.admin) || {},
+      ui: clonePlain(source.ui) || {},
+      languages: clonePlain(source.languages) || {},
+      applicationProfiles: clonePlain(source.applicationProfiles) || {},
+      terminalProfiles: {},
+      publishedSections: {},
+      sectionVersions: {},
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      updatedByUid: authState.uid || '',
+      updatedByUsername: normalizeUsername(authState.profile?.username),
+    });
+    return {ok: true};
+  }).then(async () => ({ok: true, profile: serializeUiProfileDoc(await targetRef.get())}));
 }
 
 async function uiProfileUpsertSectionImpl(data, authState) {
@@ -8809,49 +8901,49 @@ async function uiProfileApplySectionImpl(data, authState) {
     if (kioskDocs.length !== stationids.length || new Set(kioskDocs.map((doc) => normalizeStationId(doc.data().stationid))).size !== stationids.length) {
       throw new functions.https.HttpsError('failed-precondition', 'Kiosk assignments changed or are duplicated. Reload before publishing.');
     }
-    const integratedAssignments = new Map();
-    if (section === 'chargerentApp') {
-      const assignmentDocs = await Promise.all(stationids.map((stationid) => transaction.get(db.collection('phoneKioskAssignments').doc(stationid))));
-      const deviceIds = assignmentDocs.map((assignment) => String(assignment.data()?.deviceId || '').trim());
-      if (assignmentDocs.some((assignment) => !assignment.exists) || deviceIds.some((deviceId) => !deviceId)) {
-        throw new functions.https.HttpsError('failed-precondition', 'A Chargerent app assignment changed. Reload before publishing.');
-      }
-      const deviceDocs = await Promise.all(deviceIds.map((deviceId) => transaction.get(db.collection('phoneDevices').doc(deviceId))));
-      assignmentDocs.forEach((assignment, index) => {
-        const stationid = normalizeStationId(assignment.data()?.stationId || assignment.id);
-        const device = deviceDocs[index].data() || {};
-        const isIntegrated = String(device.deviceKind || '').trim().toLowerCase() === 'integrated_kiosk'
-          || String(device.inventory?.deviceKind || '').trim().toLowerCase() === 'media_kiosk';
-        if (!deviceDocs[index].exists || !isIntegrated || normalizeStationId(device.stationId || '') !== stationid) {
-          throw new functions.https.HttpsError('failed-precondition', 'A Chargerent app assignment changed. Reload before publishing.');
-        }
-        integratedAssignments.set(stationid, deviceDocs[index].id);
-      });
-    }
+    const {getProfileAppAssignments} = await import('./profileDeviceAssignments.mjs');
+    const integratedAssignments = await getProfileAppAssignments({db, stationIds: stationids, read: ref => transaction.get(ref)});
+    const withCurrentDeviceType = kiosk => ({...kiosk, profileCapabilities: {
+      ...kiosk.profileCapabilities, chargerentApp: integratedAssignments.has(normalizeStationId(kiosk.stationid)),
+    }});
+    const {applyKioskPricingOverride, hasPricingTouchSetting} = await import('./clientStationSettings.mjs');
     for (const doc of kioskDocs) {
-      const kiosk = doc.data();
+      const kiosk = applyKioskPricingOverride(doc.data());
       if (!canManageUiProfileForKiosk(authState, kiosk)
         || String(kiosk.info?.client || kiosk.info?.clientId || '').trim().toUpperCase() !== profile.clientId
         || (section === 'chargerentApp'
           ? !integratedAssignments.has(normalizeStationId(kiosk.stationid || doc.id))
-          : !isProfileSectionTarget(kiosk, section))) {
+          : !isProfileSectionTarget(withCurrentDeviceType(kiosk), section))) {
         throw new functions.https.HttpsError('failed-precondition', 'A kiosk no longer matches this client and device type. Reload before publishing.');
+      }
+      if (section === 'chargerentApp' && !hasPricingTouchSetting(kiosk) && profile.applicationProfiles?.chargerentMedia?.checkout?.touch === false && (kiosk.pricing?.offline === true || kiosk.pricing?.phoneCheckout === true || kiosk.pricing?.barcodeCheckout === true)) {
+        throw new functions.https.HttpsError('failed-precondition', `${kiosk.stationid} uses no-card rentals and requires Touch. Select Touch or keep the current kiosk setting.`);
       }
     }
     const appliedAt = new Date().toISOString();
+    let releaseId;
     if (section === 'chargerentApp') {
-      transaction.set(snap.ref, {
-        publishedSections: {
-          chargerentApp: {
-            profileVersion: Number(profile.sectionVersions?.chargerentApp || profile.version || 1),
-            publishedAt: appliedAt,
-            value: clonePlain(profile.applicationProfiles?.chargerentMedia) || {},
-          },
-        },
-      }, {merge: true});
+      const profileVersion = Number(profile.sectionVersions?.chargerentApp || profile.version || 1);
+      // One immutable snapshot can be shared by the selected kiosks. Leave the
+      // legacy client-wide publication untouched so other kiosks keep their UI.
+      releaseId = `${profile.id}-${profileVersion}`;
+      const releaseRef = db.collection('uiProfileAppReleases').doc(releaseId);
+      const release = await transaction.get(releaseRef);
+      const value = clonePlain(profile.applicationProfiles?.chargerentMedia) || {};
+      // Validate again at publication, including profiles saved by older editors.
+      const {mergeProfileSection} = await import('./uiProfileSections.mjs');
+      try { mergeProfileSection(profile, profile, section); }
+      catch (error) { throw new functions.https.HttpsError('invalid-argument', error.message); }
+      if (release.exists) {
+        const stored = release.data();
+        const {isDeepStrictEqual} = await import('node:util');
+        if (stored.profileId !== profile.id || stored.clientId !== profile.clientId || !isDeepStrictEqual(stored.value, value)) {
+          throw new functions.https.HttpsError('aborted', 'This published version changed. Save a new draft before publishing.');
+        }
+      } else transaction.set(releaseRef, {profileId: profile.id, clientId: profile.clientId, profileVersion, publishedAt: appliedAt, value});
     }
     const updatedKiosks = kioskDocs.map((doc) => {
-      const kiosk = doc.data();
+      const kiosk = applyKioskPricingOverride(doc.data());
       const kioskSnapshot = preserveProvisionedUiMode(buildUiProfileSnapshot(profile), kiosk.ui);
       const ui = section === 'chargerentApp' ? {
         ...clonePlain(kiosk.ui),
@@ -8862,12 +8954,22 @@ async function uiProfileApplySectionImpl(data, authState) {
             profileVersion: Number(profile.sectionVersions?.chargerentApp || profile.version || 1),
             appliedAt,
             source: 'client',
+            releaseId,
           },
         },
-      } : buildSectionUiSnapshot(kiosk, profile, section, kioskSnapshot, appliedAt);
+      } : buildSectionUiSnapshot(withCurrentDeviceType(kiosk), profile, section, kioskSnapshot, appliedAt);
       const update = {ui, updatedAt: admin.firestore.FieldValue.serverTimestamp(), updatedBy: normalizeUsername(authState.profile?.username)};
       if (section === 'kiosk') update.uiProfileId = profileId;
       const next = {...clonePlain(kiosk), ui};
+      if (kiosk.clientSettingsOverrides?.pricing) {
+        update.pricing = clonePlain(kiosk.pricing);
+        update.hardware = clonePlain(kiosk.hardware);
+      }
+      const touch = profile.applicationProfiles?.chargerentMedia?.checkout?.touch;
+      if (section === 'chargerentApp' && typeof touch === 'boolean' && !hasPricingTouchSetting(kiosk)) {
+        if (update.pricing) update.pricing.touch = touch; else update['pricing.touch'] = touch;
+        next.pricing = {...kiosk.pricing, touch};
+      }
       if (section === 'kiosk') next.uiProfileId = profileId;
       if (section === 'admin') {
         next.admin = {...kiosk.admin};
@@ -13250,6 +13352,26 @@ exports.support_renewGmailWatch = functions.runWith({timeoutSeconds: 540}).https
   return runSupportAdminAction(() => runGmailInboxOperation("renewWatch"));
 });
 
+// SMS verification grants only the device-bound setup operations in this service.
+// No Firebase admin token or Twilio credential is returned to the kiosk.
+exports.kioskSetup_action = handleHttpFunction(async (data, req) => {
+  const service = getTwilioClient().verify.v2.services(kioskSetupDirectory.verifyServiceSid);
+  return createInstallerEnrollment({
+    db, admin,
+    privateKeyPem: PHONE_CONTROL_SIGNING_PRIVATE_KEY.value(),
+    getStripeClient: getStripeTerminalClient,
+    createStationBase: createBoundKioskDocument,
+    verify: {
+      send: to => service.verifications.create({to, channel: "sms"}),
+      check: (verificationSid, code) => service.verificationChecks.create({verificationSid, code}),
+    },
+  })(data, req);
+}, {secrets: [TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, PHONE_CONTROL_SIGNING_PRIVATE_KEY,
+  STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY, STRIPE_US_LIVE_SECRET_KEY]});
+
+exports.kioskSetup_pruneExpired = onSchedule({schedule: "every 60 minutes", timeZone: "UTC", region: "us-central1"},
+    async () => { await pruneInstallerSetup({db}); });
+
 exports.phoneControl_createEnrollment = functions.runWith({
   secrets: [PHONE_CONTROL_SIGNING_PRIVATE_KEY],
 }).https.onCall(async (data, context) => {
@@ -13271,7 +13393,8 @@ exports.phoneControl_httpCreateEnrollment = handleHttpFunction(async (data, req)
 }, {secrets: [PHONE_CONTROL_SIGNING_PRIVATE_KEY]});
 
 exports.phoneControl_assignDevice = functions.runWith({
-  secrets: [PHONE_CONTROL_SIGNING_PRIVATE_KEY, STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY],
+  secrets: [PHONE_CONTROL_SIGNING_PRIVATE_KEY, STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY,
+    STRIPE_US_LIVE_SECRET_KEY],
 }).https.onCall(async (data, context) => {
   const authState = await assertAdminFromContext(context);
   return assignPhoneDevice(data, authState, {
@@ -13298,6 +13421,7 @@ exports.phoneControl_httpAssignDevice = handleHttpFunction(async (data, req) => 
   PHONE_CONTROL_SIGNING_PRIVATE_KEY,
   STRIPE_TEST_SECRET_KEY,
   STRIPE_FR_LIVE_SECRET_KEY,
+  STRIPE_US_LIVE_SECRET_KEY,
 ]});
 
 exports.phoneControl_listDevices = functions.https.onCall(async (data, context) => {
@@ -13652,8 +13776,14 @@ exports.kiosks_pruneOperationalHistory = onSchedule({
 });
 
 exports.uiProfile_list = functions.https.onCall(async (data, context) => {
-  const authState = await assertCanManageUiProfilesFromContext(context);
+  const authState = await getAuthorizedProfileFromContext(context);
+  if (!hasUiProfileFeature(authState) && !hasStationEditFeature(authState)) throw new functions.https.HttpsError('permission-denied', 'Client workspace access is not enabled.');
   return uiProfileListImpl(authState, data);
+});
+
+exports.uiProfile_createClient = functions.https.onCall(async (data, context) => {
+  const authState = await assertAdminFromContext(context);
+  return uiProfileCreateClientImpl(data, authState);
 });
 
 exports.uiProfile_upsert = functions.https.onCall(async (data, context) => {
@@ -13688,7 +13818,8 @@ exports.uiProfile_httpSetStationBrand = handleHttpFunction(async (data, req) => 
 });
 
 exports.uiProfile_httpList = handleHttpFunction(async (data, req) => {
-  const authState = await assertCanManageUiProfiles(req, data);
+  const authState = await getAuthorizedProfileFromRequest(req, data);
+  if (!hasUiProfileFeature(authState) && !hasStationEditFeature(authState)) throw new functions.https.HttpsError('permission-denied', 'Client workspace access is not enabled.');
   return uiProfileListImpl(authState, data);
 });
 
@@ -14219,12 +14350,69 @@ exports.auth_httpSyncOwnClaims = handleHttpFunction(async (data, req) => {
   return syncOwnClaimsImpl(authState);
 });
 
+const DASHBOARD_MFA_VERIFY_SERVICE = defineSecret("DASHBOARD_MFA_VERIFY_SERVICE");
+const DASHBOARD_MFA_EMAIL_KEY = defineSecret("DASHBOARD_MFA_EMAIL_KEY");
+const dashboardMfa = createDashboardMfa({
+  db,
+  auth: admin.auth(),
+  verifyService: () => getTwilioClient().verify.v2.services(DASHBOARD_MFA_VERIFY_SERVICE.value()),
+  sendEmail: sendLoginInviteEmail,
+  emailKey: () => DASHBOARD_MFA_EMAIL_KEY.value(),
+});
+
+exports.admin_httpDashboardMfa = handleHttpFunction(async (data, req) => {
+  const {uid, profile} = await assertAdmin(req, data);
+  if (profile.active === false) throw new HttpsError("permission-denied", "Account is disabled.");
+  return dashboardMfa.manage(data, uid);
+}, {secrets: [DASHBOARD_MFA_VERIFY_SERVICE, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN]}, {noStore: true});
+
+exports.auth_httpDashboardMfa = handleHttpFunction(async (data, req) => {
+  const authState = await getAuthorizedProfileFromRequest(req, data, {passwordSession: true});
+  return dashboardMfa.execute(data, authState, (auth, uid, version) =>
+    auth.createCustomToken(uid, {dashboardMfaVersion: version}));
+}, {secrets: [DASHBOARD_MFA_VERIFY_SERVICE, DASHBOARD_MFA_EMAIL_KEY,
+  TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, GMAIL_APP_PASSWORD]}, {noStore: true});
+
+exports.auth_httpDashboardCommandSession = handleHttpFunction(async (data, req) => {
+  const {uid, profile, isAdmin} = await getAuthorizedProfileFromRequest(req, data);
+  if (profile.active === false) throw new HttpsError("permission-denied", "Account is disabled.");
+  const claims = buildCustomClaimsFromProfile(profile);
+  return {user: {
+    uid,
+    username: !isAdmin && claims.username === "chargerent" ? "" : claims.username,
+    clientId: claims.clientId,
+    role: isAdmin ? "admin" : claims.role === "partner" ? "partner" : "user",
+    commands: claims.commands,
+  }};
+}, null, {noStore: true});
+
 exports.admin_httpUnlockUser = handleHttpFunction(async (data, req) => {
   await assertAdmin(req, data);
   return unlockUserImpl(data);
 });
 
 exports.admin_upsertUser = exports.admin_upsertUserProfile;
+
+exports.kiosk_getClientStation = functions.https.onCall(async (data, context) =>
+  clientStationWorkspace.read(data, await getAuthorizedProfileFromContext(context)));
+exports.kiosk_httpGetClientStation = handleHttpFunction(async (data, req) =>
+  clientStationWorkspace.read(data, await getAuthorizedProfileFromRequest(req, data)));
+exports.kiosk_getClientSettings = functions.https.onCall(async (data, context) =>
+  clientStationWorkspace.readClient(data, await getAuthorizedProfileFromContext(context)));
+exports.kiosk_httpGetClientSettings = handleHttpFunction(async (data, req) =>
+  clientStationWorkspace.readClient(data, await getAuthorizedProfileFromRequest(req, data)));
+exports.kiosk_saveClientSettings = functions.runWith({secrets: [GOOGLE_MAPS_SECRET]}).https.onCall(async (data, context) =>
+  clientStationWorkspace.saveClient(data, await getAuthorizedProfileFromContext(context)));
+exports.kiosk_httpSaveClientSettings = handleHttpFunction(async (data, req) =>
+  clientStationWorkspace.saveClient(data, await getAuthorizedProfileFromRequest(req, data)), {secrets: [GOOGLE_MAPS_SECRET]});
+exports.kiosk_saveStationPricing = functions.https.onCall(async (data, context) =>
+  clientStationWorkspace.saveStationPricing(data, await getAuthorizedProfileFromContext(context)));
+exports.kiosk_httpSaveStationPricing = handleHttpFunction(async (data, req) =>
+  clientStationWorkspace.saveStationPricing(data, await getAuthorizedProfileFromRequest(req, data)));
+exports.kiosk_assignClient = functions.https.onCall(async (data, context) =>
+  clientStationWorkspace.assign(data, await getAuthorizedProfileFromContext(context)));
+exports.kiosk_httpAssignClient = handleHttpFunction(async (data, req) =>
+  clientStationWorkspace.assign(data, await getAuthorizedProfileFromRequest(req, data)));
 
 exports.kiosk_updateSection = functions.runWith({
   secrets: [GOOGLE_MAPS_SECRET],
@@ -14322,12 +14510,15 @@ exports.stationBinding_httpMoveModule = handleHttpFunction(async (data, req) => 
 });
 
 exports.kioskTerminalApi = functions.runWith({
-  secrets: [STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY, BESITER_MQTT_CREDENTIALS,
+  secrets: [STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY, STRIPE_US_LIVE_SECRET_KEY, BESITER_MQTT_CREDENTIALS,
     RENTAL_RECEIPT_SIGNING_KEY],
 }).https.onRequest(kioskTerminalHandler);
 
+exports.customerHelpApi = functions.https.onRequest(createCustomerHelpHandler({db}));
+
 exports.rentalReceiptApi = functions.runWith({
-  secrets: [RENTAL_RECEIPT_SIGNING_KEY, STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY],
+  secrets: [RENTAL_RECEIPT_SIGNING_KEY, STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY,
+    STRIPE_US_LIVE_SECRET_KEY],
 }).https.onRequest(async (req, res) => {
   res.set("Cache-Control", "no-store");
   res.set("Referrer-Policy", "no-referrer");
@@ -14389,10 +14580,10 @@ exports.rentals_retryAmazonExports = onSchedule({
 const ctf7CheckoutService = createCtf7Checkout({db, gateway: createCtf7Gateway({db}),
   getStripeClient: getStripeTerminalClient, receiptService: rentalReceiptService});
 exports.ctf7CheckoutApi = functions.runWith({timeoutSeconds: 60,
-  secrets: [STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY, RENTAL_RECEIPT_SIGNING_KEY],
+  secrets: [STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY, STRIPE_US_LIVE_SECRET_KEY, RENTAL_RECEIPT_SIGNING_KEY],
 }).https.onRequest(createCtf7CheckoutHandler(ctf7CheckoutService));
 exports.ctf7Checkout_reconcile = onSchedule({schedule: "every 1 minutes", timeoutSeconds: 120,
-  secrets: [STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY, RENTAL_RECEIPT_SIGNING_KEY],
+  secrets: [STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY, STRIPE_US_LIVE_SECRET_KEY, RENTAL_RECEIPT_SIGNING_KEY],
 }, async () => {
   const result = await ctf7CheckoutService.tick();
   if (result.failed) console.warn("CTF7 checkout reconciliation needs retry", result);
@@ -14400,20 +14591,89 @@ exports.ctf7Checkout_reconcile = onSchedule({schedule: "every 1 minutes", timeou
 
 // Local-first stations use a separate API and settlement worker in the same Firebase project.
 const {createLocalStationBackend, createLocalStationHandler} = require("./localStationBackend");
+const {clientMessagingId, readClientMessagingPolicy, saveClientMessagingPolicy} = require('./phoneCheckout');
+const {createLibrarySierraSettings} = require('./librarySierraSettings');
+const librarySierraSettings = createLibrarySierraSettings({db, HttpsError: functions.https.HttpsError, canManage: canManageUiProfileClient});
+exports.librarySierra_settings = functions.https.onCall(async (data, context) =>
+  librarySierraSettings.execute(data, await getAuthorizedProfileFromContext(context)));
+exports.librarySierra_httpSettings = handleHttpFunction(async (data, req) =>
+  librarySierraSettings.execute(data, await getAuthorizedProfileFromRequest(req, data)));
+async function clientRentalMessagingAction(data, authState, save = false) {
+  const clientId = clientMessagingId(data.clientId);
+  if (!canManageUiProfileClient(authState, clientId)) throw new functions.https.HttpsError('permission-denied', 'Not allowed to manage this client.');
+  return save ? saveClientMessagingPolicy(db, {...data, clientId}) : {clientId, ...await readClientMessagingPolicy(db, clientId)};
+}
+exports.rentalSms_getClientPolicy = functions.https.onCall(async (data, context) =>
+  clientRentalMessagingAction(data, await getAuthorizedProfileFromContext(context)));
+exports.rentalSms_saveClientPolicy = functions.https.onCall(async (data, context) =>
+  clientRentalMessagingAction(data, await getAuthorizedProfileFromContext(context), true));
+exports.rentalSms_httpGetClientPolicy = handleHttpFunction(async (data, req) =>
+  clientRentalMessagingAction(data, await getAuthorizedProfileFromRequest(req, data)));
+exports.rentalSms_httpSaveClientPolicy = handleHttpFunction(async (data, req) =>
+  clientRentalMessagingAction(data, await getAuthorizedProfileFromRequest(req, data), true));
 const localStationService = createLocalStationBackend({db, getStripeClient: getStripeTerminalClient,
-  receiptService: rentalReceiptService});
+  receiptService: rentalReceiptService,
+  phoneVerify: {
+    send: to => getTwilioClient().verify.v2.services(kioskSetupDirectory.verifyServiceSid).verifications.create({to, channel: 'sms'}),
+    check: (verificationSid, code) => getTwilioClient().verify.v2.services(kioskSetupDirectory.verifyServiceSid).verificationChecks.create({verificationSid, code}),
+  },
+  sendRentalSms: ({to, body}) => getTwilioClient().messages.create({to, body, from: TWILIO_SUPPORT_NUMBER.value()}),
+  fetchRentalSms: sid => getTwilioClient().messages(sid).fetch(),
+});
+async function requestRentalSmsReminder(data, authState) {
+  const rentalId = String(data.rentalId || '');
+  if (!/^[A-Za-z0-9_-]{1,160}$/.test(rentalId)) throw new functions.https.HttpsError('invalid-argument', 'Choose a rental.');
+  const rental = (await db.collection('rentals').doc(rentalId).get()).data();
+  const kiosk = rental?.rentalProvisionid ? (await db.collection('kiosks').doc(rental.rentalProvisionid).get()).data() : null;
+  const callerClient = getAuthClientId(authState);
+  const stationClient = String(kiosk?.info?.client || kiosk?.info?.clientId || '').trim().toUpperCase();
+  if (!rental || !authState.isAdmin && !(authState.profile?.features?.rentals === true && callerClient && callerClient === stationClient))
+    throw new functions.https.HttpsError('permission-denied', 'Not allowed to send a reminder for this rental.');
+  return localStationService.rentalSms.requestReminder(rentalId, data.requestId);
+}
+exports.rentalSms_requestReminder = functions.https.onCall(async (data, context) =>
+  requestRentalSmsReminder(data, await getAuthorizedProfileFromContext(context)));
+exports.rentalSms_httpRequestReminder = handleHttpFunction(async (data, req) =>
+  requestRentalSmsReminder(data, await getAuthorizedProfileFromRequest(req, data)));
 const localStationProvision = require("./localStationProvisioning").createLocalStationProvisioner({db});
 exports.kiosk_provisionLocalStation = functions.https.onCall(async (data, context) => {
   return localStationProvision(data, await assertAdminFromContext(context)); });
 exports.kiosk_httpProvisionLocalStation = handleHttpFunction(async (data, req) => {
   return localStationProvision(data, await assertAdmin(req, data)); });
 exports.localStationApi = functions.runWith({timeoutSeconds: 60,
-  secrets: [STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY, RENTAL_RECEIPT_SIGNING_KEY],
+  secrets: [STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY, STRIPE_US_LIVE_SECRET_KEY, RENTAL_RECEIPT_SIGNING_KEY, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN],
 }).https.onRequest(createLocalStationHandler(localStationService));
 exports.localStation_reconcile = onSchedule({schedule: "every 1 minutes", timeoutSeconds: 360,
-  secrets: [STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY],
+  secrets: [STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY, STRIPE_US_LIVE_SECRET_KEY, RENTAL_RECEIPT_SIGNING_KEY, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_SUPPORT_NUMBER],
 }, async () => { const result = await localStationService.tick();
   if (result.failed) console.warn("Local station settlement requires reconciliation", result); });
+
+const stripeRentalRefundService = createStripeRentalRefunds({db, sources: [
+  {mode: "test", getClient: () => getStripeTerminalClient({accountCountry: "US", mode: "test"})},
+  {mode: "live", getClient: () => getStripeTerminalClient({accountCountry: "US", mode: "live"})},
+  {mode: "live", getClient: () => getStripeTerminalClient({accountCountry: "FR", mode: "live"})},
+]});
+const stripeRefundRuntime = {timeoutSeconds: 300,
+  secrets: [STRIPE_TEST_SECRET_KEY, STRIPE_US_LIVE_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY]};
+async function stripeRentalRefundAction(data, authState) {
+  if (!['preview', 'refund', 'status'].includes(data?.action))
+    throw new functions.https.HttpsError('invalid-argument', 'Choose a refund operation.');
+  const handler = {preview: stripeRentalRefundService.preview, refund: stripeRentalRefundService.start,
+    status: stripeRentalRefundService.status}[data?.action];
+  if (!handler) throw new functions.https.HttpsError('invalid-argument', 'Choose a refund operation.');
+  try { return await handler(data, authState); } catch (error) {
+    if (error instanceof StripeRentalRefundError) throw new functions.https.HttpsError(error.code, error.message);
+    throw new functions.https.HttpsError('unavailable', 'Refund status is unavailable. Retry using the same request.');
+  }
+}
+exports.rentals_stripeRefund = functions.runWith(stripeRefundRuntime).https.onCall(async (data, context) =>
+  stripeRentalRefundAction(data, await getAuthorizedProfileFromContext(context)));
+exports.rentals_httpStripeRefund = handleHttpFunction(async (data, req) =>
+  stripeRentalRefundAction(data, await getAuthorizedProfileFromRequest(req, data)), stripeRefundRuntime);
+exports.rentals_reconcileStripeRefunds = onSchedule({...stripeRefundRuntime, schedule: 'every 1 minutes'}, async () => {
+  const result = await stripeRentalRefundService.tick();
+  if (result.failed) console.warn('Stripe refund reconciliation requires attention', result);
+});
 
 exports.kiosk_localStationCommand = functions.https.onCall(async (data, context) => {
   return localStationService.commands.queue(data, await getAuthorizedProfileFromContext(context)); });

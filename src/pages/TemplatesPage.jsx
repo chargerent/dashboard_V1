@@ -104,7 +104,7 @@ function createTemplateKiosk(type) {
     CT3: { modules: 1 },
     CT4: { modules: 1 },
     CT8: { modules: 2, screen: '16IN' },
-    CT12: { modules: 3 },
+    CT12: { modules: 1 },
     CK24: { modules: 6, screen: '24IN' },
     CK40: { modules: 10 },
     CK48: { modules: 12 },
@@ -168,9 +168,7 @@ function createTemplateKiosk(type) {
       return {
         ...base,
         modules: [
-          createRepeatingModule('ct12-m1', 4, { moduleIndex: 0, emptyPositions: [2] }),
-          createRepeatingModule('ct12-m2', 4, { moduleIndex: 1, emptyPositions: [3] }),
-          createRepeatingModule('ct12-m3', 4, { moduleIndex: 2, emptyPositions: [4] }),
+          createModule('ct12-m1', 1, 12, { emptyPositions: [2, 7, 12] }),
         ],
       };
     case 'CK20':

@@ -1,7 +1,9 @@
 import {
     isRefundedRental,
     isReturnedRentalStatus,
+    rentalPhoneSearchValue,
 } from './rentals.js';
+import {countRentalLogErrors} from './rentalProcessLog.js';
 import { normalizeText, textEquals, textIncludes } from './text.js';
 
 const FIVE_MINUTES_IN_MS = 5 * 60 * 1000;
@@ -19,14 +21,6 @@ const DIRECT_STATUS_FILTERS = new Set([
 const normalizeStatusKey = (status) => (
     normalizeText(status).replace(/[-\s]+/g, '_')
 );
-
-const INTERMEDIATE_PROCESS_EVENTS = new Set([
-    'apollo-pending-timeout-detected',
-    'dispense-requested',
-    'vend-act-timeout-detected',
-    'motor-error-detected',
-    'vend-timeout-confirmed-present',
-]);
 
 const STATION_VERSION_ENTRY_SEPARATOR = '\u001e';
 const STATION_VERSION_RECORD_SEPARATOR = '\u001f';
@@ -53,126 +47,8 @@ export const createStationVersionMap = (stationVersionKey) => new Map(
         : []
 );
 
-const processEntryHasError = (entry) => {
-    const status = normalizeText(entry?.status || entry?.paymentActionStatus);
-    const event = normalizeText(entry?.event || entry?.type || entry?.title);
-
-    if (INTERMEDIATE_PROCESS_EVENTS.has(event)) return false;
-
-    return (
-        status.includes('fail') ||
-        status.includes('error') ||
-        status.includes('missing') ||
-        event.includes('fail') ||
-        event.includes('error') ||
-        event.includes('missing')
-    );
-};
-
-const vendAttemptSucceeded = (attempt) => (
-    normalizeText(attempt?.reason) === 'dispensed' ||
-    Number(attempt?.exitStatus) === 1
-);
-
-const isVendActTimeoutAttempt = (attempt) => (
-    normalizeText(attempt?.status) === 'no_act_timeout' ||
-    normalizeText(attempt?.reason) === 'vend_act_timeout'
-);
-
-const isMotorErrorAttempt = (attempt) => (
-    normalizeText(attempt?.status) === 'motor_error' ||
-    normalizeText(attempt?.reason) === 'motor_error'
-);
-
-const hasRecoveredVendEvidence = (rental, attempts = []) => {
-    const status = normalizeStatusKey(rental?.status);
-
-    return (
-        normalizeText(rental?.vendState) === 'dispensed' ||
-        Boolean(rental?.rentedAt) ||
-        status === 'rented' ||
-        status === 'purchased' ||
-        isReturnedRentalStatus(rental?.status) ||
-        Boolean(rental?.returnTime) ||
-        attempts.some(vendAttemptSucceeded) ||
-        Number(rental?.exitStatus) === 1
-    );
-};
-
-const isRecoveredVendActTimeoutAttempt = (attempt, rental, attempts = []) => (
-    isVendActTimeoutAttempt(attempt) && hasRecoveredVendEvidence(rental, attempts)
-);
-
-const isRecoveredMotorErrorAttempt = (attempt, rental, attempts = []) => (
-    isMotorErrorAttempt(attempt) && hasRecoveredVendEvidence(rental, attempts)
-);
-
-export const rentalHasLogError = (rental) => {
-    const processLog = Array.isArray(rental?.processLog) ? rental.processLog : [];
-    const attempts = Array.isArray(rental?.vendAttempts) ? rental.vendAttempts : [];
-    const hasBackendEvent = (eventName) => processLog.some(entry => (
-        normalizeText(entry?.event) === eventName
-    ));
-    const status = normalizeStatusKey(rental?.status);
-    if (status === 'declined') return false;
-
-    const hasSuccessfulVend = (
-        attempts.some(vendAttemptSucceeded) ||
-        (attempts.length === 0 && Number(rental?.exitStatus) === 1)
-    );
-    const hasCompletedVend = (
-        hasSuccessfulVend ||
-        status === 'rented' ||
-        status === 'purchased' ||
-        isReturnedRentalStatus(rental?.status) ||
-        Boolean(rental?.returnTime)
-    );
-    const hasFinalFailure = Boolean(
-        status === 'vend_failed' ||
-        ((rental?.failureReason || rental?.lastVendFailureReason) && !hasCompletedVend)
-    );
-    const hasUnrecoveredFailedAttempt = attempts.some(attempt => (
-        !vendAttemptSucceeded(attempt) &&
-        !isRecoveredVendActTimeoutAttempt(attempt, rental, attempts) &&
-        !isRecoveredMotorErrorAttempt(attempt, rental, attempts)
-    ));
-    const hasFailedLegacyVend = (
-        attempts.length === 0 &&
-        rental?.exitStatus != null &&
-        Number(rental.exitStatus) !== 1
-    );
-    const hasFailedPaymentAction = Boolean(
-        rental?.paymentAction &&
-        !hasBackendEvent('apollo-payment-action-queued') &&
-        processEntryHasError({
-            status: rental?.paymentActionStatus,
-            event: `apollo-${rental.paymentAction}`,
-        })
-    );
-    const hasCancelEvent = processLog.some(entry => normalizeText(entry?.event).includes('cancel'));
-    const hasFailedCancel = Boolean(
-        (rental?.cpsCancelStatusCode || rental?.cpsCancelLookupStatusCode || rental?.cpsCancelState) &&
-        !hasCancelEvent &&
-        !rental?.cpsCancelConfirmed
-    );
-    const hasCommitEvent = processLog.some(entry => normalizeText(entry?.event).includes('commit'));
-    const hasFailedCommit = Boolean(
-        (rental?.cpsCommitStatusCode || rental?.cpsCommitState) &&
-        !hasCommitEvent &&
-        !rental?.cpsCommitConfirmed
-    );
-
-    return (
-        hasUnrecoveredFailedAttempt ||
-        hasFailedLegacyVend ||
-        Boolean(rental?.lastVendFailure && attempts.length === 0) ||
-        hasFinalFailure ||
-        hasFailedPaymentAction ||
-        hasFailedCancel ||
-        hasFailedCommit ||
-        processLog.some(processEntryHasError)
-    );
-};
+// Use exactly the same entries as the visible log and its error badge.
+export const rentalHasLogError = rental => countRentalLogErrors(rental) > 0;
 
 export const buildRentalFilterQueryStreams = (filters = {}) => {
     const status = normalizeStatusKey(filters.status);
@@ -273,6 +149,8 @@ export const rentalMatchesActiveFilters = (
 export const rentalMatchesSearchTerm = (rental, searchTerm) => {
     const normalizedSearch = normalizeText(searchTerm);
     if (!normalizedSearch) return true;
+    const phoneSearch = rentalPhoneSearchValue(searchTerm);
+    if (phoneSearch && phoneSearch === rental?.guestPhone) return true;
 
     if (/^\d{4}$/.test(normalizedSearch)) {
         return textEquals(rental?.card_last4, normalizedSearch);

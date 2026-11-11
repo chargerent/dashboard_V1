@@ -69,7 +69,7 @@ function StatCard({icon: Icon, label, value, note, accent = 'indigo'}) {
   );
 }
 
-export default function ChargeDropsClientPortalPage({clientInfo, stations = [], rentals = [], onLogout, previewMode = false}) {
+export default function ChargeDropsClientPortalPage({clientInfo, stations = [], rentals = [], onLogout, onNavigateToAdmin, previewMode = false}) {
   const sharePercent = Number(clientInfo?.commission || clientInfo?.revShare || 0);
   const location = clientInfo?.chargedrops?.location || {};
   const city = clientInfo?.chargedrops?.city || {};
@@ -275,7 +275,7 @@ export default function ChargeDropsClientPortalPage({clientInfo, stations = [], 
               <h1 className="text-lg font-bold">Client Portal</h1>
             </div>
           </div>
-          <DashboardPageActions onLogout={onLogout} />
+          <DashboardPageActions onNavigateToAdmin={onNavigateToAdmin} onLogout={onLogout} />
         </div>
       </header>
 

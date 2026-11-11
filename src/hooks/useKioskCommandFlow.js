@@ -328,6 +328,14 @@ export default function useKioskCommandFlow({
 
     if (action === 'reboot') {
       confirmationText = t('reboot_confirmation');
+    } else if (action === 'reload ui' && targetKiosk?.hardware?.checkoutExecution === 'local') {
+      confirmationText = targetKiosk.localController?.readerRecovery === true
+        ? 'Reload the screen and reconnect the card reader? Any unused card session will be cancelled first. An unresolved payment or charger release will keep the reset blocked.'
+        : 'Reload the transaction flow? Reader restart requires the updated kiosk app. An unresolved payment or charger release will keep the reset blocked.';
+    } else if (action === 'recover reader') {
+      confirmationText = 'Reconnect the card reader? Pending payments and dispenser commands must be resolved first.';
+    } else if (action === 'exit app') {
+      confirmationText = 'Exit the kiosk app to Android Home or Settings? An unused card session will be cancelled safely first. Rentals will stop until the app is reopened. Active payments and unresolved charger releases will block exit.';
     } else if (action === 'ngrok connect') {
       confirmationText = t('ngrok_connect_confirmation');
     } else if (action === 'ngrok disconnect') {
@@ -337,9 +345,9 @@ export default function useKioskCommandFlow({
     } else if (action === 'ssh disconnect') {
       confirmationText = t('ssh_disconnect_confirmation');
     } else if (action === 'enable') {
-      confirmationText = t('enable_confirmation');
+      confirmationText = t(targetKiosk?.hardware?.checkoutExecution === 'local' ? 'enable_rentals_confirmation' : 'enable_confirmation');
     } else if (action === 'disable') {
-      confirmationText = t('disable_confirmation');
+      confirmationText = t(targetKiosk?.hardware?.checkoutExecution === 'local' ? 'disable_rentals_confirmation' : 'disable_confirmation');
     } else if (action === 'eject module') {
       confirmationText = `${t('eject_module_confirmation')}?`;
       commandDetailsPayload.slotid = moduleid;

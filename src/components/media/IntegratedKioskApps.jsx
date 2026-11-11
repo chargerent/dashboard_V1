@@ -6,6 +6,7 @@ import {
 } from '@heroicons/react/24/outline';
 
 import KioskAppUpdate from './KioskAppUpdate.jsx';
+import KioskSetupWizard from './KioskSetupWizard.jsx';
 
 import { callFunctionWithAuth } from '../../utils/callableRequest.js';
 import {
@@ -17,12 +18,6 @@ import {
   isPhoneTerminalEnabledConfirmed,
   normalizePhoneDevice,
 } from '../../utils/phoneControl.js';
-
-const KIOSK_MARKETS = [
-  { code: 'US', label: 'US' },
-  { code: 'CA', label: 'Canada' },
-  { code: 'FR', label: 'France' },
-];
 
 function stationIdOf(kiosk) {
   return String(kiosk?.stationid || kiosk?.stationId || '').trim().toUpperCase();
@@ -77,6 +72,7 @@ function KioskAppCard({
   canUpdate,
   onRefresh,
   onStatus,
+  onContinueSetup,
 }) {
   const [stationId, setStationId] = useState(device.stationId || '');
   const [terminalEnabled, setTerminalEnabled] = useState(device.terminal?.enabled === true);
@@ -268,6 +264,10 @@ function KioskAppCard({
         </label>
       )}
       {canUpdate && <KioskAppUpdate device={device} onStatus={onStatus} onRefresh={onRefresh}/>}
+      {device.setup && device.enrollmentId && device.stationId && <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+        <p className="text-xs text-slate-500">{device.setup.hardwareVendor === 'lita' ? 'Lita' : 'Besiter'} · {device.setup.connectionMode === 'direct' ? 'Direct module connection' : 'Remote station control'}{device.setup.paymentTerminal === 'nayax' ? ' · Nayax setup pending' : ''}</p>
+        <button type="button" onClick={() => onContinueSetup(device)} className="rounded-lg bg-violet-100 px-3 py-2 text-xs font-bold text-violet-800 hover:bg-violet-200">Continue guided setup</button>
+      </div>}
     </article>
   );
 }
@@ -277,17 +277,14 @@ export default function IntegratedKioskApps({
   kiosks,
   referenceTime,
   onStatus,
+  initialSearch = '',
 }) {
   const [allDevices, setAllDevices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [now, setNow] = useState(() => Number(referenceTime || Date.now()));
   const [showEnrollment, setShowEnrollment] = useState(false);
-  const [enrollmentMode, setEnrollmentMode] = useState('assigned');
-  const [enrollmentMarket, setEnrollmentMarket] = useState('US');
-  const [enrollmentStationId, setEnrollmentStationId] = useState('');
-  const [enrollment, setEnrollment] = useState(null);
-  const [creatingEnrollment, setCreatingEnrollment] = useState(false);
+  const [setupDevice, setSetupDevice] = useState(null);
 
   const isAdmin = currentUser?.isAdmin === true || currentUser?.role === 'admin' || currentUser?.username === 'chargerent';
   const hasDeviceAccess = isAdmin || currentUser?.features?.phone_control === true;
@@ -328,42 +325,11 @@ export default function IntegratedKioskApps({
   const normalizedKiosks = useMemo(() => [...kiosks]
     .filter((kiosk) => stationIdOf(kiosk))
     .sort((left, right) => stationIdOf(left).localeCompare(stationIdOf(right))), [kiosks]);
-  const integratedDevices = useMemo(() => allDevices.filter(isIntegratedKiosk), [allDevices]);
+  const integratedDevices = useMemo(() => allDevices.filter(isIntegratedKiosk)
+    .filter(device => !initialSearch || device.stationId === initialSearch), [allDevices, initialSearch]);
   const occupiedStationIds = useMemo(() => new Set(
     allDevices.flatMap((device) => [device.stationId, device.assignmentTransition?.toStationId]).filter(Boolean),
   ), [allDevices]);
-  const availableEnrollmentKiosks = useMemo(() => normalizedKiosks.filter((kiosk) => {
-    const stationId = stationIdOf(kiosk);
-    return getPhoneStationCountryCode(stationId) === enrollmentMarket && !occupiedStationIds.has(stationId);
-  }), [enrollmentMarket, normalizedKiosks, occupiedStationIds]);
-
-  useEffect(() => {
-    if (enrollmentMode !== 'assigned') return;
-    if (!availableEnrollmentKiosks.some((kiosk) => stationIdOf(kiosk) === enrollmentStationId)) {
-      setEnrollmentStationId(availableEnrollmentKiosks[0] ? stationIdOf(availableEnrollmentKiosks[0]) : '');
-    }
-  }, [availableEnrollmentKiosks, enrollmentMode, enrollmentStationId]);
-
-  const createEnrollment = async () => {
-    if (creatingEnrollment || (enrollmentMode === 'assigned' && !enrollmentStationId)) return;
-    setCreatingEnrollment(true);
-    setEnrollment(null);
-    onStatus({ state: 'sending', message: 'Creating a production kiosk enrollment code…' });
-    try {
-      const result = await callFunctionWithAuth('phoneControl_createEnrollment', {
-        market: enrollmentMarket,
-        deviceKind: 'integrated_kiosk',
-        stationId: enrollmentMode === 'assigned' ? enrollmentStationId : '',
-      });
-      setEnrollment(result);
-      onStatus({ state: 'success', message: result?.message || 'Kiosk enrollment code created.' });
-    } catch (error) {
-      onStatus({ state: 'error', message: error?.message || 'Could not create the kiosk enrollment code.' });
-    } finally {
-      setCreatingEnrollment(false);
-    }
-  };
-
   if (!hasDeviceAccess) return null;
 
   return (
@@ -377,7 +343,7 @@ export default function IntegratedKioskApps({
             <p className="text-[10px] font-black uppercase tracking-[0.18em] text-violet-600">Production fleet</p>
             <h2 className="mt-1 text-lg font-bold text-slate-900">Live Android kiosk apps</h2>
             <p className="mt-1 max-w-3xl text-sm leading-6 text-slate-600">
-              Enroll the integrated media and Stripe app, assign it to a station, and provision its regional Stripe reader. France and Canada use WisePad 3; US kiosks use Stripe M2.
+              Guided setup connects the Android app to its charging station and payment terminal. Start with the module connection and machine type, then follow the checks.
             </p>
           </div>
         </div>
@@ -393,88 +359,19 @@ export default function IntegratedKioskApps({
           <button
             type="button"
             onClick={() => {
-              setShowEnrollment((current) => !current);
-              setEnrollment(null);
+              setSetupDevice(null);
+              setShowEnrollment(true);
             }}
-            className="inline-flex items-center gap-2 rounded-lg bg-violet-600 px-3 py-2 text-xs font-bold text-white hover:bg-violet-700"
+            disabled={showEnrollment}
+            className="inline-flex items-center gap-2 rounded-lg bg-violet-600 px-3 py-2 text-xs font-bold text-white hover:bg-violet-700 disabled:opacity-50"
           >
             <PlusIcon className="h-4 w-4" />
-            Enroll kiosk app
+            Set up kiosk app
           </button>
         </div>
       </div>
 
-      {showEnrollment && (
-        <div className="mt-5 rounded-xl border border-violet-200 bg-white p-4">
-          <div className="grid gap-3 lg:grid-cols-[auto_auto_minmax(14rem,1fr)_auto] lg:items-end">
-            <label className="block">
-              <span className="mb-1 block text-[10px] font-black uppercase tracking-wider text-slate-500">Enrollment</span>
-              <select
-                value={enrollmentMode}
-                onChange={(event) => {
-                  setEnrollmentMode(event.target.value === 'unassigned' ? 'unassigned' : 'assigned');
-                  setEnrollment(null);
-                }}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-              >
-                <option value="assigned">Assign during enrollment</option>
-                <option value="unassigned">Prepare now, assign later</option>
-              </select>
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-[10px] font-black uppercase tracking-wider text-slate-500">Market</span>
-              <select
-                value={enrollmentMarket}
-                onChange={(event) => {
-                  setEnrollmentMarket(event.target.value);
-                  setEnrollmentStationId('');
-                  setEnrollment(null);
-                }}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-              >
-                {KIOSK_MARKETS.map((market) => <option key={market.code} value={market.code}>{market.label}</option>)}
-              </select>
-            </label>
-            {enrollmentMode === 'assigned' ? (
-              <label className="block min-w-0">
-                <span className="mb-1 block text-[10px] font-black uppercase tracking-wider text-slate-500">Station</span>
-                <select
-                  value={enrollmentStationId}
-                  onChange={(event) => {
-                    setEnrollmentStationId(event.target.value);
-                    setEnrollment(null);
-                  }}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                >
-                  <option value="">Select an available station</option>
-                  {availableEnrollmentKiosks.map((kiosk) => (
-                    <option key={stationIdOf(kiosk)} value={stationIdOf(kiosk)}>{stationLabel(kiosk)}</option>
-                  ))}
-                </select>
-              </label>
-            ) : (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold leading-5 text-amber-900">
-                The app will stay in unassigned {enrollmentMarket} inventory until you select a station below.
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={createEnrollment}
-              disabled={creatingEnrollment || (enrollmentMode === 'assigned' && !enrollmentStationId)}
-              className="rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {creatingEnrollment ? 'Creating…' : 'Create kiosk code'}
-            </button>
-          </div>
-          {enrollment?.enrollmentCode && (
-            <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-center">
-              <p className="text-[10px] font-black uppercase tracking-[0.18em] text-blue-600">Enter this six-digit code once on the kiosk enrollment screen</p>
-              <p className="mt-1 font-mono text-3xl font-black tracking-[0.22em] text-blue-950">{enrollment.enrollmentCode}</p>
-              <p className="mt-1 text-xs text-blue-700">{enrollment.stationId || `${enrollment.market} unassigned inventory`} · expires in 15 minutes</p>
-            </div>
-          )}
-        </div>
-      )}
+      {showEnrollment && <KioskSetupWizard key={setupDevice?.id || 'new'} kiosks={normalizedKiosks} devices={allDevices} initialDevice={setupDevice} isAdmin={isAdmin} onRefresh={loadDevices} onClose={() => setShowEnrollment(false)} onStatus={onStatus}/>}
 
       {loadError && (
         <p className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">{loadError}</p>
@@ -486,7 +383,7 @@ export default function IntegratedKioskApps({
         ) : integratedDevices.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center">
             <p className="text-sm font-bold text-slate-700">No integrated kiosk apps are enrolled yet.</p>
-            <p className="mt-1 text-xs text-slate-500">Install the approved kiosk APK, create a code here, then enter it on the app’s first screen.</p>
+            <p className="mt-1 text-xs text-slate-500">Choose Set up kiosk app to connect a screen and configure its payment terminal.</p>
           </div>
         ) : integratedDevices.map((device) => (
           <KioskAppCard
@@ -499,6 +396,7 @@ export default function IntegratedKioskApps({
               canUseLivePayments={isAdmin}
             onRefresh={loadDevices}
             onStatus={onStatus}
+            onContinueSetup={(device) => {setSetupDevice(device); setShowEnrollment(true);}}
           />
         ))}
       </div>

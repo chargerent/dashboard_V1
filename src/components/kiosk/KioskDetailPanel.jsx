@@ -19,6 +19,9 @@ import { installKioskInteractionDebugCapture, logKioskInteraction } from '../../
 import { resolveKioskUiProfileStatus } from '../../utils/kioskUiProfileStatus';
 import { resolveKioskMediaPlaybackStatus } from '../../utils/kioskMediaPlaybackStatus';
 import { callFunctionWithAuth } from '../../utils/callableRequest';
+import { managedDeviceKind } from '../../utils/kioskManagedDevice.js';
+import { getControllerWifiStatus } from '../../utils/phoneControl.js';
+import KioskCampaignPreview from './KioskCampaignPreview.jsx';
 
 const UI_PROFILE_STATUS_CLASSES = {
     confirmed: 'border-emerald-400/30 bg-emerald-400/15 text-emerald-200',
@@ -140,21 +143,23 @@ const ModuleWifiStatus = ({ moduleId, status }) => {
     const ssid = String(status?.ssid || '').trim();
     const source = String(status?.source || 'unavailable');
     const signalLabel = Number.isFinite(status?.signalDbm) ? `${status.signalDbm} dBm` : '';
-    const sourceLabel = source === 'reported'
-        ? signalLabel || 'Live'
-        : source === 'configured'
-            ? 'Saved'
-            : '—';
+    const isController = source === 'controller';
+    const controllerLabel = status?.stale ? 'Controller · Last reported' : 'Controller';
+    const sourceLabel = isController || source === 'reported'
+        ? signalLabel || (status?.stale ? '—' : 'Live')
+        : source === 'configured' ? 'Saved' : '—';
     const displaySsid = ssid || 'Not reported';
-    const title = source === 'reported'
-        ? `Reported Wi-Fi: ${displaySsid}${signalLabel ? ` (${signalLabel})` : ''}`
-        : source === 'configured'
-            ? `Saved Wi-Fi: ${displaySsid}; no module report yet`
-            : 'Wi-Fi has not been reported';
+    const title = isController
+        ? `Controller Wi-Fi: ${displaySsid} (${sourceLabel})${status.stale ? ' · Last reported' : ''}`
+        : source === 'reported'
+            ? `Reported Wi-Fi: ${displaySsid}${signalLabel ? ` (${signalLabel})` : ''}`
+            : source === 'configured'
+                ? `Saved Wi-Fi: ${displaySsid}; no module report yet`
+                : 'Wi-Fi has not been reported';
 
     return (
         <div
-            className="mt-1 flex min-w-0 items-center gap-1.5 rounded-md bg-sky-50 px-1.5 py-1 text-[10px] text-sky-800"
+            className={`mt-1 flex min-w-0 items-center gap-1.5 rounded-md bg-sky-50 px-1.5 py-1 text-[10px] text-sky-800 ${isController ? 'flex-wrap' : ''}`}
             title={title}
             aria-label={`${moduleId} ${title}`}
             data-kiosk-module-wifi={moduleId}
@@ -167,6 +172,7 @@ const ModuleWifiStatus = ({ moduleId, status }) => {
             <span className="shrink-0 font-semibold">Wi-Fi</span>
             <span className="min-w-0 flex-1 truncate font-mono font-semibold">{displaySsid}</span>
             <span className="shrink-0 text-[9px] font-semibold text-sky-600">{sourceLabel}</span>
+            {isController && <span className="w-full text-[9px] font-semibold text-sky-600">{controllerLabel}</span>}
         </div>
     );
 };
@@ -184,8 +190,9 @@ const resolvePlaylistAssetKind = (asset) => {
 };
 
 // --- Main Detail Panel Component ---
-function KioskDetailPanel({ kiosk, isVisible, onSlotClick, onLockSlot, pendingSlots, ejectingSlots, failedEjectSlots, lockingSlots, t, onCommand, onNavigateToChargers, serverUiVersion, serverFlowVersion, clientInfo, mockNow }) {
+function KioskDetailPanel({ kiosk, managedDevice, isVisible, onSlotClick, onLockSlot, pendingSlots, ejectingSlots, failedEjectSlots, lockingSlots, t, onCommand, onNavigateToChargers, serverUiVersion, serverFlowVersion, clientInfo, mockNow }) {
     const [mountedAt] = useState(() => Date.now());
+    const [inventoryNow, setInventoryNow] = useState(() => Date.now());
     const [selectedModuleId, setSelectedModuleId] = useState(() => String(kiosk.modules?.[0]?.id || ''));
     const [v1MediaAssignment, setV1MediaAssignment] = useState(null);
     const [v1MediaLoadState, setV1MediaLoadState] = useState('idle');
@@ -193,6 +200,10 @@ function KioskDetailPanel({ kiosk, isVisible, onSlotClick, onLockSlot, pendingSl
     const isOnline = isKioskOnline(kiosk, mockNow);
     const isV2Kiosk = isNewSchemaKiosk(kiosk);
     const stationId = kiosk.stationid;
+    const controllerWifi = useMemo(
+        () => getControllerWifiStatus(managedDevice, stationId, mockNow),
+        [managedDevice, stationId, mockNow],
+    );
     const hardwareType = String(kiosk.hardware?.type || '').trim().toUpperCase();
     const isCK50Kiosk = hardwareType === 'CK50';
     const hasAnyCommands = Object.values(clientInfo.commands).some(v => v === true) || clientInfo.features.rentals;
@@ -202,6 +213,14 @@ function KioskDetailPanel({ kiosk, isVisible, onSlotClick, onLockSlot, pendingSl
     const chargeReadyThreshold = getKioskPowerThreshold(kiosk);
     const mockNowMs = mockNow instanceof Date ? mockNow.getTime() : Number(mockNow);
     const chargeTimeoutNow = Number.isFinite(mockNowMs) ? mockNowMs : mountedAt;
+    // Inventory can arrive between the dashboard's reference-clock ticks.
+    useEffect(() => {
+        if (!isVisible || hardwareType !== 'CTF7') return undefined;
+        const updateInventoryClock = () => setInventoryNow(Date.now());
+        updateInventoryClock();
+        const timer = window.setInterval(updateInventoryClock, 1000);
+        return () => window.clearInterval(timer);
+    }, [isVisible, hardwareType, kiosk.modules]);
     const isUiMode = String(kiosk.ui?.mode || '').trim().toUpperCase() === 'UI';
     const displayedStateLabel = isUiMode ? 'UI State' : 'Terminal State';
     const displayedState = isUiMode
@@ -355,7 +374,7 @@ function KioskDetailPanel({ kiosk, isVisible, onSlotClick, onLockSlot, pendingSl
                     return {
                         moduleId,
                         moduleOnline: isModuleOnline(module, mockNow),
-                        wifiStatus: resolveModuleWifiStatus(kiosk, moduleId),
+                        wifiStatus: resolveModuleWifiStatus(kiosk, moduleId, controllerWifi),
                         firmwareLabel: `FW ${firmwareVersion}`,
                         fotaVersionLabel: fotaVersion.label,
                         fotaVersionTitle: fotaVersion.title,
@@ -364,7 +383,7 @@ function KioskDetailPanel({ kiosk, isVisible, onSlotClick, onLockSlot, pendingSl
                 })
                 .filter((entry) => entry.moduleId)
             : []
-    ), [formatFotaVersion, hardwareType, kiosk, mockNow, orderedModules, t]);
+    ), [controllerWifi, formatFotaVersion, hardwareType, kiosk, mockNow, orderedModules, t]);
     const moduleIds = useMemo(() => (
         moduleEntries.map((entry) => entry.moduleId)
     ), [moduleEntries]);
@@ -438,7 +457,7 @@ function KioskDetailPanel({ kiosk, isVisible, onSlotClick, onLockSlot, pendingSl
     }, [kiosk.stationid, onCommand]);
     const renderModuleQuickActions = (moduleId) => {
         const module = orderedModules.find((entry) => entry.id === moduleId);
-        const ctf7Reason = hardwareType === 'CTF7' ? ctf7EjectDisabledReason(module, chargeTimeoutNow) : '';
+        const ctf7Reason = hardwareType === 'CTF7' ? ctf7EjectDisabledReason(module, inventoryNow) : '';
         const actions = [
             {
                 action: 'reboot module',
@@ -530,7 +549,7 @@ function KioskDetailPanel({ kiosk, isVisible, onSlotClick, onLockSlot, pendingSl
                     key: `${module?.id || 'module'}-${index}`,
                     moduleId,
                     moduleOnline: isModuleOnline(module, mockNow),
-                    wifiStatus: resolveModuleWifiStatus(kiosk, moduleId),
+                    wifiStatus: resolveModuleWifiStatus(kiosk, moduleId, controllerWifi),
                     updateLabel: t('update_module'),
                     firmwareLabel: `FW ${formatModuleFirmwareVersion(
                         module?.softwareVersion,
@@ -545,7 +564,7 @@ function KioskDetailPanel({ kiosk, isVisible, onSlotClick, onLockSlot, pendingSl
                 };
             })
             : []
-    ), [chargeReadyThreshold, formatChargeRate, formatEtaToReady, formatFotaVersion, kiosk, mockNow, orderedModules, t]);
+    ), [chargeReadyThreshold, controllerWifi, formatChargeRate, formatEtaToReady, formatFotaVersion, kiosk, mockNow, orderedModules, t]);
     const showLegacySideIndicators = !kiosk.isNewSchema;
 
     const ejectingSet = useMemo(
@@ -746,7 +765,7 @@ function KioskDetailPanel({ kiosk, isVisible, onSlotClick, onLockSlot, pendingSl
         const lockAction = allLocked ? 'unlock module' : 'lock module';
         const lockLabel = allLocked ? 'Unlock module' : 'Lock module';
         const ejectLabel = t('eject_all_from_module');
-        const ejectDisabledReason = !moduleOnline ? 'Module offline' : ctf7EjectDisabledReason(module, chargeTimeoutNow);
+        const ejectDisabledReason = !moduleOnline ? 'Module offline' : ctf7EjectDisabledReason(module, inventoryNow);
         const buttonClass = 'p-1 flex-1 rounded flex justify-center items-center disabled:cursor-not-allowed disabled:text-gray-300 disabled:hover:bg-transparent';
 
         return (
@@ -1050,7 +1069,7 @@ function KioskDetailPanel({ kiosk, isVisible, onSlotClick, onLockSlot, pendingSl
                                 fotaVersionTitle: 'No FOTA version reported',
                                 avgChargeRate: '--',
                                 etaToReady: '--',
-                                wifiStatus: { ssid: '', source: 'unavailable', signalDbm: null },
+                                wifiStatus: controllerWifi || { ssid: '', source: 'unavailable', signalDbm: null },
                             }]).map((module, moduleIndex) => {
                                 const isSelected = !hasMultipleModules || moduleIdsMatch(module.moduleId, selectedModule?.id);
                                 return (
@@ -1221,7 +1240,7 @@ function KioskDetailPanel({ kiosk, isVisible, onSlotClick, onLockSlot, pendingSl
         const fanModule = hardwareType === 'CTF7';
         const moduleOnline = fanModule ? module.connected === true && isModuleOnline(module, mockNow) : isOnline;
         const ejectDisabledReason = !canEject ? 'permission' : !moduleOnline ? 'offline' : fanModule
-            ? ctf7EjectDisabledReason(module, chargeTimeoutNow) || (!hasCharger ? 'CTF7 requires a reported charger serial' : '') : '';
+            ? ctf7EjectDisabledReason(module, inventoryNow) || (!hasCharger ? 'CTF7 requires a reported charger serial' : '') : '';
         const lockDisabledReason = !moduleOnline ? 'offline' : '';
 
         return (
@@ -1337,19 +1356,19 @@ function KioskDetailPanel({ kiosk, isVisible, onSlotClick, onLockSlot, pendingSl
     };
 
     const renderCompactGroupCard = (slotsByPosition, groupIndex, slotOrder = slotOrderInCompactGroup) => (
-        <div key={groupIndex} className="bg-white p-1 rounded-lg shadow-inner">
+        <div key={groupIndex} data-kiosk-slot-group={groupIndex} className="bg-white p-1 rounded-lg shadow-inner">
             <div className="grid grid-cols-2 gap-1">
                 {slotOrder.map((slotOffset, index) => {
-                    const position = groupIndex * 4 + slotOffset + 1;
+                    const position = groupIndex * slotOrder.length + slotOffset + 1;
                     return renderCompactGridSlot(slotsByPosition.get(position), `${groupIndex}-${index}`);
                 })}
             </div>
         </div>
     );
 
-    const renderCompactTower = (minimumGroups) => {
+    const renderCompactTower = (minimumGroups, slotOrder = slotOrderInCompactGroup) => {
         const { slotsByPosition, maxPosition } = buildCompactSlotMap(visibleModules);
-        const groupCount = Math.max(minimumGroups, Math.ceil(maxPosition / 4) || 0);
+        const groupCount = Math.max(minimumGroups, Math.ceil(maxPosition / slotOrder.length) || 0);
 
         return (
             <div className="p-2 flex flex-col items-center max-h-[60vh] md:max-h-none overflow-y-auto">
@@ -1358,7 +1377,7 @@ function KioskDetailPanel({ kiosk, isVisible, onSlotClick, onLockSlot, pendingSl
 
                     <div className="flex flex-col gap-2">
                         {Array.from({ length: groupCount }, (_, groupIndex) => (
-                            renderCompactGroupCard(slotsByPosition, groupIndex)
+                            renderCompactGroupCard(slotsByPosition, groupIndex, slotOrder)
                         ))}
                     </div>
                 </div>
@@ -1457,6 +1476,10 @@ function KioskDetailPanel({ kiosk, isVisible, onSlotClick, onLockSlot, pendingSl
     const renderAssignedMediaScreen = () => {
         if (!isVisible) {
             return null;
+        }
+
+        if (managedDeviceKind(managedDevice) === 'integrated_kiosk') {
+            return <KioskCampaignPreview stationId={stationId}/>;
         }
 
         if (isCK50Kiosk && v1MediaLoadState === 'loading') {
@@ -1798,7 +1821,9 @@ function KioskDetailPanel({ kiosk, isVisible, onSlotClick, onLockSlot, pendingSl
             case 'CT8':
                 return renderCT8();
             case 'CT12':
-                return renderCompactTower(3);
+                // CTS12 has two groups of six slots, ordered left to right by row.
+                // Keep the reported module/slot identity for eject and lock actions.
+                return renderCompactTower(2, [0, 1, 2, 3, 4, 5]);
             case 'CT10':
                 return renderCT10();
             case 'CK20':

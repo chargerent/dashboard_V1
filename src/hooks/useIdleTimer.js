@@ -1,5 +1,5 @@
-// src/hooks/useIdleTimer.js
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { getDashboardSession, updateDashboardActivity } from '../utils/dashboardSession';
 
 const NOOP = () => {};
 
@@ -9,88 +9,105 @@ export const useIdleTimer = ({
     idleTimeout = 600000,
     promptTimeout,
     warningTimeout,
+    userId = '',
+    enabled = true,
 }) => {
     const resolvedPromptTimeout = Number(promptTimeout ?? warningTimeout ?? 60000);
     const safePromptTimeout = Number.isFinite(resolvedPromptTimeout) && resolvedPromptTimeout > 0
         ? resolvedPromptTimeout
         : 60000;
     const [showWarning, setShowWarning] = useState(false);
-    const [countdown, setCountdown] = useState(safePromptTimeout / 1000);
-
-    const idleTimer = useRef(null);
-    const logoutTimer = useRef(null);
-    const countdownTimer = useRef(null);
+    const [countdown, setCountdown] = useState(Math.ceil(safePromptTimeout / 1000));
+    const timer = useRef(null);
+    const localActivity = useRef(0);
+    const lastActivityReset = useRef(0);
+    const warned = useRef(false);
+    const expired = useRef(false);
     const onIdleRef = useRef(onIdle);
     const onLogoutRef = useRef(onLogout);
-    const warningVisibleRef = useRef(showWarning);
-    const lastActivityResetRef = useRef(0);
 
     useEffect(() => {
         onIdleRef.current = onIdle;
         onLogoutRef.current = onLogout;
     }, [onIdle, onLogout]);
 
+    const syncDeadline = useCallback(function checkDeadline() {
+        clearTimeout(timer.current);
+        if (!enabled || expired.current) return;
+        const now = Date.now();
+        const lastActivityAt = userId ? getDashboardSession(userId)?.lastActivityAt : localActivity.current;
+        const remaining = lastActivityAt == null || lastActivityAt > now
+            ? 0 : lastActivityAt + idleTimeout + safePromptTimeout - now;
+        if (remaining <= 0) {
+            expired.current = true;
+            setShowWarning(false);
+            onLogoutRef.current();
+            return;
+        }
+        const warning = remaining <= safePromptTimeout;
+        setShowWarning(previous => previous === warning ? previous : warning);
+        setCountdown(previous => {
+            const next = Math.ceil(Math.min(remaining, safePromptTimeout) / 1000);
+            return previous === next ? previous : next;
+        });
+        if (warning && !warned.current) onIdleRef.current();
+        warned.current = warning;
+        timer.current = setTimeout(checkDeadline, warning ? Math.min(1000, remaining) : remaining - safePromptTimeout);
+    }, [enabled, userId, idleTimeout, safePromptTimeout]);
+
+    const handleActivity = useCallback(() => {
+        if (!enabled || expired.current) return;
+        const now = Date.now();
+        const lastActivityAt = userId ? getDashboardSession(userId)?.lastActivityAt : localActivity.current;
+        // Returning to an expired tab must expire the session before accepting new activity.
+        if (lastActivityAt == null || lastActivityAt > now ||
+            now - lastActivityAt >= idleTimeout + safePromptTimeout) {
+            syncDeadline();
+            return;
+        }
+        if (!warned.current && now - lastActivityReset.current < 1000) return;
+        lastActivityReset.current = now;
+        if (userId) {
+            if (!updateDashboardActivity(userId, now)) {
+                syncDeadline();
+                return;
+            }
+        } else {
+            localActivity.current = now;
+        }
+        syncDeadline();
+    }, [enabled, userId, idleTimeout, safePromptTimeout, syncDeadline]);
+
     useEffect(() => {
-        warningVisibleRef.current = showWarning;
-    }, [showWarning]);
+        clearTimeout(timer.current);
+        warned.current = false;
+        expired.current = false;
+        lastActivityReset.current = 0;
+        setShowWarning(false);
+        setCountdown(Math.ceil(safePromptTimeout / 1000));
+        if (!enabled) return;
+        if (!userId) localActivity.current = Date.now();
 
-    const reset = useCallback(() => {
-        // Clear all existing timers
-        clearTimeout(idleTimer.current);
-        clearTimeout(logoutTimer.current);
-        
-        // Reset state
-        setShowWarning(previous => previous ? false : previous);
-        setCountdown(previous => previous === Math.ceil(safePromptTimeout / 1000)
-            ? previous
-            : Math.ceil(safePromptTimeout / 1000));
-        
-        // Start the main idle timer
-        idleTimer.current = setTimeout(() => {
-            setShowWarning(true);
-            onIdleRef.current();
-        }, idleTimeout);
-    }, [idleTimeout, safePromptTimeout]);
-
-    const handleStay = useCallback(() => {
-        reset();
-    }, [reset]);
-
-    // Set up event listeners for user activity
-    useEffect(() => {
         const activityEvents = ['mousemove', 'mousedown', 'keydown', 'scroll', 'touchstart'];
-        const handleActivity = () => {
-            const now = Date.now();
-            if (!warningVisibleRef.current && now - lastActivityResetRef.current < 1_000) return;
-            lastActivityResetRef.current = now;
-            reset();
+        const checkVisibility = () => {
+            if (document.visibilityState === 'visible') syncDeadline();
         };
-        activityEvents.forEach(event => window.addEventListener(event, handleActivity, { passive: true }));
-        reset(); // Initial setup
+        activityEvents.forEach(event => window.addEventListener(event, handleActivity, {passive: true}));
+        window.addEventListener('focus', syncDeadline);
+        window.addEventListener('pageshow', syncDeadline);
+        window.addEventListener('storage', syncDeadline);
+        document.addEventListener('visibilitychange', checkVisibility);
+        syncDeadline();
 
         return () => {
             activityEvents.forEach(event => window.removeEventListener(event, handleActivity));
-            clearTimeout(idleTimer.current);
-            clearTimeout(logoutTimer.current);
-            clearInterval(countdownTimer.current);
+            window.removeEventListener('focus', syncDeadline);
+            window.removeEventListener('pageshow', syncDeadline);
+            window.removeEventListener('storage', syncDeadline);
+            document.removeEventListener('visibilitychange', checkVisibility);
+            clearTimeout(timer.current);
         };
-    }, [reset]);
+    }, [enabled, userId, safePromptTimeout, handleActivity, syncDeadline]);
 
-    // Countdown timer when warning is shown
-    useEffect(() => {
-        if (showWarning) {
-            const deadline = Date.now() + safePromptTimeout;
-            setCountdown(Math.ceil(safePromptTimeout / 1000));
-            countdownTimer.current = setInterval(() => {
-                setCountdown(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
-            }, 1_000);
-            logoutTimer.current = setTimeout(() => onLogoutRef.current(), safePromptTimeout);
-        }
-        return () => {
-            clearTimeout(logoutTimer.current);
-            clearInterval(countdownTimer.current);
-        };
-    }, [showWarning, safePromptTimeout]);
-
-    return { showWarning, handleStay, countdown };
+    return {showWarning, handleStay: handleActivity, countdown};
 };

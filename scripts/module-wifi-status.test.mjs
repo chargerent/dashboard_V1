@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { normalizeKioskData, resolveModuleWifiStatus } from '../src/utils/helpers.js';
+import { getControllerWifiStatus, normalizePhoneDevice } from '../src/utils/phoneControl.js';
 
 const module1 = '864253060991981';
 const module2 = '864253060998853';
@@ -70,5 +71,43 @@ assert.deepEqual(resolveModuleWifiStatus({}, 'unreported-module'), {
     reportedAt: null,
     matchesConfiguredSsid: null,
 });
+
+const reportedAt = Date.parse('2026-11-06T00:36:28.866Z');
+const controller = normalizePhoneDevice({
+    stationId: 'US6000',
+    lastSeenAt: reportedAt,
+    inventoryAt: reportedAt,
+    inventory: {
+        deviceKind: 'media_kiosk',
+        agentStationId: 'US6000',
+        wifiConnected: true,
+        wifiSsid: 'PNP',
+        wifiRssiDbm: -70,
+    },
+}, 'test-controller');
+const controllerWifi = getControllerWifiStatus(controller, 'US6000', new Date(reportedAt + 30_000));
+assert.deepEqual(resolveModuleWifiStatus({ wifi: { name: 'SavedNetwork' } }, 'module1', controllerWifi), {
+    ssid: 'PNP',
+    source: 'controller',
+    signalDbm: -70,
+    reportedAt,
+    stale: false,
+});
+assert.equal(resolveModuleWifiStatus(normalized, module1, controllerWifi).source, 'reported');
+assert.equal(getControllerWifiStatus(controller, 'US6000', reportedAt + 120_000).stale, true);
+assert.equal(getControllerWifiStatus(controller, 'US6001', reportedAt), null);
+assert.equal(getControllerWifiStatus({
+    ...controller,
+    inventory: { ...controller.inventory, agentStationId: 'US6001' },
+}, 'US6000', reportedAt), null);
+assert.equal(getControllerWifiStatus({
+    ...controller,
+    inventory: { ...controller.inventory, wifiConnected: false },
+}, 'US6000', reportedAt), null);
+assert.equal(getControllerWifiStatus({
+    ...controller,
+    deviceKind: 'managed_phone',
+    inventory: { ...controller.inventory, deviceKind: 'managed_phone' },
+}, 'US6000', reportedAt), null);
 
 console.log('module Wi-Fi status tests passed');

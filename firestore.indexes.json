@@ -293,6 +293,38 @@
           "order": "ASCENDING"
         }
       ]
+    },
+    {
+      "collectionGroup": "rentals",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "guestPhone",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "rentalTime",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "rentals",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "rentalStationid",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "guestPhone",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "rentalTime",
+          "order": "DESCENDING"
+        }
+      ]
     }
   ],
   "fieldOverrides": []

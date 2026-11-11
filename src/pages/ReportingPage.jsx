@@ -12,6 +12,7 @@ import { db } from '../firebase-config';
 import { collection, query, where, getDocs } from 'firebase/firestore';
 import { isNewSchemaKiosk } from '../utils/helpers';
 import { isRentalIncludedInReport } from '../utils/reportingRentalEligibility';
+import { stationRentalScopes } from '../utils/clientStationWorkspace';
 import DashboardPageActions from '../components/UI/DashboardPageActions.jsx';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, PointElement, LineElement, Title, Tooltip, Legend, ArcElement, ChartDataLabels);
@@ -64,7 +65,7 @@ function adjustChartValue(dataArray, index, delta) {
     return newData;
 }
 
-const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToAnalytics, onLogout, t, rentalData, allStationsData, clientInfo, userMode = false }) => {
+const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToAnalytics, onLogout, t, allStationsData, clientInfo, userMode = false }) => {
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
@@ -84,6 +85,8 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
     const [timeSeriesInterval, setTimeSeriesInterval] = useState('monthly'); // 'daily' or 'monthly'
     const [fetchedRentalData, setFetchedRentalData] = useState(null);
     const [isFetchingRentals, setIsFetchingRentals] = useState(false);
+    const [rentalsError, setRentalsError] = useState('');
+    const [rentalsRequestVersion, setRentalsRequestVersion] = useState(0);
     const [timeSeriesOverrides, setTimeSeriesOverrides] = useState(null);
     const [kioskOverrides, setKioskOverrides] = useState(null);
     const [kioskLabelOverrides, setKioskLabelOverrides] = useState(null);
@@ -101,6 +104,10 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
         new Date(endDate).setHours(23, 59, 59, 999) >= new Date(startDate).setHours(0, 0, 0, 0)
     );
     const reportReady = hasKioskSelection && hasValidDateRange;
+    const reportError = uploadedRentalData ? '' : rentalsError;
+    const reportIsLoading = reportReady && !uploadedRentalData && !reportError &&
+        (isFetchingRentals || fetchedRentalData === null);
+    const reportHasData = reportReady && !reportIsLoading && !reportError;
     const reportGateMessage = !hasLocationSelection
         ? 'Select at least one location to unlock kiosks.'
         : !hasKioskSelection
@@ -110,11 +117,31 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
                 : !hasValidDateRange
                     ? 'End date must be on or after the start date.'
                     : '';
+    const rentalScopeKey = useMemo(() => JSON.stringify(stationRentalScopes(
+        selectedKiosks,
+        allStationsData || [],
+        clientInfo
+    )), [
+        selectedKiosks,
+        allStationsData,
+        clientInfo?.isAdmin,
+        clientInfo?.partner,
+        clientInfo?.role,
+    ]);
+    // Authorization reads kioskAccess for each station; keep every query within
+    // Firestore's ten-document security-rule access limit.
+    const selectedRentalScopes = useMemo(() => JSON.parse(rentalScopeKey).flatMap(scope => (
+        Array.from({length: Math.ceil(scope.stationIds.length / 10)}, (_, index) => ({
+            since: scope.since,
+            stationIds: scope.stationIds.slice(index * 10, index * 10 + 10),
+        }))
+    )), [rentalScopeKey]);
 
     const clearDateSelection = () => {
         setStartDate(null);
         setEndDate(null);
         setFetchedRentalData(null);
+        setRentalsError('');
     };
 
     const handleCountryChange = (country) => {
@@ -162,6 +189,7 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
         setReportPreparedFor(userMode ? (clientInfo?.username || '') : '');
         setUploadedRentalData(null);
         setFetchedRentalData(null);
+        setRentalsError('');
     };
 
     const setLastMonth = () => {
@@ -189,13 +217,17 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
     }, [canFilterKioskVersions]);
 
     // Fetch rental data from Firestore for the selected date range.
-    // The App.jsx rentalData is limited to 30 days; this allows arbitrary historical reporting.
+    // Scope the query before reading: client rules reject a cross-client date-only query.
     useEffect(() => {
-        if (uploadedRentalData) return; // Uploaded file takes priority
+        if (uploadedRentalData) {
+            setIsFetchingRentals(false);
+            return undefined; // Uploaded file takes priority
+        }
         if (!reportReady) {
             setFetchedRentalData(null);
+            setRentalsError('');
             setIsFetchingRentals(false);
-            return;
+            return undefined;
         }
 
         const start = new Date(startDate);
@@ -203,24 +235,49 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
         const end = new Date(endDate);
         end.setHours(23, 59, 59, 999);
 
+        let requestIsCurrent = true;
+        setFetchedRentalData(null);
+        setRentalsError('');
         setIsFetchingRentals(true);
-        const rentalQuery = query(
-            collection(db, 'rentals'),
-            where('rentalTime', '>=', start.toISOString()),
-            where('rentalTime', '<=', end.toISOString())
-        );
+        const rentalsCollection = collection(db, 'rentals');
+        const startIso = start.toISOString();
+        const rentalQueries = selectedRentalScopes.map(({ stationIds, since }) => {
+            const queryStart = since > startIso ? since : startIso;
+            return query(
+                rentalsCollection,
+                stationIds.length === 1
+                    ? where('rentalStationid', '==', stationIds[0])
+                    : where('rentalStationid', 'in', stationIds),
+                where('rentalTime', '>=', queryStart),
+                where('rentalTime', '<=', end.toISOString())
+            );
+        });
 
-        getDocs(rentalQuery)
-            .then(snapshot => {
-                const rentals = snapshot.docs.map(doc => ({ rawid: doc.id, ...doc.data() }));
-                setFetchedRentalData(rentals);
+        Promise.all(rentalQueries.map(rentalQuery => getDocs(rentalQuery)))
+            .then(snapshots => {
+                if (!requestIsCurrent) return;
+                const rentalsById = new Map();
+                snapshots.forEach(snapshot => {
+                    snapshot.docs.forEach(doc => {
+                        rentalsById.set(doc.id, { rawid: doc.id, ...doc.data() });
+                    });
+                });
+                setFetchedRentalData(Array.from(rentalsById.values()));
             })
             .catch(err => {
+                if (!requestIsCurrent) return;
                 console.error('[ReportingPage] Failed to fetch rentals:', err);
                 setFetchedRentalData(null);
+                setRentalsError('The report could not be loaded. Please retry. If this continues, contact Chargerent support.');
             })
-            .finally(() => setIsFetchingRentals(false));
-    }, [startDate, endDate, uploadedRentalData, reportReady]);
+            .finally(() => {
+                if (requestIsCurrent) setIsFetchingRentals(false);
+            });
+
+        return () => {
+            requestIsCurrent = false;
+        };
+    }, [startDate, endDate, uploadedRentalData, reportReady, selectedRentalScopes, rentalsRequestVersion]);
 
     const clientKiosks = useMemo(() => {
         if (uploadedRentalData) {
@@ -331,7 +388,7 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
         new Set(selectedLocations.map(normalizeReportLocation).filter(Boolean))
     ), [selectedLocations]);
 
-    const activeRentalData = uploadedRentalData || fetchedRentalData || rentalData;
+    const activeRentalData = uploadedRentalData || fetchedRentalData || [];
 
     const filteredRentals = useMemo(() => {
         const start = startDate ? new Date(startDate) : null;
@@ -563,7 +620,7 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
     }, [rentalsByKiosk, kioskOverrides, kioskLabelOverrides]);
 
     const handleExportToPdf = () => {
-        if (!reportReady) return;
+        if (!reportHasData) return;
         setIsExporting(true);
         const input = chartsRef.current;
 
@@ -663,7 +720,7 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
                     </div>
                     <div className="flex items-center gap-4">
                         {!userMode && (
-                            <button onClick={() => reportReady && onNavigateToAnalytics(filteredRentals)} disabled={!reportReady} className="hidden sm:inline-flex items-center justify-center p-2 rounded-md bg-indigo-100 text-indigo-700 hover:bg-indigo-200 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed" title={t('station_analytics')}>
+                            <button onClick={() => reportHasData && onNavigateToAnalytics(filteredRentals)} disabled={!reportHasData} className="hidden sm:inline-flex items-center justify-center p-2 rounded-md bg-indigo-100 text-indigo-700 hover:bg-indigo-200 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed" title={t('station_analytics')}>
                                 <ChartBarIcon className="h-6 w-6" />
                             </button>
                         )}
@@ -692,7 +749,7 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
                                 )}
                             </div>
                         )}
-                        <button onClick={handleExportToPdf} disabled={isExporting || !reportReady} className="bg-blue-600 text-white font-semibold py-2 px-4 rounded-md hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center gap-2">
+                        <button onClick={handleExportToPdf} disabled={isExporting || !reportHasData} className="bg-blue-600 text-white font-semibold py-2 px-4 rounded-md hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center gap-2">
                             <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
                             {isExporting ? t('exporting') : t('export_pdf')}
                         </button>
@@ -791,7 +848,9 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
                                 <p className="text-sm text-gray-600">{t('total_rentals')}</p>
                                 {!reportReady ? (
                                     <p className="text-sm text-gray-500 mt-2">{reportGateMessage}</p>
-                                ) : isFetchingRentals ? (
+                                ) : reportError ? (
+                                    <p className="text-sm text-red-700 mt-2">Report unavailable</p>
+                                ) : reportIsLoading ? (
                                     <p className="text-sm text-gray-500 mt-2">Loading...</p>
                                 ) : userMode ? (
                                     <p className="text-2xl font-bold text-gray-700 mt-1">{originalTotalRentals}</p>
@@ -812,10 +871,13 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
                     </div>
                 </div>
 
-                {!reportReady ? (
-                    <div className="bg-white p-6 rounded-lg shadow-md text-center">
+                {!reportHasData ? (
+                    <div className="bg-white p-6 rounded-lg shadow-md text-center" role={reportError ? 'alert' : 'status'}>
                         <h3 className="text-lg font-bold text-gray-800 mb-2">{t('rental_summary')}</h3>
-                        <p className="text-sm text-gray-500">{reportGateMessage}</p>
+                        <p className={`text-sm ${reportError ? 'text-red-700' : 'text-gray-500'}`}>
+                            {reportError || (reportIsLoading ? 'Loading report...' : reportGateMessage)}
+                        </p>
+                        {reportError && <button type="button" onClick={() => setRentalsRequestVersion(version => version + 1)} className="mt-3 rounded-md bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-700">Retry report</button>}
                     </div>
                 ) : (
                 <div ref={chartsRef} className="bg-white p-6 rounded-lg shadow-md">
@@ -979,7 +1041,7 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
                 </div>
                 )}
 
-                {reportReady && <div className="bg-white p-4 rounded-lg shadow-md mt-8">
+                {reportHasData && <div className="bg-white p-4 rounded-lg shadow-md mt-8">
                     <h3 className="font-semibold mb-4">{t('raw_rental_data')}</h3>
                     <div className="max-h-96 overflow-y-auto">
                         <table className="min-w-full divide-y divide-gray-200 text-sm">

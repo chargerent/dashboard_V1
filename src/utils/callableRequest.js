@@ -1,6 +1,11 @@
 import { app, auth, FUNCTIONS_REGION } from '../firebase-config';
 
 const HTTP_FUNCTION_NAME_MAP = {
+  librarySierra_settings: 'librarySierra_httpSettings',
+  rentals_stripeRefund: 'rentals_httpStripeRefund',
+  rentalSms_getClientPolicy: 'rentalSms_httpGetClientPolicy',
+  rentalSms_saveClientPolicy: 'rentalSms_httpSaveClientPolicy',
+  rentalSms_requestReminder: 'rentalSms_httpRequestReminder',
   kiosk_provisionLocalStation: 'kiosk_httpProvisionLocalStation',
   kiosk_localStationCommand: 'kiosk_httpLocalStationCommand',
   kiosk_localStationCommandStatus: 'kiosk_httpLocalStationCommandStatus',
@@ -27,6 +32,11 @@ const HTTP_FUNCTION_NAME_MAP = {
   accounting_createDraftInvoice: 'accounting_httpCreateDraftInvoice',
   auth_trackAttempt: 'auth_httpTrackAttempt',
   auth_syncOwnClaims: 'auth_httpSyncOwnClaims',
+  kiosk_getClientStation: 'kiosk_httpGetClientStation',
+  kiosk_getClientSettings: 'kiosk_httpGetClientSettings',
+  kiosk_saveClientSettings: 'kiosk_httpSaveClientSettings',
+  kiosk_saveStationPricing: 'kiosk_httpSaveStationPricing',
+  kiosk_assignClient: 'kiosk_httpAssignClient',
   kiosk_updateSection: 'kiosk_httpUpdateSection',
   kiosk_updateSlotLock: 'kiosk_httpUpdateSlotLock',
   kiosk_ctf7Command: 'kiosk_httpCtf7Command',

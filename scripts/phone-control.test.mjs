@@ -61,6 +61,7 @@ const integratedKioskAppsSource = readFileSync(
   new URL('../src/components/media/IntegratedKioskApps.jsx', import.meta.url),
   'utf8',
 );
+const kioskSetupWizardSource = readFileSync(new URL('../src/components/media/KioskSetupWizard.jsx', import.meta.url), 'utf8');
 
 test('separates Chargerent app enrollment from Besiter media management', () => {
   assert.doesNotMatch(mediaPageSource, /IntegratedKioskApps/);
@@ -81,7 +82,8 @@ test('separates Chargerent app enrollment from Besiter media management', () => 
   assert.match(integratedMediaStudioSource, /presentation-only preview/);
   assert.match(integratedKioskAppsSource, /phoneControl_listDevices/);
   assert.match(integratedKioskAppsSource, /filter\(isIntegratedKiosk\)/);
-  assert.match(integratedKioskAppsSource, /deviceKind: 'integrated_kiosk'/);
+  assert.match(integratedKioskAppsSource, /<KioskSetupWizard/);
+  assert.match(kioskSetupWizardSource, /deviceKind: 'integrated_kiosk'/);
   assert.match(integratedKioskAppsSource, /phoneControl_assignDevice/);
   assert.match(integratedKioskAppsSource, /Live — real charges/);
   assert.match(integratedKioskAppsSource, /stripeMode,/);
@@ -97,10 +99,10 @@ test('separates Chargerent app enrollment from Besiter media management', () => 
 
 test('empty device selection and malformed inventory records do not crash the page', () => {
   assert.equal(isIntegratedKiosk(null), false);
-  assert.equal(phoneDeviceTypeLabel(null), 'Managed phone');
+  assert.equal(phoneDeviceTypeLabel(null), 'Managed device');
   const emptyDevice = normalizePhoneDevice(null);
   assert.equal(emptyDevice.id, '');
-  assert.equal(emptyDevice.deviceKind, 'managed_phone');
+  assert.equal(emptyDevice.deviceKind, 'unknown');
   assert.deepEqual(emptyDevice.raw, {});
 });
 
@@ -418,8 +420,9 @@ test('feeds Agent battery telemetry into the clickable kiosk-card phone status',
   );
   assert.match(appSource, /phoneControl_listDevices/);
   assert.match(appSource, /setAssignedPhoneDevicesByStationId/);
-  assert.match(dashboardSource, /phoneDevice=\{assignedPhoneDevicesByStationId\.get/);
-  assert.match(kioskPanelSource, /data-phone-power-state=\{phonePowerState\}/);
+  assert.match(dashboardSource, /resolveKioskManagedDevice/);
+  assert.match(dashboardSource, /managedDevice=\{managedDevice\}/);
+  assert.match(kioskPanelSource, /data-phone-power-state=\{isPhone \? phonePowerState : undefined\}/);
   assert.match(kioskPanelSource, /powered: 'text-green-600/);
   assert.match(kioskPanelSource, /unplugged: 'text-orange-500/);
   assert.match(kioskPanelSource, /offline: 'text-red-600/);

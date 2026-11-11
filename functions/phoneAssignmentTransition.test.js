@@ -187,6 +187,24 @@ function disableTerminal(f) {
   f.documents.delete(`kioskInstallations/${OLD_INSTALLATION_ID}`);
 }
 
+test('guided setup provisions the selected reader through the existing signed assignment flow', async () => {
+  const f = fixture();
+  disableTerminal(f);
+  // The selected regional reader takes precedence over an old station setting.
+  f.doc('kiosks', 'FR8012').paymentTerminal.readerType = 'stripe_m2';
+  const setup = {connectionMode: 'remote', hardwareVendor: 'besiter', paymentTerminal: 'bbpos_wisepad3', stripeMode: 'test'};
+  const result = await assignDevice({deviceId: f.deviceId, stationId: 'FR8012', terminalEnabled: true, stripeMode: 'test', setup}, {uid: 'admin-1'}, f.dependencies);
+  assert.equal(result.pending, true);
+  const device = f.doc('phoneDevices', f.deviceId);
+  assert.equal(device.stationId, 'FR8011');
+  const pending = device.pendingAssignment;
+  assert.equal(pending.terminal.stripeReaderType, 'bbpos_wisepad3');
+  const command = f.doc('phoneDeviceCommands', pending.commandId);
+  assert.equal(command.arguments.restrictions.stripe_reader_type, 'bbpos_wisepad3');
+  assert.equal(command.arguments.restrictions.checkout_execution, 'backend');
+  assert.ok(command.signature);
+});
+
 function profileHeartbeatFixture() {
   const f = fixture();
   f.doc("kiosks", "FR8011").ui = {profileSections: {chargerentApp: {
@@ -470,6 +488,72 @@ test("moving a disabled kiosk waits for signed disable confirmation before chang
   assert.equal(f.doc("phoneDevices", f.deviceId).terminal.enabled, false);
   assert.equal(f.doc("phoneKioskAssignments", "FR8011"), undefined);
   assert.equal(f.doc("phoneKioskAssignments", "FR8012").deviceId, f.deviceId);
+});
+
+function phoneMoveFixture() {
+  const deviceId = "managed-phone-1234";
+  const device = {
+    deviceId,
+    deviceKind: "managed_phone",
+    enrollmentState: "enrolled",
+    stationId: "FR0028",
+    inventory: {terminalPackageName: "com.chargerent.kiosk", terminalPackageInstalled: false},
+    inventoryAt: new Date(),
+  };
+  const {db, documents} = database({
+    [`phoneDevices/${deviceId}`]: device,
+    "phoneKioskAssignments/FR0028": {stationId: "FR0028", deviceId, source: "device-enrollment"},
+    "kiosks/FR0039": {stationid: "FR0039"},
+  });
+  const move = () => assignDevice({deviceId, stationId: "FR0039", terminalEnabled: false},
+      {uid: "operator"}, {db, admin});
+  return {db, documents, device, move};
+}
+
+test("moving a phone without a payment app updates the binding without a terminal command", async () => {
+  const {documents, device, move} = phoneMoveFixture();
+  documents.set("phoneKioskAssignments/FR0039", {stationId: "FR0039", deviceId: "another-phone"});
+  await assert.rejects(move, /FR0039 already has another managed phone/);
+  assert.ok(documents.has("phoneKioskAssignments/FR0028"));
+  documents.delete("phoneKioskAssignments/FR0039");
+
+  const result = await move();
+  assert.equal(result.pending, false);
+  assert.equal(documents.has("phoneKioskAssignments/FR0028"), false);
+  assert.equal(documents.get("phoneKioskAssignments/FR0039").deviceId, device.deviceId);
+  const moved = documents.get(`phoneDevices/${device.deviceId}`);
+  assert.equal(moved.stationId, "FR0039");
+  assert.equal(moved.terminal.enabled, false);
+  assert.equal(moved.pendingAssignment, undefined);
+  assert.equal([...documents.keys()].some((path) => path.startsWith("phoneDeviceCommands/")), false);
+  assert.equal((await move()).unchanged, true);
+});
+
+test("a kiosk or a phone with payment evidence still needs terminal confirmation", async () => {
+  for (const change of [
+    (device) => { device.deviceKind = "integrated_kiosk"; },
+    (device) => { device.inventory.terminalPackageInstalled = true; },
+    (device) => { device.inventory.m2Terminal = {configured: true}; },
+    (device) => { device.inventoryAt = new Date(Date.now() - 4 * 60 * 1000); },
+  ]) {
+    const {device, move, documents} = phoneMoveFixture();
+    change(device);
+    await assert.rejects(move, /payment state does not match the disabled assignment/);
+    assert.ok(documents.has("phoneKioskAssignments/FR0028"));
+    assert.equal(documents.has("phoneKioskAssignments/FR0039"), false);
+  }
+});
+
+test("a phone-only move rechecks payment status in the assignment transaction", async () => {
+  const {db, device, documents, move} = phoneMoveFixture();
+  const runTransaction = db.runTransaction;
+  db.runTransaction = (callback) => {
+    device.inventory.terminalPackageInstalled = true;
+    return runTransaction(callback);
+  };
+  await assert.rejects(move, /phone's payment status changed/);
+  assert.ok(documents.has("phoneKioskAssignments/FR0028"));
+  assert.equal(documents.has("phoneKioskAssignments/FR0039"), false);
 });
 
 test("same-station disabled no-op requires fresh local terminal-off inventory", async () => {

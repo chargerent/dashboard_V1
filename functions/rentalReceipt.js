@@ -1,5 +1,6 @@
 /* eslint-env node */
 const crypto = require("node:crypto");
+const {stationAtRentalTime} = require("./clientStationWorkspace");
 const clean = (value, limit = 160) => String(value ?? "").trim().slice(0, limit);
 const lower = (value) => clean(value).toLowerCase();
 const fail = () => Object.assign(new Error("This receipt is not available."), {status: 404, code: "RECEIPT_NOT_FOUND"});
@@ -90,7 +91,7 @@ function createStripeReceiptObserver({getStripeClientForAccount}) {
       if (intent?.id !== paymentIntentId || !currency || expectedCurrency && currency !== expectedCurrency ||
           intent.livemode !== (mode === "live") ||
           amount === null || received === null || received > amount || cents(intent.amount_capturable) !== 0) return pending;
-      async function includeFinalPayment(observation) {
+      const includeFinalPayment = async (observation) => {
         const finalId = clean(rental?.finalPaymentIntentId);
         if (!finalId) return observation;
         if (rental?.billingOwner !== "local_station_v1" || !/^pi_[A-Za-z0-9]+$/.test(finalId) || finalId === paymentIntentId) return pending;
@@ -102,7 +103,7 @@ function createStripeReceiptObserver({getStripeClientForAccount}) {
         if (extra.state !== "settled") return pending;
         return {...observation, finalChargeCents: observation.finalChargeCents + extra.finalChargeCents,
           refundedCents: observation.refundedCents + extra.refundedCents};
-      }
+      };
       const manual = intent.capture_method === "manual";
       if (intent.status === "canceled" && received === 0) {
         const charge = typeof intent.latest_charge === "object" ? intent.latest_charge : null;
@@ -183,13 +184,19 @@ function projectReceipt({rental, rentalId, interaction, client, station, returnS
     (["authorized", "captured"].includes(lower(interaction?.paymentResolution || rental.paymentResolution)) ? lower(interaction?.paymentResolution || rental.paymentResolution) : "pending");
   return {
     transactionId, status: returnedAt ? "returned" : status === "purchased" ? "purchased" : "renting",
+    ...(/^R\d{7}$/.test(rental.customerReference || interaction?.customerReference || '') ?
+      {customerReference: rental.customerReference || interaction.customerReference} : {}),
+    // Expose the existing local transaction identity for display only. Keep the
+    // full signed-link identity unchanged; never persist a separate reference.
+    ...(rental.billingOwner === "local_station_v1" && validId(rental.localTransactionId) ?
+      {localTransactionId: rental.localTransactionId} : {}),
     rentedAt: iso(rental.rentalTime || rental.rentedAt || rental.vendConfirmedAt), returnedAt,
     station: {id: clean(rental.rentalStationid || station?.stationid, 40), name: clean(station?.info?.location || station?.info?.place || station?.name || rental.rentalStationid, 100)},
     returnStation: returnedAt ? {id: clean(rental.returnStationid, 40), name: clean(returnStation?.info?.location || returnStation?.info?.place || returnStation?.name || rental.returnStationid, 100)} : null,
     charger: {slot: Number(rental.rentalSlotid)},
     currency: normalizedCurrency(interaction?.currency || rental.currency || pricing.currency),
     pricingLines: (Array.isArray(interaction?.pricingLines) ? interaction.pricingLines : Array.isArray(rental.pricingLines) ? rental.pricingLines : []).slice(0, 8).map((line) => clean(line, 240)),
-    payment: {state: paymentState, ...(rental.stripeOffline === true ? {collectedOffline: true} : {}), upfrontKind: paymentState === "authorized" || option === "FULLPRICE" && lower(interaction?.paymentResolution || rental.paymentResolution) === "authorized" ? "hold" : lower(rental.upfrontKind || pricing.upfrontKind) === "deposit" ? "deposit" : "payment", upfrontCents: upfront, finalChargeCents: finalCharge, refundedCents: refunded, releasedCents: released},
+    payment: {state: paymentState, ...(rental.stripeOffline === true ? {collectedOffline: true} : {}), upfrontKind: paymentState === "authorized" || option === "FULLPRICE" || rental.initialAuthorizationOnly === true ? "hold" : lower(rental.upfrontKind || pricing.upfrontKind) === "deposit" ? "deposit" : "payment", upfrontCents: upfront, finalChargeCents: finalCharge, refundedCents: refunded, releasedCents: released},
     brand: {name: clean(client?.displayName || client?.name || client?.clientName || "Chargerent", 100), logoUrl: safeLogo(client?.receiptLogo)},
     updatedAt: iso(settlement?.settledAt || rental.refundDate || rental.lastUpdate || rental.updatedAt || rental.returnTime || rental.rentalTime),
   };
@@ -207,11 +214,18 @@ function createReceiptService({store, signingKey, publicBaseUrl, observePayment}
     return url.href.replace(/\/$/, "");
   };
   const signature = (transactionId, encodedId) => crypto.createHmac("sha256", key()).update(`chargerent-receipt-v1\n${transactionId}\n${encodedId}`).digest("base64url");
+  const referenceSignature = reference => crypto.createHmac("sha256", key()).update(`chargerent-receipt-reference-v1\n${reference}`).digest("base64url");
+  const prepareReference = reference => {
+    if (!/^R\d{7}$/.test(reference || '')) throw new TypeError('A valid customer reference is required.');
+    return {transactionId: reference, receiptUrl: `${base()}/receipt/${reference}?key=ref.${referenceSignature(reference)}`};
+  };
   return {
+    prepareReference,
     link({rental, rentalId}) {
       if (!validId(rentalId) || !physicalVendProven(rental)) return null;
       const transactionId = transactionIdForRental(rental, rentalId);
       if (!transactionId) return null;
+      if (/^R\d{7}$/.test(rental.customerReference || '')) return prepareReference(rental.customerReference);
       const encoded = Buffer.from(rentalId).toString("base64url");
       return {transactionId, receiptUrl: `${base()}/receipt/${encodeURIComponent(transactionId)}?key=${encoded}.${signature(transactionId, encoded)}`};
     },
@@ -219,12 +233,21 @@ function createReceiptService({store, signingKey, publicBaseUrl, observePayment}
       if (!validId(transactionId) || typeof token !== "string" || token.length > 400) throw fail();
       const match = /^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/.exec(token);
       if (!match) throw fail();
-      const expected = signature(transactionId, match[1]);
+      const referenceMode = match[1] === 'ref' && /^R\d{7}$/.test(transactionId);
+      const expected = referenceMode ? referenceSignature(transactionId) : signature(transactionId, match[1]);
       if (!crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(match[2]))) throw fail();
-      const rentalId = Buffer.from(match[1], "base64url").toString();
-      if (!validId(rentalId) || Buffer.from(rentalId).toString("base64url") !== match[1]) throw fail();
-      const rental = await store.getRental(rentalId);
-      if (!rental || transactionIdForRental(rental, rentalId) !== transactionId || !physicalVendProven(rental)) throw fail();
+      let rentalId, rental;
+      if (referenceMode) {
+        const resolved = await store.getRentalByCustomerReference(transactionId);
+        if (!resolved) return {transactionId, customerReference: transactionId, status: 'syncing', payment: {state: 'pending'}, updatedAt: null};
+        ({rentalId, rental} = resolved);
+        if (rental.customerReference !== transactionId || !physicalVendProven(rental)) throw fail();
+      } else {
+        rentalId = Buffer.from(match[1], "base64url").toString();
+        if (!validId(rentalId) || Buffer.from(rentalId).toString("base64url") !== match[1]) throw fail();
+        rental = await store.getRental(rentalId);
+        if (!rental || transactionIdForRental(rental, rentalId) !== transactionId || !physicalVendProven(rental)) throw fail();
+      }
       const context = typeof store.getContext === "function" ? await store.getContext(rental, rentalId) : {};
       let paymentObservation;
       if (managedStripeReceipt({rental, rentalId, ...context}) &&
@@ -232,6 +255,7 @@ function createReceiptService({store, signingKey, publicBaseUrl, observePayment}
         try { paymentObservation = await observePayment({rental, rentalId, ...context}); } catch { /* Display pending on read failure. */ }
       }
       const result = projectReceipt({rental, rentalId, ...context, paymentObservation});
+      if (referenceMode) result.transactionId = transactionId;
       if (context.receiptPage) {
         try {
           const {normalizeReceiptPage} = await import("./receiptPageProfile.mjs");
@@ -248,13 +272,22 @@ function createFirestoreReceiptStore(db) {
     lower(profile.username) !== "chargerent" && clean(profile.clientId).toUpperCase() === clientId;
   return {
     async getRental(id) { const doc = await db.collection("rentals").doc(id).get(); return doc.exists ? doc.data() : null; },
+    async getRentalByCustomerReference(reference) {
+      const result = await db.collection("rentals").where("customerReference", "==", reference).limit(2).get();
+      if (!result.docs.length) return null;
+      if (result.docs.length !== 1) throw fail();
+      return {rentalId: result.docs[0].id, rental: result.docs[0].data()};
+    },
     async getContext(rental) {
       async function findStation(id) {
         if (!/^[A-Z]{2,3}\d{4}$/.test(clean(id))) return null;
         const result = await db.collection("kiosks").where("stationid", "==", id).limit(2).get();
-        return result.docs.length === 1 ? result.docs[0].data() : null;
+        return result.docs.length === 1 ? {...result.docs[0].data(), provisionid: result.docs[0].data().provisionid || result.docs[0].id} : null;
       }
-      const station = await findStation(clean(rental.rentalStationid));
+      const currentStation = await findStation(clean(rental.rentalStationid));
+      const assignmentHistory = currentStation?.clientAssignment?.assignedAt && currentStation.provisionid
+        ? (await db.collection('kioskClientAssignments').doc(currentStation.provisionid).get()).data()?.history || [] : [];
+      const station = stationAtRentalTime(currentStation ? {...currentStation, clientAssignment: {...currentStation.clientAssignment, history: assignmentHistory}} : null, rental);
       const returnStation = rental.returnStationid === rental.rentalStationid ? station : await findStation(clean(rental.returnStationid));
       const clientId = clean(rental.clientId || rental.clientid || station?.info?.client || station?.info?.clientId, 100).toUpperCase();
       let client = null;
@@ -276,7 +309,18 @@ function createFirestoreReceiptStore(db) {
           const desiredId = stationClient === clientId ? station?.ui?.profileSections?.chargerentApp?.profileId : null;
           const profile = profiles.docs.length < 11 && (profiles.docs.find(doc => doc.id === desiredId) ||
             (profiles.docs.length === 1 ? profiles.docs[0] : null));
-          const published = profile?.data()?.publishedSections?.chargerentApp?.value;
+          let published = profile?.data()?.publishedSections?.chargerentApp?.value;
+          const desired = station?.ui?.profileSections?.chargerentApp;
+          if (station?.clientAssignment?.assignedAt && !desired?.releaseId) published = null;
+          if (desired?.releaseId !== undefined) {
+            published = null;
+            if (stationClient === clientId && typeof desired.releaseId === 'string' && /^[a-z0-9._-]{1,150}$/.test(desired.releaseId)) {
+              const release = await db.collection("uiProfileAppReleases").doc(desired.releaseId).get();
+              const data = release.data();
+              if (release.exists && data?.clientId === clientId && data.profileId === desired.profileId &&
+                  Number(data.profileVersion) === Number(desired.profileVersion)) published = data.value;
+            }
+          }
           // Never expose a draft, another client's profile, or unrelated profile fields.
           if (published?.receiptPage) receiptPage = {...published.receiptPage,
             defaultLanguage: published.stripeUi?.defaultLanguage || "en",

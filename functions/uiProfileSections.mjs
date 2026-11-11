@@ -36,7 +36,7 @@ export function getProfileDeviceTypes(kiosk = {}) {
   const hasApolloGateway = gateway === 'APOLLO';
   const hasP68Gateway = gateway === 'PAYTERP68' && screenMode !== 'UI';
   return [
-    ...(hasScreen ? ['kiosk'] : []),
+    ...(hasScreen && !hasChargerentApp ? ['kiosk'] : []),
     ...(hasChargerentApp ? ['chargerentApp'] : []),
     ...(hasApolloGateway ? ['apollo'] : []),
     ...(hasP68Gateway ? ['p68'] : []),
@@ -44,7 +44,7 @@ export function getProfileDeviceTypes(kiosk = {}) {
 }
 
 export function isProfileSectionTarget(kiosk, section) {
-  if (section === 'admin') return clean(kiosk?.ui?.mode) === 'UI';
+  if (section === 'admin') return kiosk?.profileCapabilities?.chargerentApp !== true && clean(kiosk?.ui?.mode) === 'UI';
   return getProfileDeviceTypes(kiosk).includes(section);
 }
 
@@ -93,10 +93,11 @@ function validateChargerentAppProfile(copy) {
   if (copy.receiptPage !== undefined) normalizeReceiptPage(copy.receiptPage);
   const checkout = copy.checkout;
   if (!checkout || typeof checkout !== 'object' || Array.isArray(checkout) ||
-      Object.keys(checkout).some((key) => !['enabled', 'height'].includes(key)) ||
+      Object.keys(checkout).some((key) => !['enabled', 'height', 'touch'].includes(key)) ||
+      (checkout.touch !== undefined && typeof checkout.touch !== 'boolean') ||
       typeof checkout.enabled !== 'boolean' || !Number.isFinite(Number(checkout.height)) ||
-      Number(checkout.height) < 0.15 || Number(checkout.height) > 0.50) {
-    throw new Error('The Chargerent checkout panel must be enabled or disabled and use 15% to 50% of the screen.');
+      Number(checkout.height) < 0.10 || Number(checkout.height) > 0.50) {
+    throw new Error('The Chargerent checkout panel must be enabled or disabled and use 10% to 50% of the screen.');
   }
   const stripeUi = copy.stripeUi;
   if (!stripeUi || typeof stripeUi !== 'object' || Array.isArray(stripeUi) || stripeUi.schemaVersion !== 1) {

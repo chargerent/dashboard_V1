@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowTopRightOnSquareIcon, DocumentDuplicateIcon, PlusIcon } from '@heroicons/react/24/outline';
 import DashboardPageActions from '../components/UI/DashboardPageActions.jsx';
-import { callFunctionWithAuth } from '../utils/callableRequest.js';
 import { DEMO_API_ORIGIN, DEMO_PUBLIC_ORIGIN, demoRequest, demoSlug } from '../utils/demoApi.js';
 
 const languages = { en: 'English', es: 'Español', fr: 'Français' };
@@ -12,14 +11,16 @@ const secondary = 'inline-flex items-center justify-center gap-2 rounded-lg bord
 export default function DemosPage({ currentUser, onNavigateToDashboard, onNavigateToAdmin, onLogout, t }) {
   const [items, setItems] = useState([]), [selected, setSelected] = useState(null), [editor, setEditor] = useState(null);
   const [clients, setClients] = useState([]), [busy, setBusy] = useState(false), [loading, setLoading] = useState(true);
+  const [access, setAccess] = useState(null);
   const [error, setError] = useState(''), [notice, setNotice] = useState('');
   const isAdmin = currentUser?.isAdmin === true || currentUser?.role === 'admin' || currentUser?.username === 'chargerent';
+  const canManageDemos = currentUser?.active !== false && (isAdmin || currentUser?.features?.demos === true);
   const load = useCallback(async () => {
     setLoading(true); setError('');
-    try { const data = await demoRequest('demos'); setItems(data.items); setSelected(data.items[0] || null); setEditor(data.items[0] || null); }
-    catch (e) { setError(e.message); } finally { setLoading(false); }
+    try { const permissions = await demoRequest('access'); const data = await demoRequest('demos'); setAccess(permissions); setClients(permissions.clients || []); setItems(data.items); setSelected(data.items[0] || null); setEditor(data.items[0] || null); }
+    catch (e) { setAccess(null); setClients([]); setItems([]); setSelected(null); setEditor(null); setError(e.message); } finally { setLoading(false); }
   }, []);
-  useEffect(() => { if (!isAdmin) return; load(); callFunctionWithAuth('admin_listUsers').then(data => setClients((data.users || []).filter(user => user.role !== 'admin'))).catch(() => {}); }, [isAdmin, load]);
+  useEffect(() => { if (!canManageDemos) { setAccess(null); setClients([]); setItems([]); setSelected(null); setEditor(null); return; } load(); }, [canManageDemos, load]);
   const dirty = JSON.stringify(editor) !== JSON.stringify(selected);
   const update = (patch) => { setEditor(value => ({ ...value, config: { ...value.config, ...patch } })); setNotice(''); };
   const adopt = (item) => { setItems(list => [item, ...list.filter(x => x.slug !== item.slug)]); setSelected(item); setEditor(item); };
@@ -36,13 +37,13 @@ export default function DemosPage({ currentUser, onNavigateToDashboard, onNaviga
   };
   const upload = (lang, file) => { if (!file) return; run(async () => { if (file.size > 4 * 1024 * 1024) throw new Error('Choose an image smaller than 4 MB.'); const result = await demoRequest('assets', { method: 'POST', file }); update({ artwork: { ...editor.config.artwork, [lang]: result.path } }); setNotice('Artwork uploaded. Save the draft to keep this change.'); }); };
   const choose = (item) => { if (dirty && !window.confirm('Discard the unsaved changes?')) return false; setSelected(item); setEditor(item); setError(''); setNotice(''); return true; };
-  const duplicate = () => { const next = structuredClone(editor); next.slug = ''; next.revision = 0; next.enabled = false; next.published = false; next.config.name += ' copy'; next.config.clientId = ''; if (choose(next)) setSelected(null); };
-  const newDemo = () => { if (choose(blank())) setSelected(null); };
-  if (!isAdmin) return <div className="p-8">Only administrators can manage demos.</div>;
+  const duplicate = () => { const next = structuredClone(editor); next.slug = ''; next.revision = 0; next.enabled = false; next.published = false; next.config.name += ' copy'; if (access?.isAdmin) next.config.clientId = ''; if (choose(next)) setSelected(null); };
+  const newDemo = () => { if (!access) return; const next = blank(); next.config.clientId = access.defaultClientId; if (choose(next)) setSelected(null); };
+  if (!canManageDemos) return <div className="p-8">Demos access is not enabled for this account. <a href="/portal/">Return to dashboard</a></div>;
   return <div className="min-h-screen bg-slate-50 text-slate-900">
     <header className="border-b border-slate-200 bg-white"><div className="mx-auto flex max-w-screen-2xl items-center gap-4 px-6 py-4"><div><h1 className="text-xl font-bold">Demos</h1><p className="text-sm text-slate-500">Client station experiences</p></div><DashboardPageActions {...{ onNavigateToDashboard, onNavigateToAdmin, onLogout, t }} /></div></header>
     <main className="mx-auto max-w-screen-2xl p-4 sm:p-6">
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3"><p className="text-sm text-slate-600">Branded CK40 screens with real SMS verification and simulated charger release.</p><button className={secondary} onClick={newDemo} disabled={busy}><PlusIcon className="h-4 w-4" />New demo</button></div>
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3"><p className="text-sm text-slate-600">Branded CK40 screens with real SMS verification and simulated charger release.</p><button className={secondary} onClick={newDemo} disabled={busy || loading || !access}><PlusIcon className="h-4 w-4" />New demo</button></div>
       {error && <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}<button className="ml-3 underline" onClick={load} disabled={busy}>Reload demos</button></div>}
       {notice && <div role="status" className="mb-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-900">{notice}</div>}
       {loading ? <p className="p-8 text-slate-500">Loading demos…</p> : <div className="grid items-start gap-6 lg:grid-cols-[290px_1fr]">
@@ -51,7 +52,7 @@ export default function DemosPage({ currentUser, onNavigateToDashboard, onNaviga
           <div className="flex flex-wrap items-center justify-between gap-3 border-b p-5"><div><h2 className="text-lg font-bold">{editor.config.name || 'New client demo'}</h2><p className="text-xs text-slate-500">{dirty ? 'Unsaved changes' : editor.pendingChanges ? 'Saved draft' : editor.enabled ? 'Live version' : 'Draft'}</p></div><div className="flex flex-wrap gap-2"><button className={secondary} disabled={busy || !editor.revision || dirty} onClick={preview}>Preview saved draft <ArrowTopRightOnSquareIcon className="h-4 w-4" /></button><button className={secondary} disabled={busy || dirty} onClick={duplicate} title="Duplicate demo"><DocumentDuplicateIcon className="h-4 w-4" />Duplicate</button></div></div>
           <div className="grid gap-8 p-5 xl:grid-cols-[1fr_230px]">
             <fieldset disabled={busy} className="min-w-0 space-y-5">
-              <div className="grid gap-4 sm:grid-cols-2"><label className="text-sm font-medium">Demo name<input className={field} value={editor.config.name} maxLength={100} onChange={e => { update({ name: e.target.value }); if (!editor.revision) setEditor(value => ({ ...value, slug: demoSlug(e.target.value) })); }} /></label><label className="text-sm font-medium">Client<select className={field} value={editor.config.clientId} onChange={e => update({ clientId: e.target.value })}><option value="">Independent demo</option>{clients.map(client => <option key={client.uid} value={client.uid}>{client.companyName || client.name || client.clientId || client.username}</option>)}</select></label></div>
+              <div className="grid gap-4 sm:grid-cols-2"><label className="text-sm font-medium">Demo name<input className={field} value={editor.config.name} maxLength={100} onChange={e => { update({ name: e.target.value }); if (!editor.revision) setEditor(value => ({ ...value, slug: demoSlug(e.target.value) })); }} /></label><label className="text-sm font-medium">Client<select className={field} value={editor.config.clientId} onChange={e => update({ clientId: e.target.value })}>{access?.isAdmin && <option value="">Independent demo</option>}{clients.map(client => <option key={client.uid} value={client.uid}>{client.name || client.clientId}</option>)}</select></label></div>
               <label className="block text-sm font-medium">Share link<div className="mt-1 flex items-center rounded-lg border border-slate-300 bg-slate-50 pl-3"><span className="shrink-0 text-xs text-slate-500">demo.chargerentstations.com/</span><input aria-label="Demo URL name" className="w-full min-w-0 bg-transparent px-1 py-2 text-sm outline-none disabled:text-slate-500" value={editor.slug} disabled={!!editor.revision} maxLength={64} onChange={e => setEditor(value => ({ ...value, slug: e.target.value }))} /></div></label>
               <div className="grid gap-4 sm:grid-cols-2"><label className="text-sm font-medium">Station screen<select className={field} value="CK40" readOnly><option value="CK40">CK40 · Portrait touchscreen</option></select></label><label className="text-sm font-medium">Button color<div className="mt-1 flex items-center gap-3"><input type="color" aria-label="Button color" className="h-10 w-12 rounded border" value={editor.config.accent} onChange={e => update({ accent: e.target.value })} /><span className="text-sm text-slate-500">{editor.config.accent}</span></div></label></div>
               <div><p className="text-sm font-medium">Languages</p><div className="mt-2 flex flex-wrap gap-4">{Object.entries(languages).map(([lang, name]) => <label key={lang} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={editor.config.languages.includes(lang)} disabled={editor.config.defaultLanguage === lang} onChange={e => update({ languages: e.target.checked ? [...editor.config.languages, lang] : editor.config.languages.filter(x => x !== lang) })} />{name}</label>)}</div></div>

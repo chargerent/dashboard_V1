@@ -70,7 +70,8 @@ const common = {
   connectionLost:['Connection lost','Connection lost. Your rental will recover when the connection returns.','Connexion interrompue. Votre location reprendra au rétablissement de la connexion.','Conexión perdida. Tu alquiler se recuperará cuando vuelva la conexión.'],
   unavailable:['Rental unavailable','Rentals are temporarily unavailable. Scan the help QR code.','Les locations sont temporairement indisponibles. Scannez le code QR d’aide.','Los alquileres no están disponibles temporalmente. Escanea el código QR de ayuda.'],
   starting:['Starting checkout','Starting…','Démarrage…','Iniciando…'],
-  waitingSlot:['Waiting for slot','Waiting for the charger slot…','En attente de l’ouverture du compartiment…','Esperando la apertura del compartimento…'],
+  waitingSlot:['Charger ejection status','Ejecting charger…','Éjection du chargeur…','Expulsando el cargador…'],
+  checkingStatus:['Availability progress status','Checking for a charger','Vérification du chargeur','Comprobando el cargador'],
   settlementRefunded:['Refund confirmed','{refund} refunded · {fee} rental fee','{refund} remboursés · Location : {fee}','Reembolso: {refund} · Alquiler: {fee}'],
   settlementVoided:['Authorization released','Payment authorization released.','Autorisation de paiement annulée.','Autorización de pago anulada.'],
   settlementCaptured:['Payment completed','Payment completed.','Paiement effectué.','Pago completado.'],
@@ -100,6 +101,16 @@ const previousChargeCopy={
   es:{'information.chargeTitle':'Carga donde vayas','information.chargeBody':'Conéctalo por USB-C o Lightning.'},
 };
 const legacyCheckoutCopy = {touchConsent:'By tapping, you accept the rental terms.',returnAnySlot:'Return your charger to any empty slot.',returnConfirmationHint:'Insert it fully and wait for confirmation on this screen.'};
+const previousProgressCopy = {
+  en:{'checking_charger.title':'Checking for a charger','checking_charger.body':'Please wait while we check an available charger.','loading.title':'Getting this kiosk ready'},
+  fr:{'checking_charger.title':'Vérification du chargeur','checking_charger.body':'Veuillez patienter pendant la vérification du chargeur.','loading.title':'Préparation de la borne'},
+  es:{'checking_charger.title':'Comprobando el cargador','checking_charger.body':'Espera mientras comprobamos un cargador disponible.','loading.title':'Preparando este quiosco'},
+};
+const previousFailureBody = {
+  en:'No release was confirmed. Scan the help QR code before trying again.',
+  fr:'La remise du chargeur n’a pas été confirmée. Scannez le code QR d’aide avant de réessayer.',
+  es:'No se ha confirmado la entrega. Escanea el código QR de ayuda antes de volver a intentarlo.',
+};
 const legacyUtilityCopy = {
   en:{mockQr:'Sample QR code · link coming soon','terms.body':'Scan the QR code to read our rental terms and conditions.','map.body':'Scan the QR code to see station locations.'},
   fr:{mockQr:'Exemple de code QR · lien bientôt disponible','terms.body':'Scannez le code QR pour consulter nos conditions de location.','map.body':'Scannez le code QR pour voir les emplacements des stations.'},
@@ -116,6 +127,11 @@ const legacyReturnedBodies = {
   es:'Devolución confirmada. El reembolso aparecerá cuando se confirme la liquidación.',
 };
 const stages = {
+  please_wait:["Please wait", "Veuillez patienter", "Por favor, espera", "", "", ""],
+  preparing_payment:["Preparing payment…", "Préparation du paiement…", "Preparando el pago…", "Please wait while we check charger availability and prepare the reader.", "Veuillez patienter pendant la vérification des chargeurs et la préparation du lecteur.", "Espera mientras comprobamos los cargadores y preparamos el lector."],
+  checking_charger:["Checking availability", "Vérification de la disponibilité", "Comprobando disponibilidad", "Please wait", "Veuillez patienter", "Por favor, espera"],
+  cancelling_payment:["Cancelling payment…", "Annulation du paiement…", "Cancelando el pago…", "Please wait for confirmation.", "Veuillez attendre la confirmation.", "Espera la confirmación."],
+
   sold_out:["Sold out", "Rupture de stock", "Agotado", "No charged power banks are available to rent.", "Aucune batterie chargée n’est disponible à la location.", "No hay baterías cargadas disponibles para alquilar."],
   touch_ready:["Tap your card to rent", "Présentez votre carte pour louer", "Acerca tu tarjeta para alquilar", "Use the card reader below the screen. Your charger will release after payment approval.", "Utilisez le lecteur sous l’écran. Votre batterie sera remise après validation du paiement.", "Usa el lector debajo de la pantalla. La batería se entregará tras aprobarse el pago."],
   start:['Stay charged','Restez connecté','Mantén la carga','Rent a portable charger here.','Louez un chargeur portable ici.','Alquila un cargador portátil aquí.'],
@@ -124,7 +140,7 @@ const stages = {
   map:['Find a station','Trouver une station','Encuentra una estación','Scan the QR code to locate nearby stations.','Scannez le code QR pour trouver les stations à proximité.','Escanea el código QR para localizar estaciones cercanas.'],
   receipt:['Your receipt','Votre reçu','Tu recibo','Scan the QR code to look up your rental receipt.','Scannez le code QR pour retrouver votre reçu de location.','Escanea el código QR para buscar tu recibo de alquiler.'],
   out_of_order:['Temporarily unavailable','Temporairement indisponible','Temporalmente fuera de servicio','Rentals are temporarily unavailable. Scan the help QR code.','Les locations sont temporairement indisponibles. Scannez le code QR d’aide.','Los alquileres no están disponibles temporalmente. Escanea el código QR de ayuda.'],
-  loading:['Getting this kiosk ready','Préparation de la borne','Preparando este quiosco','Checking the reader and charger availability…','Vérification du lecteur et des chargeurs disponibles…','Comprobando el lector y los cargadores disponibles…'],
+  loading:['Loading...','Chargement...','Cargando...','Checking the reader and charger availability…','Vérification du lecteur et des chargeurs disponibles…','Comprobando el lector y los cargadores disponibles…'],
   ready:['Rent a portable charger','Louez un chargeur portable','Alquila un cargador portátil','Stay charged wherever you go.','Restez connecté partout où vous allez.','Mantén tus dispositivos cargados donde vayas.'],
   review:['Review your rental','Vérifiez votre location','Revisa tu alquiler','Review the price and rental terms before continuing.','Vérifiez le tarif et les conditions de location avant de continuer.','Revisa el precio y las condiciones de alquiler antes de continuar.'],
   waiting_for_card:['Tap or insert a card','Présentez ou insérez votre carte','Acerca o inserta una tarjeta','{deposit} deposit. Use the card reader below the screen.','Caution : {deposit}. Utilisez le lecteur de carte sous l’écran.','Depósito: {deposit}. Utiliza el lector de tarjetas debajo de la pantalla.'],
@@ -133,7 +149,7 @@ const stages = {
   succeeded:['Take your charger · Slot {slot}','Prenez votre chargeur · Compartiment {slot}','Recoge tu cargador · Compartimento {slot}','Your charger is ready. Keep it until you are ready to return it.','Votre chargeur est prêt. Gardez-le jusqu’à ce que vous souhaitiez le rendre.','Tu cargador está listo. Consérvalo hasta que quieras devolverlo.'],
   declined:['Your card was declined','Votre carte a été refusée','Tu tarjeta fue rechazada','No payment was captured. You can start again.','Aucun paiement n’a été encaissé. Vous pouvez recommencer.','No se ha cobrado ningún pago. Puedes volver a empezar.'],
   cancelled:['Rental cancelled','Location annulée','Alquiler cancelado','Your checkout has been cancelled.','Votre demande de location a été annulée.','Se ha cancelado tu solicitud de alquiler.'],
-  failed:['Charger was not released','Le chargeur n’a pas été remis','No se ha entregado el cargador','No release was confirmed. Scan the help QR code before trying again.','La remise du chargeur n’a pas été confirmée. Scannez le code QR d’aide avant de réessayer.','No se ha confirmado la entrega. Escanea el código QR de ayuda antes de volver a intentarlo.'],
+  failed:['Charger was not released','Le chargeur n’a pas été remis','No se ha entregado el cargador','No release was confirmed. Scan the help QR code.','La remise du chargeur n’a pas été confirmée. Scannez le code QR d’aide.','No se ha confirmado la entrega. Escanea el código QR de ayuda.'],
   recovering:['Checking your checkout','Vérification de votre location','Comprobando tu alquiler','Restoring your existing checkout. Please wait before starting another rental.','Récupération de votre location en cours. Veuillez patienter avant d’en commencer une autre.','Recuperando tu alquiler actual. Espera antes de iniciar otro.'],
   returning:['Return your charger','Rendez votre chargeur','Devuelve tu cargador','Insert your charger fully into an empty slot.','Insérez complètement votre chargeur dans un compartiment vide.','Introduce el cargador completamente en un compartimento vacío.'],
   returned:['Charger returned · Thank you','Chargeur rendu · Merci','Cargador devuelto · Gracias','Your return is complete.','Votre retour est terminé.','Tu devolución ha finalizado.'],
@@ -161,7 +177,11 @@ export function directTapFooterKeys(_gatewayOption) {
   return ['touchConsent'];
 }
 
-export const rentReturnPlanCode = value => String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g,'_');
+export const rentReturnPlanCode = value => {
+  const code=String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g,'_');
+  // The customer-facing app presents Event Comp exactly as Event Simple.
+  return code==='EVENT_COMP'?'EVENT_SIMPLE':code;
+};
 export function rentReturnOverrides(profile, language, planCode, touch=true) {
   const locales=profile?.rentReturn?.[rentReturnPlanCode(planCode)]?.[touch?'touch':'noTouch'];
   // A missing translation inherits the shared copy in that language.
@@ -246,6 +266,8 @@ export function validateStripeUi(input) {
       const text=textValue(value,`${language} ${key}`);
       if(key==='receiptPending' && ({en:['Receipt available soon','Receipt unavailable','Receipt not available'],fr:['Reçu bientôt disponible','Reçu indisponible'],es:['Recibo disponible pronto','Recibo no disponible']})[language]?.includes(text))continue;
       if(key==='returned.body' && ({en:'Your return is complete. Scan the QR code for your receipt.',fr:'Votre retour est terminé. Scannez le code QR pour obtenir votre reçu.',es:'Tu devolución ha finalizado. Escanea el código QR para obtener tu recibo.'})[language]===text)continue;
+      if(key==='failed.body' && previousFailureBody[language]===text)continue;
+      if(previousProgressCopy[language]?.[key]===text)continue;
       if(language==='en' && legacyCheckoutCopy[key]===text || legacyHowItWorks[language]?.[key]===text || previousHowItWorks[language]?.[key]===text || previousChargeCopy[language]?.[key]===text || legacyUtilityCopy[language]?.[key]===text || legacyStaffHelp[language]?.[key]===text || key==='returned.body' && legacyReturnedBodies[language]===text)continue;
       result.locales[language][key]=text;
     }
@@ -276,7 +298,7 @@ export function resolveStripeLanguage(profile,language) {
 export function stripeText(profile,language,key,values={}) {
   const defaults=defaultStripeUi(),selected=resolveStripeLanguage(profile,language);
   const supplied=profile?.locales?.[selected]?.[key] ?? profile?.locales?.[profile.defaultLanguage]?.[key];
-  const template=Object.values(legacyStaffHelp).some(copy=>copy[key]===supplied) ? (defaults.locales[selected]?.[key] ?? defaults.locales.en[key] ?? '') : (supplied ?? defaults.locales[selected]?.[key] ?? defaults.locales.en[key] ?? '');
+  const template=[...Object.values(legacyStaffHelp),...Object.values(previousProgressCopy)].some(copy=>copy[key]===supplied) || key==='failed.body' && Object.values(previousFailureBody).includes(supplied) ? (defaults.locales[selected]?.[key] ?? defaults.locales.en[key] ?? '') : (supplied ?? defaults.locales[selected]?.[key] ?? defaults.locales.en[key] ?? '');
   return template.replace(/\{(deposit|fee|refund|slot|available|eventCharge|overdueDays)\}/g,(match,name)=>values[name]===undefined?match:String(values[name]));
 }
 export function stripePageText(profile,page,language,key,values={}) {

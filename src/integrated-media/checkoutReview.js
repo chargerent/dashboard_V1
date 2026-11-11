@@ -1,3 +1,4 @@
+import {fitCheckoutContent} from './checkoutSizing.js';
 import {checkoutPricingOffer,formatPricingMoney,howItWorksCopy} from './howItWorks.js';
 
 export const EVENT_SIMPLE_REVIEW_COPY={
@@ -54,5 +55,5 @@ export function checkoutEventSimpleReview(checkout={},language='en'){
 
 export function checkoutEventSimpleReviewGeometry(base,width,height,review){
   if(!review)return base;
-  return {...base,contentScale:Math.min(base.contentScale ?? 1,base.expandedHeight/((height>width?768:680)*base.scale))};
+  return fitCheckoutContent(base,height,base.template.card.reviewHeight*base.scale*(base.template.card.heightPolicy==='fixed-fraction'?1:Math.max(1,base.fontScale ?? 1)));
 }

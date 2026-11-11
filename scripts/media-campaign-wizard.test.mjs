@@ -30,17 +30,16 @@ test('wizard preserves the requested five-step order and sliding left column', (
   assert.match(css, /left:\s*calc\(50% \+ 17px\);[\s\S]*right:\s*calc\(-50% \+ 17px\);/);
 });
 
-test('layout step offers full page or an 80/20 instruction split and gates it behind checkout', () => {
+test('layout step offers media layouts while checkout controls belong to the app profile', () => {
   assert.match(wizard, /label: 'Full page'/);
   assert.match(wizard, /label: 'Top \+ instructions'/);
   assert.match(wizard, /height: 0\.8/);
   assert.match(wizard, /y: 0\.8, width: 1, height: 0\.2/);
   assert.doesNotMatch(wizard, /label: 'Side by side'|label: 'Four sections'/);
-  assert.match(wizard, /role="switch"/);
-  assert.match(wizard, /disabled=\{checkoutEnabled && id === 'stack'\}/);
-  assert.ok(wizard.includes("if (enabled && layoutId !== 'full')"));
+  assert.doesNotMatch(wizard, /aria-label="Enable checkout"|setCheckoutEnabled/);
+  assert.match(wizard, /Checkout visibility and Touch \/ no touch are managed in Client profiles/);
   assert.ok(draftHelper.includes('checkout:{enabled:checkoutEnabled,height:baseDraft.checkout?.height||.16}'));
-  assert.match(wizard, /checkoutEnabled && <div className="cmw-checkout-preview">/);
+  assert.doesNotMatch(wizard, /Ready for payment|Tap to rent/);
   assert.match(css, /\.cmw-layout-mini\.stack\s*\{[\s\S]*grid-template-rows:\s*4fr 1fr/);
   assert.match(css, /\.cmw-layout-grid > button:disabled[\s\S]*filter:\s*grayscale\(1\)/);
 });

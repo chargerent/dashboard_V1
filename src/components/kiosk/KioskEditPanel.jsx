@@ -6,12 +6,17 @@ import {
     FormToggle,
     FormMultiSwitch,
     FormSlider,
-    FormSelect,
     FormColorPicker
 } from '../forms/FormFields.jsx';
 import { getKioskPowerThreshold, isNewBoundKioskStation, isV2Kiosk, normalizeKioskInfoForSchema } from '../../utils/helpers';
 import { canEditTerminalSerial, canUseApolloScannerOnly, toGatewayOption, toStoredKioskGateway } from '../../utils/kioskGateway';
-import { calculateRateArray } from '../../utils/kioskPricing.js';
+import { calculateRateArray, eventCompPricing } from '../../utils/kioskPricing.js';
+import {pricingStructureExample} from '../../utils/kioskPricingExamples.js';
+import PricingCheckoutCards from '../profiles/PricingCheckoutCards.jsx';
+import PricingOnlineSection from '../profiles/PricingOnlineSection.jsx';
+import PricingStructureCards from '../profiles/PricingStructureCards.jsx';
+import {checkoutPricingDisabled, normalizePricingUids} from '../../utils/checkoutMethods.js';
+import {hardwareForCardTerminal} from '../../../functions/cardTerminals.mjs';
 
 const DEFAULT_WIFI = { name: 'chargerent', password: 'Charger33' };
 const V2_DEFAULT_WIFI = { name: 'powerbank', password: '123456789' };
@@ -57,7 +62,6 @@ const GATEWAYS = ['P68', 'SWIPE', 'SCAN', 'RFID', 'STRIPE', 'APO', 'TOUCH'];
 const V1_GATEWAY_OPTIONS = ['INITIAL', 'FULL', 'OPEN', 'CLOSED', 'RES', 'UID'];
 const V2_GATEWAY_OPTIONS = V1_GATEWAY_OPTIONS.filter((option) => option !== 'UID');
 const PRICING_NUMERIC_FIELDS = ['taxrate', 'buyprice', 'dailyprice', 'authamount', 'initialperiod', 'overdue'];
-const PRICING_UID_FIELD_COUNT = 9;
 const isPlainObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 const normalizePricingOnline = (value) => {
     if (value == null || value === '') {
@@ -70,15 +74,6 @@ const normalizePricingOnline = (value) => {
     }
 
     return value !== false && value !== 0;
-};
-const normalizePricingUids = (value) => {
-    const source = Array.isArray(value) || isPlainObject(value) ? value : {};
-    const numericKeys = Object.keys(source)
-        .map((key) => Number(key))
-        .filter((key) => Number.isInteger(key) && key >= 0);
-    const length = Math.max(PRICING_UID_FIELD_COUNT, ...numericKeys.map((key) => key + 1));
-
-    return Array.from({ length }, (_, index) => source[index] ?? '');
 };
 const mergeMarketingLocaleValues = (value, defaults) => {
     if (typeof value === 'string') {
@@ -123,6 +118,9 @@ const getInitialPricing = (kiosk) => {
     pricing.online = normalizePricingOnline(pricing.online);
     pricing.touch = pricing.touch !== false;
     pricing.offline = pricing.offline === true;
+    pricing.phoneCheckout = pricing.phoneCheckout === true;
+    pricing.rfidCheckout = pricing.rfidCheckout === true;
+    pricing.cardCheckout = pricing.cardCheckout !== false;
     pricing.stripeOfflinePayments = pricing.stripeOfflinePayments === true;
     if (pricing.uids != null) {
         pricing.uids = normalizePricingUids(pricing.uids);
@@ -130,24 +128,24 @@ const getInitialPricing = (kiosk) => {
 
     return pricing;
 };
-const getInitialInfo = (kiosk) => normalizeKioskInfoForSchema({
+const getInitialInfo = (kiosk, newSchema = isV2Kiosk(kiosk)) => normalizeKioskInfoForSchema({
     autoGeocode: true,
     ...(kiosk?.info || {}),
-}, isV2Kiosk(kiosk));
+}, newSchema);
 const getInitialWifi = (kiosk) => ({
     ...(isV2Kiosk(kiosk) ? V2_DEFAULT_WIFI : DEFAULT_WIFI),
     ...(kiosk?.wifi || {}),
 });
 
-export const Section = ({ title, sectionKey, children, isOpen, onToggle, onSave, data }) => (
+export const Section = ({ title, sectionKey, children, isOpen, onToggle, onSave, data, tabbed, saveDisabled }) => (!tabbed || isOpen) && (
         <div className="bg-white rounded-lg shadow-sm mb-2">
-            <button
+            {!tabbed && <button
                 onClick={() => onToggle(sectionKey)}
                 className="w-full flex justify-between items-center p-3 font-semibold text-gray-700 hover:bg-gray-50"
             >
                 <span>{title}</span>
                 <svg className={`w-5 h-5 transition-transform ${isOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7"></path></svg>
-            </button>
+            </button>}
             {isOpen && (
                 <div className="p-4 border-t">
                     <div className="grid grid-cols-1 gap-4">
@@ -155,7 +153,7 @@ export const Section = ({ title, sectionKey, children, isOpen, onToggle, onSave,
                     </div>
                     <div className="flex justify-end mt-4">
                         <button 
-                            onClick={() => onSave(sectionKey, data)}
+                            onClick={() => onSave(sectionKey, data)} disabled={saveDisabled}
                             className="bg-blue-600 text-white font-semibold py-2 px-4 rounded-md hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed"
                         >
                             Save {title}
@@ -168,16 +166,16 @@ export const Section = ({ title, sectionKey, children, isOpen, onToggle, onSave,
 
 // --- Main Edit Panel Component ---
 
-function KioskEditPanel({ kiosk, onSave, _onCommand, _clientInfo, t, _serverUiVersion, _serverFlowVersion }) {
+function KioskEditPanel({ kiosk, onSave, _onCommand, clientInfo, t, _serverUiVersion, _serverFlowVersion, tabbed = false, draftState, onDraftStateChange, onDirtyChange, hardwareExtra, barcodeIntegrationControl, sharedClientId, addressDefaultsEnabled = true, saveDisabled = false }) {
     const isNewBoundKiosk = isNewBoundKioskStation(kiosk?.stationid);
-    const usesNewSchemaInfo = isV2Kiosk(kiosk);
+    const usesNewSchemaInfo = isV2Kiosk(kiosk) || tabbed;
     const addressFieldName = usesNewSchemaInfo ? 'address' : 'stationaddress';
     const initialWifi = getInitialWifi(kiosk);
     const initialFormOptions = { ...DEFAULT_FORM_OPTIONS, ...(kiosk.formoptions || {}) };
     const initialMarketingOptions = getInitialMarketingOptions(kiosk);
     const initialAnalyticsOptions = { ...DEFAULT_ANALYTICS_OPTIONS, ...(kiosk.analyticsoptions || {}) };
     const [formData, setFormData] = useState({
-        info: getInitialInfo(kiosk),
+        info: getInitialInfo(kiosk, usesNewSchemaInfo),
         wifi: initialWifi,
         formoptions: initialFormOptions,
         marketingoptions: initialMarketingOptions,
@@ -187,7 +185,7 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, _clientInfo, t, _serverUiVe
         ui: kiosk.ui || {}
     });
     const [originalData, setOriginalData] = useState({
-        info: getInitialInfo(kiosk),
+        info: getInitialInfo(kiosk, usesNewSchemaInfo),
         wifi: initialWifi,
         formoptions: initialFormOptions,
         marketingoptions: initialMarketingOptions,
@@ -197,8 +195,11 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, _clientInfo, t, _serverUiVe
         ui: kiosk.ui || {}
     });
 
-    useEffect(() => { // This effect resets the form state whenever the kiosk prop changes.
-        const initialInfo = getInitialInfo(kiosk);
+    useEffect(() => { // Station drafts are retained across tab/client selection.
+        if (tabbed && draftState) {
+            setFormData(draftState.formData); setOriginalData(draftState.originalData); return;
+        }
+        const initialInfo = getInitialInfo(kiosk, usesNewSchemaInfo);
         const initialPricing = getInitialPricing(kiosk);
         const numericInfoFields = ['accountpercent', 'reppercent'];
 
@@ -230,7 +231,15 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, _clientInfo, t, _serverUiVe
         });
     }, [kiosk.stationid]); // Change dependency to kiosk.stationid
 
-    const [openSection, setOpenSection] = useState(null);
+    const [openSection, setOpenSection] = useState(tabbed ? 'info' : null);
+    useEffect(() => {
+        onDraftStateChange?.({formData, originalData});
+        onDirtyChange?.(JSON.stringify(formData) !== JSON.stringify(originalData));
+    }, [formData, originalData]);
+    const stationTabs = [
+        ['info', 'Info'], ...(!sharedClientId ? [['wifi', 'Wi-Fi']] : []), ['hardware', 'Hardware'], ['pricing', 'Pricing'],
+        ...(usesNewSchemaInfo ? [['formoptions', 'Forms'], ['marketingoptions', 'Marketing'], ['analyticsoptions', 'Analytics']] : []),
+    ];
     const onDataChange = (section, path, value, process = true) => {
         let processedValue = value;
         
@@ -268,6 +277,9 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, _clientInfo, t, _serverUiVe
             current[keys[keys.length - 1]] = processedValue;
 
             if (section === 'pricing') {
+                if (newFormData.pricing.text === 'EVENT - COMP') {
+                    newFormData.pricing = eventCompPricing(newFormData.pricing);
+                }
                 const newRate = calculateRateArray(newFormData.pricing);
                 newFormData.pricing.rate = newRate;
             }
@@ -279,6 +291,11 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, _clientInfo, t, _serverUiVe
     const handleGatewayChange = (section, name, option) => {
         const storedGateway = toStoredKioskGateway(option);
         onDataChange(section, name, storedGateway, false);
+        setFormData(previous => {
+            const {cardTerminal: _cardTerminal, ...pricing} = previous.pricing;
+            const {cardTerminal: _hardwareTerminal, ...hardware} = previous.hardware;
+            return {...previous, pricing, hardware};
+        });
         if (!canUseApolloScannerOnly(storedGateway)) {
             onDataChange(section, 'scannerOnly', false, false);
         }
@@ -323,7 +340,7 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, _clientInfo, t, _serverUiVe
         setOpenSection(openSection === section ? null : section);
     };
 
-    const handleSave = (section, _data) => {
+    const handleSave = async (section, _data) => {
         const nextFormData = {
             ...formData,
             stationBrand: kiosk.stationBrand || 'chargerent',
@@ -331,21 +348,66 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, _clientInfo, t, _serverUiVe
         };
         if (section === 'pricing') {
             nextFormData.pricing = {
-                ...formData.pricing,
+                ...(formData.pricing.text === 'EVENT - COMP' && (!Array.isArray(formData.pricing.checkoutMethods) || formData.pricing.checkoutMethods.includes('card')) ? eventCompPricing(formData.pricing) : formData.pricing),
                 rate: calculateRateArray(formData.pricing),
             };
         }
-        onSave(kiosk.stationid, section, nextFormData, nextFormData.info.autoGeocode);
+        if (tabbed) {
+            const saved = await onSave(kiosk.stationid, section, nextFormData, nextFormData.info.autoGeocode);
+            if (saved) setOriginalData(previous => ({...previous, [section]: formData[section], ...(section === 'pricing' ? {hardware: {...previous.hardware, gateway: formData.hardware.gateway, gatewayoptions: formData.hardware.gatewayoptions, scannerOnly: formData.hardware.scannerOnly, cardTerminal: formData.hardware.cardTerminal}} : section === 'hardware' ? {hardware: {...formData.hardware, gateway: previous.hardware.gateway, gatewayoptions: previous.hardware.gatewayoptions, scannerOnly: previous.hardware.scannerOnly, cardTerminal: previous.hardware.cardTerminal}} : {})}));
+        } else onSave(kiosk.stationid, section, nextFormData, nextFormData.info.autoGeocode);
     };
+
+    const pricingExample = pricingStructureExample(formData.pricing, formData.pricing?.text, formData.hardware);
+    const pricingHelp = name => `${pricingExample.sampleFields.includes(name) ? 'Sample' : 'Example'}: ${pricingExample.fields[name]}`;
+    const gatewayControls = <>
+                    <FormMultiSwitch
+                        label="Gateway"
+                        name="gateway"
+                        options={GATEWAYS}
+                        value={toGatewayOption(formData.hardware?.gateway)}
+                        section="hardware"
+                        onDataChange={handleGatewayChange} />
+                    <FormMultiSwitch
+                        label="Gateway Options"
+                        name="gatewayoptions"
+                        options={usesNewSchemaInfo ? V2_GATEWAY_OPTIONS : V1_GATEWAY_OPTIONS}
+                        value={{'INITIALPRICE': 'INITIAL', 'FULLPRICE':'FULL', 'OPENMODE':'OPEN', 'CLOSEDLOOP':'CLOSED', 'RESERVATION':'RES'}[formData.hardware?.gatewayoptions] || formData.hardware?.gatewayoptions}
+                        section="hardware"
+                        onDataChange={handleGatewayOptionsChange}
+                    />
+    </>;
+    const scannerControl = (
+                        <label
+                            className={`flex min-h-[42px] items-center gap-3 rounded-md border px-3 py-2 ${canUseApolloScannerOnly(formData.hardware?.gateway) ? 'cursor-pointer border-gray-300 bg-white text-gray-700' : 'cursor-not-allowed border-gray-200 bg-gray-100 text-gray-400'}`}
+                        >
+                            <input
+                                type="checkbox"
+                                name="scannerOnly"
+                                checked={formData.hardware?.scannerOnly === true}
+                                disabled={!canUseApolloScannerOnly(formData.hardware?.gateway)}
+                                onChange={(event) => onDataChange('hardware', 'scannerOnly', event.target.checked, false)}
+                                className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 disabled:cursor-not-allowed disabled:text-gray-400"
+                            />
+                            <span className="text-sm font-medium">Scanner only</span>
+                        </label>    );
 
     return (
         <div className="detail-panel-enter detail-panel-enter-active">
             <div className="p-4 bg-gray-100 rounded-b-lg border-t border-gray-200">
-                <h3 className="text-lg font-bold mb-4 text-gray-800">Edit Kiosk: {kiosk.stationid}</h3>
+                <h3 className="text-lg font-bold mb-2 text-gray-800">{tabbed ? `${sharedClientId || kiosk.stationid} settings` : `Edit Kiosk: ${kiosk.stationid}`}</h3>
+                {tabbed && <>
+                    <p className="mb-4 text-sm text-slate-500">Client defaults apply to V2 and app-controlled stations. Station pricing overrides are preserved. Edit each station’s address, Place and Wi-Fi on its card.</p>
+                    <nav aria-label="Station settings sections" className="mb-4 flex flex-wrap gap-1 rounded-xl bg-white p-1">
+                        {stationTabs.map(([key, label]) => <button type="button" key={key} aria-pressed={openSection === key} onClick={() => setOpenSection(key)} className={`rounded-lg px-3 py-2 text-sm font-semibold ${openSection === key ? 'bg-cyan-700 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>{label}</button>)}
+                    </nav>
+                </>}
 
-                <Section title="Info" sectionKey="info" isOpen={openSection === 'info'} onToggle={handleToggleSection} onSave={handleSave} data={formData.info} isChanged={JSON.stringify(formData.info) !== JSON.stringify(originalData.info)}>
+                <Section tabbed={tabbed} saveDisabled={saveDisabled} title="Info" sectionKey="info" isOpen={openSection === 'info'} onToggle={handleToggleSection} onSave={handleSave} data={formData.info} isChanged={JSON.stringify(formData.info) !== JSON.stringify(originalData.info)}>
+                    <fieldset aria-label={sharedClientId ? 'Client address defaults' : 'Station address'} disabled={Boolean(sharedClientId) && !addressDefaultsEnabled} className="grid min-w-0 gap-4 sm:grid-cols-2">
+                    {sharedClientId && <legend className="mb-3 text-sm font-semibold text-slate-800">Address defaults</legend>}
                     <FormInput label="Location" name="location" value={formData.info?.location} section="info" onDataChange={onDataChange} />
-                    <FormInput label="Place" name="place" value={formData.info?.place} section="info" onDataChange={onDataChange} />
+                    {!sharedClientId && <FormInput label="Place" name="place" value={formData.info?.place} section="info" onDataChange={onDataChange} />}
                     <FormInput label="Address" name={addressFieldName} value={formData.info?.[addressFieldName]} section="info" onDataChange={onDataChange} />
                     <FormInput label="City" name="city" value={formData.info?.city} section="info" onDataChange={onDataChange} />
                     <FormInput label="State" name="state" value={formData.info?.state} section="info" onDataChange={onDataChange} />
@@ -356,29 +418,32 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, _clientInfo, t, _serverUiVe
                         <><FormInput label="Latitude" name="lat" value={formData.info?.lat} section="info" onDataChange={onDataChange} /><FormInput label="Longitude" name="lon" value={formData.info?.lon} section="info" onDataChange={onDataChange} /></>
                     )}
                     <FormInput label="Location Type" name="locationtype" value={formData.info?.locationtype} section="info" onDataChange={onDataChange} />
-                    <FormInput label="Client" name="client" value={formData.info?.client} section="info" onDataChange={onDataChange} />
+                    </fieldset>
+                    {sharedClientId && <p className="text-xs text-slate-600">{addressDefaultsEnabled ? 'Each kiosk can override this address.' : 'Address defaults require the updated settings service.'}</p>}
+                    <FormInput label="Client" name="client" value={formData.info?.client} section="info" onDataChange={onDataChange} disabled={tabbed} />
+                    {tabbed && <p className="text-xs text-slate-500">Use Change client on the station card to change this assignment.</p>}
                     <div className="grid grid-cols-2 gap-4">
                         <FormInput label="Account Name" name="account" value={formData.info?.account} section="info" onDataChange={onDataChange} />
                         <FormInput label="Account %" name="accountpercent" value={formData.info?.accountpercent} section="info" type="number" onDataChange={onDataChange} />
                     </div>
                     <FormInput label="Group" name="group" value={formData.info?.group} section="info" onDataChange={onDataChange} />
                     <div className="grid grid-cols-2 gap-4">
-                        <FormInput label="Rep" name="rep" value={formData.info?.rep} section="info" onDataChange={onDataChange} />
+                        <FormInput label="Rep" name="rep" value={formData.info?.rep} section="info" onDataChange={onDataChange} disabled={tabbed && !clientInfo?.isAdmin} />
                         <FormInput label="Rep %" name="reppercent" value={formData.info?.reppercent} section="info" type="number" onDataChange={onDataChange} />
                     </div>
                 </Section>
 
-                <Section title="WiFi" sectionKey="wifi" isOpen={openSection === 'wifi'} onToggle={handleToggleSection} onSave={handleSave} data={formData.wifi} isChanged={JSON.stringify(formData.wifi) !== JSON.stringify(originalData.wifi)}>
+                <Section tabbed={tabbed} saveDisabled={saveDisabled} title="WiFi" sectionKey="wifi" isOpen={openSection === 'wifi'} onToggle={handleToggleSection} onSave={handleSave} data={formData.wifi} isChanged={JSON.stringify(formData.wifi) !== JSON.stringify(originalData.wifi)}>
                     <FormInput label="WiFi Name" name="name" value={formData.wifi?.name} section="wifi" onDataChange={onDataChange} />
-                    <FormInput label="WiFi Password" name="password" value={formData.wifi?.password} section="wifi" onDataChange={onDataChange} />
+                    <FormInput label="WiFi Password" type={tabbed ? 'password' : 'text'} name="password" value={formData.wifi?.password} section="wifi" onDataChange={onDataChange} />
                 </Section>
                 {usesNewSchemaInfo && (
-                    <Section title="Form Options" sectionKey="formoptions" isOpen={openSection === 'formoptions'} onToggle={handleToggleSection} onSave={handleSave} data={formData.formoptions} isChanged={JSON.stringify(formData.formoptions) !== JSON.stringify(originalData.formoptions)}>
+                    <Section tabbed={tabbed} saveDisabled={saveDisabled} title="Form Options" sectionKey="formoptions" isOpen={openSection === 'formoptions'} onToggle={handleToggleSection} onSave={handleSave} data={formData.formoptions} isChanged={JSON.stringify(formData.formoptions) !== JSON.stringify(originalData.formoptions)}>
                         <FormToggle label="Active" name="active" checked={formData.formoptions?.active} section="formoptions" onDataChange={onDataChange} />
                     </Section>
                 )}
                 {usesNewSchemaInfo && (
-                    <Section title="Marketing Options" sectionKey="marketingoptions" isOpen={openSection === 'marketingoptions'} onToggle={handleToggleSection} onSave={handleSave} data={formData.marketingoptions} isChanged={JSON.stringify(formData.marketingoptions) !== JSON.stringify(originalData.marketingoptions)}>
+                    <Section tabbed={tabbed} saveDisabled={saveDisabled} title="Marketing Options" sectionKey="marketingoptions" isOpen={openSection === 'marketingoptions'} onToggle={handleToggleSection} onSave={handleSave} data={formData.marketingoptions} isChanged={JSON.stringify(formData.marketingoptions) !== JSON.stringify(originalData.marketingoptions)}>
                         <FormToggle label="Active" name="active" checked={formData.marketingoptions?.active} section="marketingoptions" onDataChange={onDataChange} />
                         <FormInput label="Button URL" name="buttonUrl" value={formData.marketingoptions?.buttonUrl} section="marketingoptions" onDataChange={onDataChange} />
                         <div className="rounded-md border border-gray-200 p-4">
@@ -429,11 +494,11 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, _clientInfo, t, _serverUiVe
                     </Section>
                 )}
                 {usesNewSchemaInfo && (
-                    <Section title="Analytics Options" sectionKey="analyticsoptions" isOpen={openSection === 'analyticsoptions'} onToggle={handleToggleSection} onSave={handleSave} data={formData.analyticsoptions} isChanged={JSON.stringify(formData.analyticsoptions) !== JSON.stringify(originalData.analyticsoptions)}>
+                    <Section tabbed={tabbed} saveDisabled={saveDisabled} title="Analytics Options" sectionKey="analyticsoptions" isOpen={openSection === 'analyticsoptions'} onToggle={handleToggleSection} onSave={handleSave} data={formData.analyticsoptions} isChanged={JSON.stringify(formData.analyticsoptions) !== JSON.stringify(originalData.analyticsoptions)}>
                         <FormToggle label="Active" name="active" checked={formData.analyticsoptions?.active} section="analyticsoptions" onDataChange={onDataChange} />
                     </Section>
                 )}
-                <Section title="Hardware" sectionKey="hardware" isOpen={openSection === 'hardware'} onToggle={handleToggleSection} onSave={handleSave} data={formData.hardware} isChanged={JSON.stringify(formData.hardware) !== JSON.stringify(originalData.hardware)}>
+                <Section tabbed={tabbed} saveDisabled={saveDisabled} title="Hardware" sectionKey="hardware" isOpen={openSection === 'hardware'} onToggle={handleToggleSection} onSave={handleSave} data={formData.hardware} isChanged={JSON.stringify(formData.hardware) !== JSON.stringify(originalData.hardware)}>
                     <FormMultiSwitch label="Station Vendor" name="vendor" options={['besiter', 'lita']} value={formData.hardware?.vendor || 'besiter'} section="hardware" onDataChange={(sec, name, val) => { onDataChange(sec, name, val); onDataChange(sec, 'serialPort', val === 'lita' ? '/dev/ttyS1' : '/dev/ttySMT7'); onDataChange(sec, 'slotsPerBoard', val === 'lita' ? 12 : 4); if (val === 'lita') { onDataChange(sec, 'checkoutExecution', 'local'); onDataChange(sec, 'billingOwner', 'local_station_v1'); onDataChange(sec, 'boardCount', 1); } }} />
                     <FormMultiSwitch label="Rental Controller" name="checkoutExecution" options={['backend', 'local']} value={formData.hardware?.checkoutExecution || 'backend'} section="hardware" onDataChange={(sec, name, val) => { onDataChange(sec, name, val); onDataChange(sec, 'billingOwner', val === 'local' ? 'local_station_v1' : ''); }} />
                     {formData.hardware?.checkoutExecution === 'local' && <>
@@ -441,43 +506,17 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, _clientInfo, t, _serverUiVe
                         <FormInput label="Board Count" name="boardCount" type="number" value={formData.hardware.boardCount || 1} section="hardware" onDataChange={onDataChange} />
                         <FormInput label="Slots per Board" name="slotsPerBoard" type="number" value={formData.hardware.slotsPerBoard || (formData.hardware.vendor === 'lita' ? 12 : 4)} section="hardware" onDataChange={onDataChange} />
                     </>}
-                    <FormMultiSwitch 
-                        label="Gateway" 
-                        name="gateway" 
-                        options={GATEWAYS}
-                        value={toGatewayOption(formData.hardware?.gateway)}
-                        section="hardware" 
-                        onDataChange={handleGatewayChange} />
-                    <FormMultiSwitch 
-                        label="Gateway Options" 
-                        name="gatewayoptions" 
-                        options={usesNewSchemaInfo ? V2_GATEWAY_OPTIONS : V1_GATEWAY_OPTIONS}
-                        value={{'INITIALPRICE': 'INITIAL', 'FULLPRICE':'FULL', 'OPENMODE':'OPEN', 'CLOSEDLOOP':'CLOSED', 'RESERVATION':'RES'}[formData.hardware?.gatewayoptions] || formData.hardware?.gatewayoptions} 
-                        section="hardware" 
-                        onDataChange={handleGatewayOptionsChange} 
-                    />
+                    {!tabbed && gatewayControls}
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:items-end">
-                        <FormInput
+                        {!sharedClientId && <FormInput
                             label="Terminal SN"
                             name="sn"
                             value={formData.hardware?.sn}
                             section="hardware"
                             onDataChange={onDataChange}
                             disabled={!canEditTerminalSerial(formData.hardware?.gateway)}
-                        />
-                        <label
-                            className={`flex min-h-[42px] items-center gap-3 rounded-md border px-3 py-2 ${canUseApolloScannerOnly(formData.hardware?.gateway) ? 'cursor-pointer border-gray-300 bg-white text-gray-700' : 'cursor-not-allowed border-gray-200 bg-gray-100 text-gray-400'}`}
-                        >
-                            <input
-                                type="checkbox"
-                                name="scannerOnly"
-                                checked={formData.hardware?.scannerOnly === true}
-                                disabled={!canUseApolloScannerOnly(formData.hardware?.gateway)}
-                                onChange={(event) => onDataChange('hardware', 'scannerOnly', event.target.checked, false)}
-                                className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 disabled:cursor-not-allowed disabled:text-gray-400"
-                            />
-                            <span className="text-sm font-medium">Scanner only</span>
-                        </label>
+                        />}
+                        {!tabbed && scannerControl}
                     </div>
                     <FormInput label="Quarantine Time" name="quarantine.time" value={formData.hardware?.quarantine?.time} section="hardware" onDataChange={onDataChange} />
                     <FormMultiSwitch label="Quarantine Unit" name="quarantine.unit" options={['min', 'hours', 'days']} value={formData.hardware?.quarantine?.unit} section="hardware" onDataChange={onDataChange} />
@@ -485,13 +524,13 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, _clientInfo, t, _serverUiVe
                     <FormSlider label="Dispense Power Level" name="power" value={formData.hardware?.power} section="hardware" min="0" max="100" onDataChange={onDataChange} />
                     {!isNewBoundKiosk && (
                         <>
-                            <FormInput label="Type" name="type" value={formData.hardware?.type} section="hardware" onDataChange={onDataChange} disabled />
+                            {!sharedClientId && <FormInput label="Type" name="type" value={formData.hardware?.type} section="hardware" onDataChange={onDataChange} disabled />}
                             <FormInput label="Module Version" name="modversion" value={formData.hardware?.modversion} section="hardware" onDataChange={onDataChange} />
                             <FormInput label="Mode" name="mode" value={formData.hardware?.mode} section="hardware" onDataChange={onDataChange} />
-                            <div className="grid grid-cols-2 gap-4">
+                            {!sharedClientId && <div className="grid grid-cols-2 gap-4">
                                 <FormInput label="Modules" name="modules" value={formData.hardware?.modules} section="hardware" onDataChange={onDataChange} disabled />
                                 <FormInput label="CPU" name="cpu" value={formData.hardware?.cpu} section="hardware" onDataChange={onDataChange} disabled />
-                            </div>
+                            </div>}
                             <FormMultiSwitch label="Heartbeat Rate" name="hrate" options={['20', '40', '60']} value={String(formData.hardware?.hrate)} section="hardware" onDataChange={onDataChange} />
                             <FormMultiSwitch
                                 label="Screen"
@@ -505,80 +544,42 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, _clientInfo, t, _serverUiVe
                             <FormInput label="Server" name="server" value={formData.hardware?.server} section="hardware" onDataChange={onDataChange} />
                         </>
                     )}
+                    {hardwareExtra}
                 </Section>
                 
-                <Section title="Pricing" sectionKey="pricing" isOpen={openSection === 'pricing'} onToggle={handleToggleSection} onSave={handleSave} data={formData.pricing} isChanged={JSON.stringify(formData.pricing) !== JSON.stringify(originalData.pricing)}>
+                <Section tabbed={tabbed} saveDisabled={saveDisabled || (formData.pricing?.text === 'EVENT - COMP' && (formData.hardware?.checkoutExecution !== 'local' || formData.hardware?.billingOwner !== 'local_station_v1'))} title="Pricing" sectionKey="pricing" isOpen={openSection === 'pricing'} onToggle={handleToggleSection} onSave={handleSave} data={formData.pricing} isChanged={JSON.stringify(formData.pricing) !== JSON.stringify(originalData.pricing)}>
+                    <PricingOnlineSection pricing={formData.pricing} disabled={saveDisabled} onChange={pricing => setFormData(previous => ({...previous, pricing}))} />
+                    {(sharedClientId || formData.hardware?.checkoutExecution === 'local' && formData.hardware?.billingOwner === 'local_station_v1') && <PricingCheckoutCards pricing={formData.pricing} hardware={formData.hardware} paymentTerminal={kiosk.paymentTerminal} disabled={saveDisabled} barcodeIntegrationControl={<>{barcodeIntegrationControl}{canUseApolloScannerOnly(formData.hardware?.gateway) && scannerControl}</>} onChange={pricing => setFormData(previous => ({...previous, pricing, hardware: hardwareForCardTerminal(previous.hardware, pricing)}))} />}
+                    <fieldset aria-label="Rental pricing" disabled={checkoutPricingDisabled(formData.pricing, formData.hardware)} className={`min-w-0 rounded-xl border border-slate-200 p-4 ${checkoutPricingDisabled(formData.pricing, formData.hardware) ? 'bg-slate-50 opacity-50' : 'bg-white'}`} >
+                        <legend className="px-1 text-sm font-bold text-slate-900">Pricing</legend>
+                    <div className="mb-4 grid gap-4 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+                        <div className="min-w-0">
+                            <FormMultiSwitch label="Payment mode" name="gatewayoptions" options={usesNewSchemaInfo ? V2_GATEWAY_OPTIONS : V1_GATEWAY_OPTIONS} value={{INITIALPRICE: 'INITIAL', FULLPRICE: 'FULL', OPENMODE: 'OPEN', CLOSEDLOOP: 'CLOSED', RESERVATION: 'RES'}[formData.hardware?.gatewayoptions] || formData.hardware?.gatewayoptions} section="hardware" onDataChange={handleGatewayOptionsChange} />
+                            <p className="mt-2 text-xs leading-5 text-slate-600">{pricingExample.paymentHelp}</p>
+                        </div>
+                        <FormMultiSwitch label="Kiosk Mode" name="kioskmode" options={['PURCHASE', 'LEASE']} value={formData.pricing?.kioskmode} section="pricing" onDataChange={onDataChange} />
+                    </div>
                     <div className="grid grid-cols-3 gap-4 mb-4">
                         <div className="col-span-2">
                             <FormMultiSwitch label="Currency" name="currency" options={['US', 'CAN', 'EUR']} value={formData.pricing?.currency} section="pricing" onDataChange={handleCurrencyChange} />
                         </div>
                         <FormInput label="Symbol" name="symbol" value={formData.pricing?.symbol} section="pricing" onDataChange={onDataChange} disabled />
-                        <FormInput label="Auth Amount" name="authamount" value={formData.pricing?.authamount} section="pricing" onDataChange={onDataChange} />
-                        <FormInput label="Daily Price" name="dailyprice" value={formData.pricing?.dailyprice} section="pricing" type="number" onDataChange={onDataChange} />
-                        <FormInput label="Buy Price" name="buyprice" value={formData.pricing?.buyprice} section="pricing" type="number" onDataChange={onDataChange} />
-                        <FormInput label={t('lease_amount')} name="leaseamount" value={formData.pricing?.leaseamount} section="pricing" type="number" onDataChange={onDataChange} disabled={formData.pricing?.kioskmode === 'PURCHASE'} />
-                        <FormInput label="Tax Rate" name="taxrate" value={formData.pricing?.taxrate} section="pricing" type="number" onDataChange={onDataChange} />
-                        <FormInput label="I. Period (hrs)" name="initialperiod" value={formData.pricing?.initialperiod} section="pricing" type="number" onDataChange={onDataChange} />
-                        <FormInput label="Overdue" name="overdue" value={formData.pricing?.overdue} section="pricing" type="number" onDataChange={onDataChange} />
+                        <FormInput label="Auth Amount" name="authamount" value={formData.pricing?.authamount} section="pricing" onDataChange={onDataChange} helpText={pricingHelp('authamount')} />
+                        <FormInput label="Daily Price" name="dailyprice" value={formData.pricing?.dailyprice} section="pricing" type="number" onDataChange={onDataChange} helpText={pricingHelp('dailyprice')} />
+                        <FormInput label="Buy Price" name="buyprice" value={formData.pricing?.buyprice} section="pricing" type="number" onDataChange={onDataChange} helpText={pricingHelp('buyprice')} />
+                        <FormInput label={t('lease_amount')} name="leaseamount" value={formData.pricing?.leaseamount} section="pricing" type="number" onDataChange={onDataChange} disabled={formData.pricing?.kioskmode === 'PURCHASE'} helpText={pricingHelp('leaseamount')} />
+                        <FormInput label="Tax Rate" name="taxrate" value={formData.pricing?.taxrate} section="pricing" type="number" onDataChange={onDataChange} helpText={pricingHelp('taxrate')} />
+                        <FormInput label="I. Period (hrs)" name="initialperiod" value={formData.pricing?.initialperiod} section="pricing" type="number" onDataChange={onDataChange} helpText={pricingHelp('initialperiod')} />
+                        <FormInput label="Overdue" name="overdue" value={formData.pricing?.overdue} section="pricing" type="number" onDataChange={onDataChange} helpText={pricingHelp('overdue')} />
                     </div>
                     <FormInput label="Profile" name="profile" value={formData.pricing?.profile} section="pricing" onDataChange={onDataChange} />
-                    <FormMultiSwitch label="Kiosk Mode" name="kioskmode" options={['PURCHASE', 'LEASE']} value={formData.pricing?.kioskmode} section="pricing" onDataChange={onDataChange} />
-                    <FormSelect 
-                        label="Text" 
-                        name="text" 
-                        value={formData.pricing?.text} 
-                        section="pricing" 
-                        onDataChange={onDataChange}
-                        options={[
-                            'PURCHASE - SIMPLE DAILY', 'PURCHASE - MIXED DAILY', 'PURCHASE SIMPLE 24 HRS', 
-                            'PURCHASE - MIXED DAY', 'LEASE - SIMPLE DAILY', 'LEASE - MIXED DAILY', 'EVENT - SIMPLE'
-                        ]}
-                    />
-                    {kiosk?.hardware?.checkoutExecution === 'local' && kiosk?.hardware?.billingOwner === 'local_station_v1' && (
-                        <div className="mt-4">
-                            {kiosk?.hardware?.gateway === 'STRIPE' && <div className="mb-4">
-                                <FormToggle label="Touch" name="touch" checked={formData.pricing?.touch !== false} section="pricing" onDataChange={onDataChange} disabled={formData.pricing?.offline === true} />
-                                <p className="mt-1 text-sm text-gray-600">On: use the touchscreen rental menu. Off: tap a card directly to rent. Sold out disables card collection automatically; charger returns remain available.</p>
-                                {formData.pricing?.offline === true && <p className="mt-1 text-sm text-gray-600">No-card rental mode requires Touch to be on.</p>}
-                            </div>}
-                            <FormToggle label="Offline mode (no card payment)" name="offline" checked={formData.pricing?.offline === true} section="pricing" onDataChange={(section, name, value) => { onDataChange(section, name, value); if (value) onDataChange('pricing', 'touch', true); }} />
-                            <p className="mt-1 text-sm text-gray-600">Rent immediately releases an eligible charger without payment. Rentals and returns sync when connected.</p>
-                            {kiosk?.hardware?.gateway === 'STRIPE' && (
-                                <div className="mt-4">
-                                    <FormToggle label="Stripe offline card payments" name="stripeOfflinePayments" checked={formData.pricing?.stripeOfflinePayments === true} section="pricing" onDataChange={onDataChange} />
-                                    <p className="mt-1 text-sm text-gray-600">Accept card payments during an internet outage and submit them when connected. Bank approval and deposit holds are delayed; a payment can decline after the charger is released. Turning this off stops new offline card payments after the station syncs.</p>
-                                    {formData.pricing?.offline === true && <p className="mt-1 text-sm text-gray-600">No-card rental mode takes priority. Turn it off to collect card payments.</p>}
-                                    {formData.pricing?.stripeOfflinePayments === true && (
-                                        <div className="mt-3 grid grid-cols-2 gap-4">
-                                            <FormInput label="Offline payment limit" name="stripeOfflineMaxPayment" value={formData.pricing?.stripeOfflineMaxPayment ?? 100} section="pricing" type="number" onDataChange={onDataChange} />
-                                            <FormInput label="Pending offline total limit" name="stripeOfflineMaxPending" value={formData.pricing?.stripeOfflineMaxPending ?? 500} section="pricing" type="number" onDataChange={onDataChange} />
-                                            <p className="col-span-2 text-sm text-gray-600">Limits use the station payment currency. Connect and update the reader before offline use.</p>
-                                        </div>
-                                    )}
-                                </div>
-                            )}
-                        </div>
-                    )}
-                    <div className="mt-4 max-w-xs">
-                        <FormToggle label="Online" name="online" checked={formData.pricing?.online !== false} section="pricing" onDataChange={onDataChange} />
-                    </div>
-                    <div className="mt-4">
-                        <label className="block text-sm font-medium text-gray-700 mb-2">UIDs</label>
-                        <div className="grid grid-cols-3 gap-2">
-                            {Array.from({ length: PRICING_UID_FIELD_COUNT }).map((_, index) => (
-                                <FormInput
-                                    key={`uid-${index}`}
-                                    name={`uids.${index}`}
-                                    value={formData.pricing?.uids?.[index]}
-                                    section="pricing"
-                                    onDataChange={onDataChange} />
-                            ))}
-                        </div>
-                    </div>
+                    <PricingStructureCards pricing={formData.pricing} allowEventComp={formData.hardware?.checkoutExecution === 'local' && formData.hardware?.billingOwner === 'local_station_v1'} onChange={text => onDataChange('pricing', 'text', text)} />
+                    {formData.pricing?.text === 'EVENT - COMP' && <p className="text-sm text-blue-700">Event Simple card flow and displayed rates remain in place. This plan releases the card authorization and collects no rental or purchase charge, even when a charger is not returned. Available only with local checkout and updated backend support.</p>}
+                    </fieldset>
                 </Section>
                 
-                {!isNewBoundKiosk && (
-                    <Section title="UI" sectionKey="ui" isOpen={openSection === 'ui'} onToggle={handleToggleSection} onSave={handleSave} data={formData.ui} isChanged={JSON.stringify(formData.ui) !== JSON.stringify(originalData.ui)}>
+                {!tabbed && !isNewBoundKiosk && (
+                    <Section tabbed={tabbed} saveDisabled={saveDisabled} title="UI" sectionKey="ui" isOpen={openSection === 'ui'} onToggle={handleToggleSection} onSave={handleSave} data={formData.ui} isChanged={JSON.stringify(formData.ui) !== JSON.stringify(originalData.ui)}>
                         <FormInput label="UI Version" name="version" value={formData.ui?.version} section="ui" onDataChange={onDataChange} disabled />
                         <div className="grid grid-cols-2 gap-4">
                             <FormColorPicker label="Background Color 1" name="colors.bcolor1" value={formData.ui?.colors?.bcolor1} section="ui" onDataChange={onDataChange} />

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {buildSectionUiSnapshot, getChargerentAppProfile, getProfileDeviceTypes, getTerminalProfileCopy, isProfileSectionTarget, mergeProfileSection, readP68Locales, setTerminalProfileCopy, writeP68Locales} from '../functions/uiProfileSections.mjs';
 import {createDefaultKioskUiProfile} from '../src/utils/kioskUiProfiles.js';
 import {normalizeKioskData} from '../src/utils/helpers.js';
-import {isProfileDeviceSectionAvailable, profileDeviceStatus} from '../src/utils/profileDevices.js';
+import {isProfileDeviceSectionAvailable, profileDeviceStatus, resolveProfileKiosks} from '../src/utils/profileDevices.js';
 import {createProfilePreviewApi} from '../src/utils/profilePreview.js';
 
 const profile = () => ({...createDefaultKioskUiProfile('CLIENT'), terminalProfiles: {apollo: {translations: {en: {startpage: {title: 'Welcome'}}}}}});
@@ -64,7 +64,7 @@ test('Chargerent app editor is isolated to integrated kiosk client profiles', ()
   delete legacyProfile.applicationProfiles;
 
   assert.equal(isProfileDeviceSectionAvailable('chargerentApp', capabilities, [integratedKiosk], appProfile), true);
-  assert.equal(isProfileDeviceSectionAvailable('chargerentApp', capabilities, [], appProfile), true);
+  assert.equal(isProfileDeviceSectionAvailable('chargerentApp', capabilities, [], appProfile), false);
   assert.equal(isProfileDeviceSectionAvailable('chargerentApp', capabilities, [legacyKiosk], legacyProfile), false);
   assert.equal(isProfileDeviceSectionAvailable('chargerentApp', {}, [integratedKiosk], appProfile), false);
   assert.equal(isProfileDeviceSectionAvailable('kiosk', capabilities, [legacyKiosk], legacyProfile), true);
@@ -237,21 +237,74 @@ test('client app save preserves rate variants without changing other profile sec
   }
 });
 
-test('client app saves enforce a 15% minimum and older drafts open at that minimum', async()=>{
+test('app interaction preserves legacy station settings unless an explicit boolean is saved', async () => {
+  const {defaultChargerentAppProfile, normalizeChargerentAppProfile, chargerentAppProfileForService} = await import('../src/utils/chargerentAppProfile.js');
+  const value = defaultChargerentAppProfile();
+  assert.equal(Object.hasOwn(normalizeChargerentAppProfile(value).checkout, 'touch'), false);
+  for (const touch of [true, false]) {
+    value.checkout.touch = touch;
+    assert.equal(normalizeChargerentAppProfile(value).checkout.touch, touch);
+    assert.throws(() => chargerentAppProfileForService(value, null, {receiptPages: 1}), /updated app profile service/);
+    assert.equal(chargerentAppProfileForService(value, null, {receiptPages: 1, chargerentAppKioskPublishing: 1}).checkout.touch, touch);
+  }
+  for (const touch of ['false', 0, null]) {
+    value.checkout.touch = touch;
+    assert.throws(() => normalizeChargerentAppProfile(value), /Touch or No touch/);
+    const original = profile(), source = structuredClone(original);
+    source.applicationProfiles.chargerentMedia.checkout.touch = touch;
+    assert.throws(() => mergeProfileSection(original, source, 'chargerentApp'));
+  }
+});
+
+test('client app saves accept 10% to 50% and reopen the exact saved height', async()=>{
   const {defaultChargerentAppProfile,normalizeChargerentAppProfile,readChargerentAppProfile}=await import('../src/utils/chargerentAppProfile.js');
-  for(const height of [.15,.16,.20,.50]){
+  for(const height of [.10,.149,.15,.16,.20,.50]){
     const original=profile(), source=structuredClone(original);
     source.applicationProfiles.chargerentMedia.checkout.height=height;
     assert.equal(getChargerentAppProfile(mergeProfileSection(original,source,'chargerentApp')).checkout.height,height);
     assert.equal(normalizeChargerentAppProfile({...defaultChargerentAppProfile(),checkout:{enabled:true,height}}).checkout.height,height);
   }
-  for(const height of [.10,.149,.501]){
+  for(const height of [.099,.501]){
     const original=profile(), source=structuredClone(original);
     source.applicationProfiles.chargerentMedia.checkout.height=height;
-    assert.throws(()=>mergeProfileSection(original,source,'chargerentApp'),/15% to 50%/);
-    assert.throws(()=>normalizeChargerentAppProfile({...defaultChargerentAppProfile(),checkout:{enabled:true,height}}),/15% to 50%/);
+    assert.throws(()=>mergeProfileSection(original,source,'chargerentApp'),/10% to 50%/);
+    assert.throws(()=>normalizeChargerentAppProfile({...defaultChargerentAppProfile(),checkout:{enabled:true,height}}),/10% to 50%/);
   }
   const legacy=profile();legacy.applicationProfiles.chargerentMedia.checkout.height=.10;
-  assert.equal(readChargerentAppProfile(legacy).checkout.height,.15);
+  assert.equal(readChargerentAppProfile(legacy).checkout.height,.10);
   assert.equal(legacy.applicationProfiles.chargerentMedia.checkout.height,.10);
+});
+
+test('V2 screen software and the integrated app have separate profile targets', () => {
+  const legacy = {stationid: 'US8011', hardware: {type: 'CK48', screen: '32in'}, ui: {mode: 'UI'}};
+  const app = {...structuredClone(legacy), stationid: 'US8012', profileCapabilities: {chargerentApp: true}};
+  assert.deepEqual(getProfileDeviceTypes(legacy), ['kiosk']);
+  assert.deepEqual(getProfileDeviceTypes(app), ['chargerentApp']);
+  for (const target of ['kiosk', 'admin']) {
+    assert.equal(isProfileSectionTarget(legacy, target), true);
+    assert.equal(isProfileSectionTarget(app, target), false);
+    assert.throws(() => buildSectionUiSnapshot(app, profile(), target, {}, 'now'), /does not support/);
+  }
+  assert.equal(isProfileSectionTarget(legacy, 'chargerentApp'), false);
+  assert.equal(isProfileSectionTarget(app, 'chargerentApp'), true);
+  assert.deepEqual(getProfileDeviceTypes({...app, hardware: {gateway: 'PAYTERP68', screen: '32in'}}), ['chargerentApp', 'p68'], 'a separate payment terminal retains its own editor');
+});
+
+test('only assigned station types expose tabs, including clients with saved drafts but no stations', () => {
+  const legacy = {stationid: 'US8011', hardware: {type: 'CK48', screen: '32in'}};
+  const app = {stationid: 'US8012', hardware: {screen: '32in'}, profileCapabilities: {chargerentApp: true}};
+  const capabilities = {chargerentAppProfiles: 1}, saved = profile();
+  for (const [stations, expected] of [[[legacy], [true, false]], [[app], [false, true]], [[legacy, app], [true, true]], [[], [false, false]], [[{hardware: {screen: 'no screen'}}], [false, false]]]) {
+    assert.deepEqual(['kiosk', 'chargerentApp'].map(section => isProfileDeviceSectionAvailable(section, capabilities, stations, saved)), expected);
+  }
+});
+
+test('the current assignment index replaces stale flags without changing station records', () => {
+  const kiosks = [{stationid: 'US8011', hardware: {screen: '32in'}, profileCapabilities: {chargerentApp: true}}, {stationid: 'US8012', hardware: {screen: '32in'}}];
+  const before = structuredClone(kiosks);
+  const result = resolveProfileKiosks(kiosks, {integratedKioskStationIds: ['us8012']});
+  assert.deepEqual(result.map(getProfileDeviceTypes), [['kiosk'], ['chargerentApp']]);
+  assert.deepEqual(resolveProfileKiosks(kiosks, {integratedKioskStationIds: []}).map(getProfileDeviceTypes), [['kiosk'], ['kiosk']]);
+  assert.deepEqual(kiosks, before);
+  assert.equal(resolveProfileKiosks(kiosks, {}), kiosks, 'older responses retain explicit supplied capability data');
 });

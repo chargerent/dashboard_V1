@@ -1,6 +1,6 @@
 // src/components/forms/FormFields.jsx
 
-export const FormInput = ({ label, name, value, section, type = "text", onDataChange, disabled = false, isInvalid = false, errorMessage = null }) => (
+export const FormInput = ({ label, name, value, section, type = "text", onDataChange, disabled = false, isInvalid = false, errorMessage = null, helpText = null }) => (
     <div>
         <label className="block text-sm font-medium text-gray-700 mb-1">{label}</label>
         <input
@@ -14,6 +14,7 @@ export const FormInput = ({ label, name, value, section, type = "text", onDataCh
             }}
             className={`w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm disabled:bg-gray-100 disabled:text-gray-500 ${isInvalid ? 'border-red-500' : 'border-gray-300'}`}
         />
+        {helpText && <p className="mt-1 text-[11px] leading-5 text-slate-600">{helpText}</p>}
         {isInvalid && errorMessage && (
             <p className="mt-1 text-xs text-red-600">{errorMessage}</p>
         )}
