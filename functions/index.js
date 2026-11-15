@@ -13065,6 +13065,53 @@ exports.support_publicIntake = functions.runWith({
   action: (data) => supportTickets.createPublicTicket(data),
 }));
 
+const iaapaIdentityVerifier = new (require("google-auth-library").OAuth2Client)();
+const iaapaIdentityAudience =
+  "https://us-central1-node-red-alerts.cloudfunctions.net/support_iaapaIntake";
+
+exports.support_iaapaIntake = onRequest({
+  region: "us-central1",
+  invoker: ["176963151151-compute@developer.gserviceaccount.com"],
+  timeoutSeconds: 20,
+}, async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (req.method !== "POST") {
+    res.set("Allow", "POST");
+    res.status(405).json({ok: false, error: "method-not-allowed"});
+    return;
+  }
+  try {
+    const ticket = await iaapaIdentityVerifier.verifyIdToken({
+      idToken: req.get("X-Chargerent-Instance-Identity") || "",
+      audience: iaapaIdentityAudience,
+    });
+    const instance = ticket.getPayload()?.google?.compute_engine;
+    if (instance?.project_id !== "node-red-alerts" ||
+        instance?.instance_name !== "charge-rent" ||
+        String(instance?.instance_id) !== "5268836388818979503") {
+      res.status(403).json({ok: false, error: "unrecognized-website-instance"});
+      return;
+    }
+  } catch {
+    res.status(403).json({ok: false, error: "unauthorized"});
+    return;
+  }
+
+  const data = getRequestData(req);
+  if (data?.lead?.requestType !== "iaapa" ||
+      typeof data?.quoteId !== "string" ||
+      !/^IAAPA-[a-f0-9-]{36}$/.test(data.quoteId)) {
+    res.status(400).json({ok: false, error: "invalid-request"});
+    return;
+  }
+  try {
+    res.status(200).json(await supportTickets.createPublicTicket(data));
+  } catch {
+    console.error("IAAPA website intake could not save a lead");
+    res.status(500).json({ok: false, error: "could-not-save-lead"});
+  }
+});
+
 exports.support_publicMessageEvent = functions.runWith({
   secrets: [SUPPORT_COMMUNICATIONS_WEBHOOK_TOKEN],
   timeoutSeconds: 30,
