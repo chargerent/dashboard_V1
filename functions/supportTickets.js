@@ -486,12 +486,23 @@ function normalizePublicSubmission(payload, {createdAt = null, createdAtIso = ne
     throw new Error("A submission payload is required.");
   }
   const lead = payload.lead && typeof payload.lead === "object" && !Array.isArray(payload.lead) ? payload.lead : {};
-  const requestType = ["event", "venue", "vending", "other"].includes(lead.requestType) ? lead.requestType : "other";
+  const isIaapa = lead.requestType === "iaapa";
+  const requestType = isIaapa ? "event" :
+    ["event", "venue", "vending", "other"].includes(lead.requestType) ? lead.requestType : "other";
   const requestedCategory = cleanText(payload.category, 50);
-  const category = SUPPORT_CATEGORIES.has(requestedCategory) ? requestedCategory : requestCategory(requestType);
+  const category = isIaapa ? "sales" :
+    SUPPORT_CATEGORIES.has(requestedCategory) ? requestedCategory : requestCategory(requestType);
   const email = cleanEmail(lead.email);
-  const name = cleanText(lead.name, 100);
-  if (!name || !email) throw new Error("A valid name and email address are required.");
+  const phone = cleanText(lead.phone, 40);
+  const name = isIaapa ? "IAAPA Expo attendee" : cleanText(lead.name, 100);
+  const preferredContactMethod = lead.preferredContactMethod;
+  if (isIaapa) {
+    const validEmail = preferredContactMethod === "email" && email && !phone;
+    const validPhone = preferredContactMethod === "phone" && !email && /^\+?\d{7,15}$/.test(phone);
+    if (!validEmail && !validPhone) throw new Error("An IAAPA lead requires its selected contact detail.");
+  } else if (!name || !email) {
+    throw new Error("A valid name and email address are required.");
+  }
 
   const ticketNumber = cleanId(payload.quoteId || payload.ticketId);
   const displayTicketNumber = supportTicketDisplayNumber(ticketNumber, category);
@@ -521,7 +532,8 @@ function normalizePublicSubmission(payload, {createdAt = null, createdAtIso = ne
     rentalLocation: cleanText(lead.rentalLocation, 150),
     rentalDate: cleanText(lead.rentalDate, 30),
     cardLastFour,
-    howHeard: cleanText(lead.howHeard, 80),
+    howHeard: isIaapa ? "trade-show" : cleanText(lead.howHeard, 80),
+    ...(isIaapa ? {preferredContactMethod} : {}),
     locale: lead.locale === "fr" ? "fr" : "en",
   };
 
@@ -535,7 +547,7 @@ function normalizePublicSubmission(payload, {createdAt = null, createdAtIso = ne
       channel: "web_form",
       category,
       requestType,
-      subject: subjectForLead(lead, category),
+      subject: isIaapa ? "IAAPA Expo 2026 follow-up" : subjectForLead(lead, category),
       status: "new",
       priority: "normal",
       unread: true,
@@ -543,7 +555,7 @@ function normalizePublicSubmission(payload, {createdAt = null, createdAtIso = ne
       customer: {
         name,
         email,
-        phone: cleanText(lead.phone, 40),
+        phone,
         company: cleanText(lead.company, 150),
         role: cleanText(lead.role, 100),
       },
@@ -672,7 +684,7 @@ function createSupportTicketService({db, admin, sendEmail = null, clock = () => 
         direction: "inbound",
         channel: "website",
         body: normalized.ticket.message || "Website form submitted without an additional message.",
-        from: normalized.ticket.customer.email,
+        from: normalized.ticket.customer.email || normalized.ticket.customer.phone,
         createdAt: serverTimestamp(),
         createdAtIso: normalized.ticket.createdAtIso,
       });
