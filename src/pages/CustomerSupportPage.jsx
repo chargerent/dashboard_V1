@@ -13,6 +13,7 @@ import {
 } from '@heroicons/react/24/outline';
 import {
   collection,
+  doc,
   getDocs,
   limit,
   onSnapshot,
@@ -313,6 +314,7 @@ export default function CustomerSupportPage({
   commandStatus,
   setCommandStatus,
   refundConfirmation,
+  ticketId = '',
   previewMode = false,
   previewTickets = EMPTY_PREVIEW_TICKETS,
   readOnlyMode = false,
@@ -354,6 +356,17 @@ export default function CustomerSupportPage({
       setLoading(false);
       return undefined;
     }
+    if (ticketId) {
+      return onSnapshot(doc(db, 'supportTickets', ticketId), (snapshot) => {
+        setTickets(snapshot.exists() ? [{ ...snapshot.data(), id: snapshot.id }] : []);
+        setLoading(false);
+        setLoadError('');
+      }, (error) => {
+        console.error('Unable to load the linked inquiry', error);
+        setLoadError('This inquiry could not be loaded. Confirm that this account has administrator access.');
+        setLoading(false);
+      });
+    }
     const ticketsQuery = query(collection(db, 'supportTickets'), orderBy('createdAt', 'desc'), limit(300));
     return onSnapshot(ticketsQuery, (snapshot) => {
       const next = snapshot.docs
@@ -367,7 +380,7 @@ export default function CustomerSupportPage({
       setLoadError('Customer inquiries could not be loaded. Confirm that this account has administrator access.');
       setLoading(false);
     });
-  }, [previewMode, previewTickets]);
+  }, [previewMode, previewTickets, ticketId]);
 
   const filteredTickets = useMemo(() => tickets.filter((ticket) => (
     (!categoryFilter || ticket.category === categoryFilter) &&
@@ -377,13 +390,14 @@ export default function CustomerSupportPage({
   )), [tickets, categoryFilter, statusFilter, sourceFilter, search]);
 
   useEffect(() => {
+    if (ticketId) return;
     if (selectedId && filteredTickets.some((ticket) => ticket.id === selectedId)) return;
     setSelectedId(filteredTickets[0]?.id || '');
-  }, [filteredTickets, selectedId]);
+  }, [filteredTickets, selectedId, ticketId]);
 
   const selectedTicket = useMemo(
-    () => tickets.find((ticket) => ticket.id === selectedId) || null,
-    [tickets, selectedId],
+    () => tickets.find((ticket) => ticket.id === (ticketId || selectedId)) || null,
+    [tickets, selectedId, ticketId],
   );
   const preferredReplyLanguage = selectedTicket?.details?.locale === 'fr' ? 'fr' : 'en';
   const replySenderOptions = useMemo(
@@ -766,16 +780,16 @@ export default function CustomerSupportPage({
             <div className="rounded-lg bg-blue-100 p-2 text-blue-700"><ChatBubbleLeftRightIcon className="h-6 w-6" /></div>
             <div className="min-w-0">
               <h1 className="truncate text-xl font-bold text-gray-900">Customer Service</h1>
-              <p className="truncate text-sm text-gray-500">Website inquiries, sales leads, and partnerships</p>
+              {!ticketId && <p className="truncate text-sm text-gray-500">Website inquiries, sales leads, and partnerships</p>}
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <button type="button" onClick={() => setShowCallLog(true)} className={secondaryButton}>
+            {!ticketId && <button type="button" onClick={() => setShowCallLog(true)} className={secondaryButton}>
               <ClockIcon className="h-4 w-4" />Call log
-            </button>
-            <button type="button" onClick={() => setShowTelephonyRouting(true)} className={secondaryButton}>
+            </button>}
+            {!ticketId && <button type="button" onClick={() => setShowTelephonyRouting(true)} className={secondaryButton}>
               <PhoneIcon className="h-4 w-4" />Call routing
-            </button>
+            </button>}
             <DashboardPageActions
               onNavigateToDashboard={onNavigateToDashboard}
               onNavigateToAdmin={onNavigateToAdmin}
@@ -786,7 +800,7 @@ export default function CustomerSupportPage({
         </div>
       </header>
 
-      <main className="mx-auto max-w-screen-2xl px-4 py-6 sm:px-6">
+      <main className={`mx-auto px-4 py-6 sm:px-6 ${ticketId ? 'max-w-4xl' : 'max-w-screen-2xl'}`}>
         {toast && (
           <div className={`mb-4 flex items-start justify-between gap-3 rounded-lg border p-4 text-sm ${toast.type === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-800'}`} role={toast.type === 'error' ? 'alert' : 'status'}>
             <span>{toast.message}</span>
@@ -800,7 +814,7 @@ export default function CustomerSupportPage({
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        {!ticketId && <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
           {[
             ['New', summary.new, 'new', 'border-amber-200 bg-amber-50 text-amber-900'],
             ['In progress', summary.inProgress, 'in_progress', 'border-blue-200 bg-blue-50 text-blue-900'],
@@ -820,9 +834,9 @@ export default function CustomerSupportPage({
               <p className="mt-1 text-3xl font-bold">{count}</p>
             </button>
           ))}
-        </div>
+        </div>}
 
-        <section className="mt-5 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+        {!ticketId && <section className="mt-5 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
           <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
             <div className="flex flex-wrap gap-2">
               {[{ value: '', label: 'All inquiries' }, ...SUPPORT_CATEGORIES].map((option) => (
@@ -851,12 +865,12 @@ export default function CustomerSupportPage({
               </select>
             </div>
           </div>
-        </section>
+        </section>}
 
         {loadError && <div className="mt-5 rounded-lg border border-red-200 bg-red-50 p-4 text-red-800" role="alert">{loadError}</div>}
 
-        <div className="mt-5 grid gap-5 xl:grid-cols-[24rem_minmax(0,1fr)]">
-          <aside className="space-y-3">
+        <div className={ticketId ? undefined : 'mt-5 grid gap-5 xl:grid-cols-[24rem_minmax(0,1fr)]'}>
+          {!ticketId && <aside className="space-y-3">
             <div className="flex items-center justify-between px-1 text-sm text-gray-500">
               <span>{filteredTickets.length} inquiries</span>
               {loading && <span>Loading…</span>}
@@ -867,11 +881,13 @@ export default function CustomerSupportPage({
             {!loading && filteredTickets.length === 0 && (
               <div className="rounded-lg border border-dashed border-gray-300 bg-white p-8 text-center text-sm text-gray-500">No inquiries match these filters.</div>
             )}
-          </aside>
+          </aside>}
 
           <section className="min-w-0">
             {!selectedTicket ? (
-              <div className="rounded-xl border border-dashed border-gray-300 bg-white p-12 text-center text-gray-500">Select an inquiry to review it.</div>
+              !loadError && <div className="rounded-xl border border-dashed border-gray-300 bg-white p-8 text-center text-gray-500" role="status">
+                {loading ? 'Loading inquiry…' : ticketId ? 'This inquiry could not be found.' : 'Select an inquiry to review it.'}
+              </div>
             ) : (
               <div className="space-y-5">
                 <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">

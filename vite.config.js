@@ -66,6 +66,10 @@ export default defineConfig(({ command }) => ({
     emptyOutDir: true,
     assetsDir: 'assets',
     rollupOptions: {
+      input: {
+        portal: resolve(dirname(fileURLToPath(import.meta.url)), 'index.html'),
+        salesLead: resolve(dirname(fileURLToPath(import.meta.url)), 'sales-lead.html'),
+      },
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined

@@ -10,7 +10,11 @@ class FakeDb {
       const ref = {path: `${name}/${id}`, id}; ref.get = async () => db.snapshot(ref); return ref;
     },
     where(field, operator, value) { return {limit() { return this; }, get: async () => {
-      const docs = [...db.rows.keys()].filter(key => key.startsWith(`${name}/`) && (operator === 'in' ? value.includes(db.rows.get(key)[field]) : db.rows.get(key)[field] === value))
+      const docs = [...db.rows.keys()].filter(key => {
+        if (!key.startsWith(`${name}/`)) return false;
+        const actual = field.split('.').reduce((obj, part) => obj?.[part], db.rows.get(key));
+        return operator === 'in' ? value.includes(actual) : actual === value;
+      })
         .map(key => db.snapshot({path: key, id: key.split('/').at(-1)}));
       return {docs, empty: !docs.length, size: docs.length};
     }}; }};

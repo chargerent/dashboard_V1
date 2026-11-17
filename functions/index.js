@@ -5,7 +5,7 @@ Object.assign(exports, require("./yyzStripeFunctions"));
 const {onCall, onRequest, HttpsError} = require("firebase-functions/v2/https");
 const {createDashboardMfa, requireDashboardMfa} = require("./dashboardMfa");
 const {onSchedule} = require("firebase-functions/v2/scheduler");
-const {onDocumentWritten} = require("firebase-functions/v2/firestore");
+const {onDocumentCreated, onDocumentWritten} = require("firebase-functions/v2/firestore");
 const {onMessagePublished} = require("firebase-functions/v2/pubsub");
 const {defineSecret} = require("firebase-functions/params");
 const crypto = require("node:crypto");
@@ -26,6 +26,7 @@ const {
 const {createWorkspaceProvisioning} = require("./workspaceProvisioning");
 const {createWorkspaceNotification, isValidWorkspaceContactEmail} = require("./workspaceNotification");
 const {createSupportTicketService, secretsMatch} = require("./supportTickets");
+const {notifySalesBySms} = require("./supportSalesSms");
 const {
   createSupportTelephonyService,
   memberCanReceiveSupportNumber,
@@ -173,6 +174,7 @@ const CHATBOT_SUPPORT_WEBHOOK_TOKEN = defineSecret("CHATBOT_SUPPORT_WEBHOOK_TOKE
 const TWILIO_ACCOUNT_SID = defineSecret("TWILIO_ACCOUNT_SID");
 const TWILIO_AUTH_TOKEN = defineSecret("TWILIO_AUTH_TOKEN");
 const TWILIO_SUPPORT_NUMBER = defineSecret("TWILIO_SUPPORT_NUMBER");
+const SUPPORT_SALES_SMS_RECIPIENTS = defineSecret("SUPPORT_SALES_SMS_RECIPIENTS");
 const TWILIO_API_KEY_SID = defineSecret("TWILIO_API_KEY_SID");
 const TWILIO_API_KEY_SECRET = defineSecret("TWILIO_API_KEY_SECRET");
 const TWILIO_TWIML_APP_SID = defineSecret("TWILIO_TWIML_APP_SID");
@@ -13388,6 +13390,23 @@ exports.support_notifyNewCase = onDocumentWritten(
     },
 );
 
+exports.support_notifySalesSms = onDocumentCreated({
+  document: "supportTickets/{ticketId}",
+  region: "us-central1",
+  secrets: [TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_SUPPORT_NUMBER, SUPPORT_SALES_SMS_RECIPIENTS],
+  retry: true,
+}, async (event) => {
+  if (!event.data) return;
+  await notifySalesBySms({
+    snapshot: event.data,
+    sender: () => twilioSecretValue(TWILIO_SUPPORT_NUMBER),
+    recipients: () => twilioSecretValue(SUPPORT_SALES_SMS_RECIPIENTS),
+    sendMessage: (message) => getTwilioClient().messages.create(message),
+    timestamp: () => admin.firestore.FieldValue.serverTimestamp(),
+    logger: console,
+  });
+});
+
 exports.support_syncGmailInbox = functions.runWith({timeoutSeconds: 540}).https.onCall(async (_data, context) => {
   await assertAdminFromContext(context);
   return runSupportAdminAction(() => runGmailInboxOperation("syncMailbox"));
@@ -14693,6 +14712,14 @@ exports.localStation_reconcile = onSchedule({schedule: "every 1 minutes", timeou
   secrets: [STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY, STRIPE_US_LIVE_SECRET_KEY, RENTAL_RECEIPT_SIGNING_KEY, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_SUPPORT_NUMBER],
 }, async () => { const result = await localStationService.tick();
   if (result.failed) console.warn("Local station settlement requires reconciliation", result); });
+exports.localStation_deliverLibraryCheckIn = onDocumentCreated(
+    {document: "barcodeCheckoutOutbox/{jobId}", region: "us-central1", timeoutSeconds: 60, retry: true},
+    async (event) => {
+      if (event.data?.data()?.event?.operation === "return") {
+        await localStationService.barcodeCheckout.deliverLibraryCheckIn(event.params.jobId);
+      }
+    },
+);
 const {isLibrarySweepReturn} = require("./barcodeCheckout");
 exports.rentals_syncLibrarySweepReturn = onDocumentWritten(
     {document: "rentals/{rentalId}", region: "us-central1", retry: true},

@@ -115,6 +115,30 @@ test('confirmed dispense and cross-station returns use a durable client outbox w
   assert.equal([...f.docs.entries()].filter(([k, v]) => k.startsWith('barcodeCheckoutOutbox/') && v.state === 'completed').length, 2);
 });
 
+test('the worker and checkout can race on the same return without a late failure undoing confirmation', async () => {
+  const f = fixture(), grant = (await f.service.authorize(f.installation, f.kiosk, f.input)).command;
+  const rental = {barcodeAuthorizationId: grant.authorizationId, barcodeClientId: 'SMCL',
+    barcodeMode: 'live', chargerid: grant.chargerId, localTransactionId: grant.transactionId};
+  await f.db.runTransaction(async tx => f.service.returned(tx, rental, {eventId: 'return-race',
+    stationId: 'US6001', chargerId: grant.chargerId, occurredAt: new Date().toISOString()}));
+  let entered, failSlow;
+  const started = new Promise(resolve => { entered = resolve; });
+  const slow = new Promise((_resolve, reject) => { failSlow = reject; });
+  let delivery = 0;
+  f.setInvoke(async (_, body) => {
+    if (++delivery === 1) { entered(); return slow; }
+    return {ack: body.requestId, resolved: true};
+  });
+  const worker = f.service.drain();
+  await started;
+  assert.equal(await f.service.confirmLibraryReturn(rental), true);
+  failSlow(new Error('first delivery lost its reply'));
+  await worker;
+  assert.equal(f.calls[1].body.requestId, f.calls[2].body.requestId);
+  assert.equal(await f.service.confirmLibraryReturn(rental), true);
+  assert.equal(f.calls.length, 3);
+});
+
 test('unassigned and test-only library items cannot invoke a live connector or leave a station hold', async () => {
   const f = fixture(), assignment = f.docs.get(`libraryChargerItems/${chargerKey(f.input.chargerId)}`);
   f.docs.delete(`libraryChargerItems/${chargerKey(f.input.chargerId)}`);

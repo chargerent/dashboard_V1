@@ -1728,25 +1728,35 @@ test('card and barcode offers remain distinct immutable snapshots; fabricated sc
   await assert.rejects(f.service.ingest(f.installation, f.kiosk, event), /matching server approval/);
 });
 
-test('approved client scan becomes one barcode rental and a confirmed return is queued for its original client', async () => {
+async function libraryReturnFixture({checkInReady = true} = {}) {
   const connectorCalls = [];
+  let checkedOut = false, canCheckIn = checkInReady;
   const f = fixture('FULLPRICE', {barcodeInvoke: async (_, body) => {
     connectorCalls.push(body);
-    return body.operation === 'authorize' ? {requestId: body.requestId, decision: 'approved', authorizationId: 'sierra-loan-test'} :
-      {ack: body.requestId, resolved: true};
+    if (body.operation === 'authorize') {
+      if (checkedOut) return {requestId: body.requestId, decision: 'declined'};
+      checkedOut = true;
+      return {requestId: body.requestId, decision: 'approved', authorizationId: 'sierra-loan-test'};
+    }
+    if (body.operation === 'return') {
+      if (!canCheckIn) return {ack: body.requestId, resolved: false};
+      checkedOut = false;
+    }
+    return {ack: body.requestId, resolved: true};
   }});
   Object.assign(f.kiosk.pricing, {barcodeCheckout: true, cardCheckout: false}); f.kiosk.info = {client: 'SMCL'};
   f.db.rows.set('clientBarcodeIntegrations/SMCL', {enabled: true, kind: 'library_sierra', mode: 'mock', endpoint: 'https://library.example.com/approve'});
   const e = await f.event({paymentMode: 'offline', paymentIntentId: null});
-  const {createLibraryItemBarcodes, chargerKey} = require('./libraryItemBarcodes');
+  const {createLibraryItemBarcodes} = require('./libraryItemBarcodes');
   const pool = createLibraryItemBarcodes({db: f.db, now: f.clock});
   await pool.importPool({clientId: 'SMCL', barcodes: ['39041121576994'], actorId: 'operator'});
   await pool.configurePool({clientId: 'SMCL', enabled: true, stationIds: ['US8001'], actorId: 'operator'});
   await f.service.ingest(f.installation, f.kiosk, {eventId: 'pre-loan-inventory', type: 'heartbeat', stationId: e.stationId,
     provisionId: e.provisionId, vendor: 'lita', occurredAt: e.occurredAt, online: true, modules: [{id: '1', position: 1,
       slots: [{position: 1, present: true, chargerId: e.chargerId, batteryLevel: 100}, {position: 2, present: false}]}]});
-  const approved = await f.service.barcodeCheckout.authorize(f.installation, f.kiosk, {transactionId: e.transactionId, pricingVersion: e.pricingVersion,
-    barcode: '00001234567890', board: e.board, slot: e.slot, chargerId: e.chargerId});
+  const scan = {transactionId: e.transactionId, pricingVersion: e.pricingVersion,
+    barcode: '00001234567890', board: e.board, slot: e.slot, chargerId: e.chargerId};
+  const approved = await f.service.barcodeCheckout.authorize(f.installation, f.kiosk, scan);
   e.barcodeAuthorizationId = approved.command.authorizationId;
   await f.service.ingest(f.installation, f.kiosk, e);
   await f.service.ingest(f.installation, f.kiosk, e);
@@ -1759,7 +1769,16 @@ test('approved client scan becomes one barcode rental and a confirmed return is 
   assert.equal(f.calls.length, 0);
   f.advance(1000);
   const ret = {eventId: 'barcode-return-test', type: 'return', transactionId: 'return-transaction-test', stationId: e.stationId,
-    provisionId: e.provisionId, vendor: 'lita', moduleId: '1', board: 1, slot: 2, chargerId: e.chargerId, occurredAt: new Date(f.clock()).toISOString()};
+    rentalTransactionId: e.transactionId, provisionId: e.provisionId, vendor: 'lita', moduleId: '1', board: 1, slot: 2,
+    chargerId: e.chargerId, occurredAt: new Date(f.clock()).toISOString()};
+  return {...f, connectorCalls, ret, e, nextScan: {...scan, transactionId: 'next-library-scan', slot: 2},
+    enableCheckIn: () => { canCheckIn = true; }};
+}
+
+test('approved client scan becomes one barcode rental and a confirmed return is queued for its original client', async () => {
+  const f = await libraryReturnFixture();
+  const {connectorCalls, ret, e} = f;
+  const {chargerKey} = require('./libraryItemBarcodes');
   await f.service.ingest(f.installation, f.kiosk, ret); await f.service.tick();
   const jobs = [...f.db.rows.values()].filter(value => value.clientId === 'SMCL' && value.event?.operation === 'return');
   assert.equal(jobs.length, 1); assert.equal(jobs[0].authorizationId, e.barcodeAuthorizationId);
@@ -1770,6 +1789,59 @@ test('approved client scan becomes one barcode rental and a confirmed return is 
   assert.equal(f.db.rows.get(`libraryChargerItems/${chargerKey(e.chargerId)}`).itemBarcode, '39041121576994');
   assert.deepEqual(f.db.rows.get('libraryBarcodePools/SMCL').availableBarcodes, []);
   assert.equal([...f.db.rows.values()].some(value => JSON.stringify(value).includes('00001234567890')), false);
+});
+
+test('an authenticated library return launches check-in before a receipt poll, scheduled run or new scan', async () => {
+  const f = await libraryReturnFixture();
+  const {ret, e, connectorCalls} = f;
+  assert.deepEqual(connectorCalls.map(call => call.operation), ['authorize']);
+  await f.service.ingest(f.installation, f.kiosk, ret);
+  await f.service.ingest(f.installation, f.kiosk, ret);
+  const checkIns = [...f.db.rows.entries()].filter(([key, job]) =>
+    key.startsWith('barcodeCheckoutOutbox/') && job.event?.operation === 'return');
+  assert.equal(checkIns.length, 1);
+  const [path, job] = checkIns[0];
+  assert.equal(job.authorizationId, e.barcodeAuthorizationId);
+  assert.equal(job.state, 'pending');
+  const jobId = path.split('/')[1];
+  assert.equal(await f.service.barcodeCheckout.deliverLibraryCheckIn(jobId), true);
+  assert.deepEqual(connectorCalls.map(call => call.operation), ['authorize', 'outcome', 'return']);
+  assert.equal(connectorCalls[2].requestId, jobId);
+  assert.equal(f.db.rows.get(path).state, 'completed');
+  await f.service.barcodeCheckout.deliverLibraryCheckIn(jobId);
+  assert.equal(connectorCalls.length, 3);
+  assert.equal((await f.service.barcodeCheckout.authorize(f.installation, f.kiosk, f.nextScan)).decision, 'approved');
+  assert.deepEqual(connectorCalls.map(call => call.operation), ['authorize', 'outcome', 'return', 'authorize']);
+});
+
+test('the next library scan completes the reported return before asking for a new loan, without waiting for the worker', async () => {
+  const f = await libraryReturnFixture();
+  const approve = () => f.service.barcodeCheckout.authorize(f.installation, f.kiosk, f.nextScan);
+  await assert.rejects(approve(), {code: 'library-return-pending'});
+  assert.deepEqual(f.connectorCalls.map(call => call.operation), ['authorize']);
+  await f.service.ingest(f.installation, f.kiosk, f.ret);
+  const approved = await approve();
+  assert.equal(approved.decision, 'approved');
+  assert.equal(approved.command.slot, 2);
+  assert.deepEqual(f.connectorCalls.map(call => call.operation), ['authorize', 'outcome', 'return', 'authorize']);
+  assert.equal(f.connectorCalls[2].transactionId, f.e.transactionId);
+  await f.service.tick();
+  assert.equal(f.connectorCalls.length, 4, 'the worker must not deliver a completed check-in again');
+});
+
+test('an unresolved check-in leaves no new approval or hold and retries the identical return after backoff', async () => {
+  const f = await libraryReturnFixture({checkInReady: false});
+  const approve = () => f.service.barcodeCheckout.authorize(f.installation, f.kiosk, f.nextScan);
+  await f.service.ingest(f.installation, f.kiosk, f.ret);
+  await assert.rejects(approve(), {code: 'library-return-pending'});
+  assert.equal(f.db.rows.get(`barcodeCheckoutStationLocks/${f.installation.id}`), undefined);
+  assert.equal([...f.db.rows.keys()].filter(key => key.startsWith('barcodeCheckoutRequests/')).length, 1);
+  await assert.rejects(approve(), {code: 'library-return-pending'});
+  assert.deepEqual(f.connectorCalls.map(call => call.operation), ['authorize', 'outcome', 'return']);
+  f.enableCheckIn(); f.advance(60001);
+  assert.equal((await approve()).decision, 'approved');
+  assert.equal(f.connectorCalls[2].requestId, f.connectorCalls[3].requestId);
+  assert.deepEqual(f.connectorCalls.map(call => call.operation), ['authorize', 'outcome', 'return', 'return', 'authorize']);
 });
 
 test('unmatched return reports no matching rental while retaining the physical event without fabricating a rental', async () => {

@@ -13,6 +13,12 @@ The customer service hub is the database-first workflow for inquiries submitted 
 
 The dashboard can filter by category, status, and source, and search names, companies, emails, locations, ticket references, and payment last four. An administrator can also correct a category, set priority and status, assign the inquiry, add internal notes, save a reply draft, or send a reviewed email.
 
+## Sales text alerts
+
+`support_notifySalesSms` sends an internal text when a website, email, or chatbot inquiry first creates a case in **Sales**. Existing cases, later category edits, and email replies that need case matching do not send alerts. The text includes a link to the specific lead in the portal, where an administrator can sign in and review it on a phone or desktop. Publish the dashboard build's `sales-lead.html` and its assets before deploying changes to the alert link.
+
+The function sends from `TWILIO_SUPPORT_NUMBER`. Set `SUPPORT_SALES_SMS_RECIPIENTS` in Firebase Secret Manager to a comma-separated list of staff mobile numbers in E.164 format. Redeploy only `support_notifySalesSms` after changing the list. The server writes an `internalAlerts/salesSms` receipt under the case to prevent repeat sends and record the Twilio message IDs. A submitted message is not proof of delivery; check the corresponding ID in Twilio for the final status. Review failed or incomplete receipts before resending.
+
 ## Charge-concern workflow
 
 1. The public form accepts exactly four card digits. It never accepts or stores a full card number.

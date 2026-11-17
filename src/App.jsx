@@ -73,18 +73,23 @@ const RegionalPartnerOnboardingAdminPage = lazy(() => import('./pages/RegionalPa
 const RegionalPartnerOnboardingPage = lazy(() => import('./pages/RegionalPartnerOnboardingPage.jsx'));
 
 function readActivityNavigation() {
-  if (typeof window === 'undefined') return { page: 'dashboard', stationId: '', mediaTab: 'legacy' };
+  if (typeof window === 'undefined') return { page: 'dashboard', stationId: '', mediaTab: 'legacy', supportTicketId: '' };
   const params = new URLSearchParams(window.location.search);
   const requestedPage = params.get('page');
   const requestedMediaTab = params.get('mediaTab');
+  const requestedTicket = params.get('ticket') || '';
+  const supportTicketId = window.location.pathname.endsWith('/sales-lead.html') && /^[a-zA-Z0-9_-]{1,120}$/.test(requestedTicket)
+    ? requestedTicket : '';
   return {
-    page: import.meta.env.DEV && ['accounting-preview', 'payter-preview', 'profiles-preview', 'chargedrops-client-setup-preview', 'chargedrops-client-portal-preview', 'regional-partner-onboarding-preview', 'regional-partner-invite-preview'].includes(requestedPage)
+    page: supportTicketId ? 'support-case'
+      : import.meta.env.DEV && ['accounting-preview', 'payter-preview', 'profiles-preview', 'chargedrops-client-setup-preview', 'chargedrops-client-portal-preview', 'regional-partner-onboarding-preview', 'regional-partner-invite-preview'].includes(requestedPage)
       ? requestedPage
       : requestedPage === 'admin' ? 'admin' : requestedPage === 'demos' ? 'demos' : requestedPage === 'activity'
         ? 'activity'
         : ['media', 'chargerent-media'].includes(requestedPage) ? 'media' : 'dashboard',
     stationId: String(params.get('station') || '').trim().toUpperCase(),
     mediaTab: requestedPage === 'chargerent-media' || requestedMediaTab === 'campaign' ? 'campaign' : 'legacy',
+    supportTicketId,
   };
 }
 
@@ -894,6 +899,7 @@ function App() {
     typeof window === 'undefined' ? '' : String(new URLSearchParams(window.location.search).get('partnerInvite') || '').trim()
   ), []);
   const [mediaInitialTab, setMediaInitialTab] = useState(() => readActivityNavigation().mediaTab);
+  const [supportTicketId, setSupportTicketId] = useState(() => readActivityNavigation().supportTicketId);
   const [profileNavigation, setProfileNavigation] = useState({});
   const [activityInitialStation, setActivityInitialStation] = useState(() => readActivityNavigation().stationId);
   const [dashboardSearchTerm, setDashboardSearchTerm] = useState('');
@@ -1262,6 +1268,7 @@ function App() {
       setPage(navigation.page);
       setActivityInitialStation(navigation.stationId);
       setMediaInitialTab(navigation.mediaTab);
+      setSupportTicketId(navigation.supportTicketId);
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -3266,7 +3273,9 @@ function App() {
 
   // Login handler (kept for LoginPage)
   const handleLogin = () => {
-    setPage('dashboard');
+    const navigation = readActivityNavigation();
+    setSupportTicketId(navigation.supportTicketId);
+    setPage(navigation.supportTicketId ? 'support-case' : 'dashboard');
   };
 
   const dashboard = (
@@ -3542,16 +3551,24 @@ function App() {
             t={t}
           />
         );
-      case 'customer-support':
-        if (!hasCustomerSupportAccess) {
+      case 'support-case':
+      case 'customer-support': {
+        const linkedTicketId = page === 'support-case' ? supportTicketId : '';
+        if (!hasCustomerSupportAccess && !(clientInfo.isAdmin === true && linkedTicketId)) {
           return dashboard;
         }
 
         return (
           <CustomerSupportPage
+            key={linkedTicketId || 'inbox'}
+            ticketId={linkedTicketId}
             onLogout={handleLogout}
-            onNavigateToAdmin={() => setPage('admin')}
+            onNavigateToAdmin={linkedTicketId ? undefined : () => setPage('admin')}
             onNavigateToDashboard={(searchTerm = '') => {
+              if (linkedTicketId) {
+                window.location.assign(import.meta.env.BASE_URL);
+                return;
+              }
               setDashboardSearchTerm(normalizeNavigationSearch(searchTerm));
               setPage('dashboard');
             }}
@@ -3568,6 +3585,7 @@ function App() {
             refundConfirmation={rentalRefundConfirmation}
           />
         );
+      }
       case 'admin':
         if (!canOpenAdminTools) {
           return dashboard;

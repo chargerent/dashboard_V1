@@ -4,7 +4,7 @@ import test from 'node:test';
 
 const readSource = (path) => readFile(new URL(path, import.meta.url), 'utf8');
 
-test('Customer Service navigation is admin-only and desktop-only', async () => {
+test('Customer Service inbox navigation is admin-only and desktop-only', async () => {
   const [app, dashboard] = await Promise.all([
     readSource('../src/App.jsx'),
     readSource('../src/pages/DashboardPage.jsx'),
@@ -29,6 +29,15 @@ test('Customer Service navigation is admin-only and desktop-only', async () => {
   assert.match(dashboard, /\{canUseCustomerSupport && \(/);
   assert.match(dashboard, /data-testid="customer-service-button"/);
   assert.match(dashboard, /hidden items-center justify-center[^"]*lg:inline-flex/);
+});
+
+test('a linked inquiry requires an administrator and loads by document ID', async () => {
+  const [app, supportPage] = await Promise.all([
+    readSource('../src/App.jsx'),
+    readSource('../src/pages/CustomerSupportPage.jsx'),
+  ]);
+  assert.match(app, /if \(!hasCustomerSupportAccess && !\(clientInfo\.isAdmin === true && linkedTicketId\)\)/);
+  assert.match(supportPage, /onSnapshot\(doc\(db, 'supportTickets', ticketId\)/);
 });
 
 test('Customer Service dashboard button shows the live unresolved count', async () => {

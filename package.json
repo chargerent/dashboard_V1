@@ -15,7 +15,7 @@
     "test:rental-dashboard-stats": "node --test scripts/rental-dashboard-stats.test.mjs",
     "test:rental-process-log": "node --test scripts/rental-process-log.test.mjs",
     "test:rental-query-filters": "node --test scripts/rental-query-filters.test.mjs",
-    "test:customer-support": "node --test scripts/support-tickets.test.mjs scripts/customer-support-dashboard-access.test.mjs && node --test functions/supportTickets.test.js functions/supportTelephony.test.js functions/supportVoicePrompts.test.js",
+    "test:customer-support": "node --test scripts/support-tickets.test.mjs scripts/customer-support-dashboard-access.test.mjs && node --test functions/supportTickets.test.js functions/supportTelephony.test.js functions/supportVoicePrompts.test.js functions/supportSalesSms.test.js",
     "test:accounting": "node --test scripts/accounting-dashboard-access.test.mjs functions/accounting.test.js",
     "test:reporting-rental-eligibility": "node --test scripts/reporting-rental-eligibility.test.mjs",
     "test:kiosk-updates": "node --test scripts/kiosk-command-responses.test.mjs",

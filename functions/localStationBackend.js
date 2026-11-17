@@ -196,7 +196,7 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
   const presence = db.collection('localStationPresence');
   const activity = createLocalStationActivity({db, now});
   const references = createCustomerReferenceRegistry({db, now, fail});
-  const barcodeCheckout = createBarcodeCheckout({db, now, invoke: barcodeInvoke});
+  const barcodeCheckout = createBarcodeCheckout({db, now, invoke: barcodeInvoke, beforeLibraryAuthorization});
   const libraryItemBarcodes = createLibraryItemBarcodes({db, now});
   const phoneCheckout = createPhoneCheckout({db, verify: phoneVerify, now});
   const rentalSms = createRentalSms({db, sendMessage: sendRentalSms, fetchMessage: fetchRentalSms, receiptService, now,
@@ -341,6 +341,7 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
     if (previous) {
       if (previous.fingerprint !== fingerprint) fail(409, 'event-reused', 'The event ID has different contents.');
       if (event.type === 'heartbeat') await heartbeat(installation, kiosk, event);
+      if (event.type === 'return' && previous.state === 'pending') await queueReportedLibraryReturn(eventRef);
       return {ack: event.eventId, state: previous.state, receipt: previous.receipt || null};
     }
     if (event.type === 'heartbeat' && (!Array.isArray(event.modules) || event.modules.length > localHardware(kiosk).boardCount || event.modules.some(m => !Array.isArray(m.slots) || m.slots.length > localHardware(kiosk).slotsPerBoard))) fail(400, 'inventory', 'Invalid inventory.');
@@ -451,7 +452,17 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
         receivedAt: new Date(now()).toISOString()});
     });
     if (event.type === 'heartbeat') await heartbeat(installation, kiosk, event);
+    if (event.type === 'return') await queueReportedLibraryReturn(eventRef);
     return {ack: event.eventId, state: 'accepted', receipt};
+  }
+  async function queueReportedLibraryReturn(eventRef) {
+    try {
+      const doc = (await eventRef.get()).data();
+      if (doc?.state === 'pending') await processReturn({id: eventRef.id, ...doc}, {libraryOnly: true});
+    } catch (error) {
+      // The station event is already durable and the reconciliation worker can retry it.
+      console.warn('local-station-library-return', {eventId: eventRef.id, code: diagnostics.safeText(error.code || error.name, 80)});
+    }
   }
   async function heartbeat(installation, kiosk, event) {
     const hardware = localHardware(kiosk);
@@ -500,7 +511,31 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
           appVersion: event.appVersion || '', billingOwner: OWNER}});
     });
   }
-  async function processReturn(doc) {
+  // The main reconciliation worker can take longer than the time between borrowers.
+  // Finish only this charger's previous loan before asking Sierra for a new one.
+  async function beforeLibraryAuthorization(installation, binding, mode) {
+    const candidates = (await rentals.where('chargerid', '==', binding.chargerId).get()).docs
+      .map(doc => ({id: doc.id, ...doc.data()})).filter(rental => rental.billingOwner === OWNER &&
+        rental.barcodeProvider === 'library_sierra' && rental.barcodeClientId === binding.clientId &&
+        rental.barcodeMode === mode && rental.barcodeAuthorizationId && rental.localTransactionId &&
+        rental.stripeMode === installation.stripeMode && rental.stripeAccountCountry === installation.stripeAccountCountry &&
+        scopeAllowed(rental.rentalStationid, rental.stripeMode))
+      .sort((a, b) => millis(b.rentalTime) - millis(a.rentalTime));
+    const previous = candidates[0];
+    if (!previous) return true;
+    if (!previous.returnTime) {
+      const reportedReturns = (await events.where('event.rentalTransactionId', '==', previous.localTransactionId).get()).docs
+        .map(doc => ({id: doc.id, ...doc.data()})).filter(doc => doc.event.type === 'return' &&
+          doc.state === 'pending' && doc.installationId === previous.installationId &&
+          doc.event.chargerId === binding.chargerId && millis(doc.event.occurredAt) >= millis(previous.rentalTime))
+        .sort((a, b) => millis(a.event.occurredAt) - millis(b.event.occurredAt));
+      if (reportedReturns.length) await processReturn(reportedReturns[0], {expectedRentalId: previous.id});
+    }
+    // For an uncorrelated return, the regular return processor still resolves the loan.
+    // Never use a slot inventory observation or the next scan as proof of check-in.
+    return barcodeCheckout.confirmLibraryReturn(previous);
+  }
+  async function processReturn(doc, {expectedRentalId, libraryOnly = false} = {}) {
     if (!scopeAllowed(doc.event.stationId, doc.stripeMode)) return;
     const event = doc.event;
     const candidates = (await rentals.where('chargerid', '==', event.chargerId).get()).docs
@@ -510,12 +545,14 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
         (!event.rentalTransactionId || r.installationId === doc.installationId && r.localTransactionId === event.rentalTransactionId) && millis(r.rentalTime) <= millis(event.occurredAt))
       .sort((a, b) => millis(b.rentalTime) - millis(a.rentalTime));
     const candidate = candidates[0];
-    if (!candidate) return; // An offline station may upload its rental after this return.
+    if (!candidate || expectedRentalId && candidate.id !== expectedRentalId) return; // The matching rental may not have uploaded yet.
+    if (libraryOnly && (candidate.barcodeProvider !== 'library_sierra' || !candidate.barcodeAuthorizationId)) return;
     const contact = candidate.phoneVerificationId ? (await db.collection('phoneCheckoutSessions').doc(candidate.phoneVerificationId).get()).data() : null;
     await db.runTransaction(async tx => {
       const ref = rentals.doc(candidate.id), eventRef = events.doc(doc.id);
       const rental = (await tx.get(ref)).data(), currentEvent = (await tx.get(eventRef)).data();
       if (currentEvent.state !== 'pending' || rental.billingOwner !== OWNER) return;
+      if (libraryOnly && (rental.barcodeProvider !== 'library_sierra' || !rental.barcodeAuthorizationId)) return;
       const replacesEstimate = rental.returnTimeEstimated === true && rental.returnRecovery?.type === 'rented_again' &&
         millis(event.occurredAt) <= millis(rental.returnTime);
       if (rental.returnTime && !replacesEstimate) {

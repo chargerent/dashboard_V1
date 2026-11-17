@@ -34,15 +34,15 @@ function isLibrarySweepReturn(rental) {
     entry.timestamp === rental.returnTime);
 }
 /** Each client connector implements this contract; Sierra credentials never reach a station. */
-async function invokeConnector(config, body) {
+async function invokeConnector(config, body, {timeout = 20000} = {}) {
   const url = endpoint(config);
   const {GoogleAuth} = require('google-auth-library');
   const auth = await new GoogleAuth().getIdTokenClient(config.audience || new URL(url).origin);
-  const result = await auth.request({url, method: 'POST', data: body, timeout: 20000,
+  const result = await auth.request({url, method: 'POST', data: body, timeout,
     retry: false, maxRedirects: 0, maxContentLength: 32768});
   return result.data;
 }
-function createBarcodeCheckout({db, now = Date.now, invoke = invokeConnector}) {
+function createBarcodeCheckout({db, now = Date.now, invoke = invokeConnector, beforeLibraryAuthorization}) {
   const libraryItems = createLibraryItemBarcodes({db, now});
   const requests = db.collection('barcodeCheckoutRequests');
   const outbox = db.collection('barcodeCheckoutOutbox');
@@ -81,6 +81,10 @@ function createBarcodeCheckout({db, now = Date.now, invoke = invokeConnector}) {
       provisionId: installation.provisionId, clientId: selected.clientId, pricingVersion,
       board: input.board, slot: input.slot, chargerId: input.chargerId};
     const fingerprint = hash({binding, barcode}); // Raw patron/badge codes are never stored or logged.
+    if (selected.config.kind === 'library_sierra' && beforeLibraryAuthorization && !(await ref.get()).exists) {
+      const ready = await beforeLibraryAuthorization(installation, binding, selected.config.mode === 'mock' ? 'mock' : 'live');
+      if (!ready) fail(503, 'library-return-pending', 'The library is still checking in this charger. Please try again shortly.');
+    }
     const lease = crypto.randomUUID();
     const started = await db.runTransaction(async tx => {
       const old = (await tx.get(ref)).data();
@@ -176,34 +180,78 @@ function createBarcodeCheckout({db, now = Date.now, invoke = invokeConnector}) {
       return true;
     });
   }
-  async function drain() {
-    const pending = (await outbox.where('dueAt', '<=', new Date(now())).limit(3).get()).docs;
-    for (const doc of pending) {
-      const job = doc.data();
-      if (job.state !== 'pending') continue;
-      try {
-        const config = (await db.collection('clientBarcodeIntegrations').doc(job.clientId).get()).data();
-        if (config?.enabled !== true) continue;
-        const request = config.kind === 'library_sierra' ? (await requests.doc(job.authorizationId).get()).data() : null;
-        if (config.kind === 'library_sierra' && (!request?.binding.itemBarcode || request.binding.chargerId !== job.event.chargerId ||
-            request.binding.clientId !== job.clientId || request.providerMode !== (config.mode === 'mock' ? 'mock' : 'live')))
-          throw new Error('No matching library item barcode and environment');
-        const result = await invoke(config, {schemaVersion: 1, requestId: doc.id, authorizationId: job.authorizationId, ...job.event,
-          ...(request ? {itemBarcode: request.binding.itemBarcode} : {})});
-        if (result?.ack !== doc.id || job.event.operation === 'outcome' && ['rental', 'failed'].includes(job.event.outcome) && result.resolved !== true) throw new Error('No resolved acknowledgment');
-        const {dueAt: _dueAt, ...completed} = job;
-        await db.runTransaction(async tx => {
-          const lockRef = job.event.installationId ? locks.doc(job.event.installationId) : null;
-          const lock = lockRef ? (await tx.get(lockRef)).data() : null;
-          if (lock?.requestId === job.authorizationId && job.event.operation === 'outcome' &&
-            ['rental', 'failed'].includes(job.event.outcome) && result.resolved === true) tx.delete(lockRef);
-          tx.set(outbox.doc(doc.id), {...completed, state: 'completed', completedAt: new Date(now()).toISOString()});
-        });
-      } catch (_) {
-        await db.runTransaction(async tx => { tx.set(outbox.doc(doc.id), {...job, dueAt: new Date(now() + 60000), attempts: (job.attempts || 0) + 1}); });
-      }
+  async function deliver(doc, {libraryMode, ...options} = {}) {
+    const job = doc.data();
+    if (job?.state === 'completed') return true;
+    if (job?.state !== 'pending' || !(new Date(job.dueAt?.toDate?.() || job.dueAt) <= now())) return false;
+    try {
+      const config = (await db.collection('clientBarcodeIntegrations').doc(job.clientId).get()).data();
+      if (config?.enabled !== true) return false;
+      const configuredMode = config.mode === 'mock' ? 'mock' : 'live';
+      if (libraryMode && (config.kind !== 'library_sierra' || configuredMode !== libraryMode)) return false;
+      const request = config.kind === 'library_sierra' ? (await requests.doc(job.authorizationId).get()).data() : null;
+      if (config.kind === 'library_sierra' && (!request?.binding.itemBarcode || request.binding.chargerId !== job.event.chargerId ||
+          request.binding.clientId !== job.clientId || request.providerMode !== configuredMode))
+        throw new Error('No matching library item barcode and environment');
+      const result = await invoke(config, {schemaVersion: 1, requestId: doc.id, authorizationId: job.authorizationId, ...job.event,
+        ...(request ? {itemBarcode: request.binding.itemBarcode} : {})}, options);
+      const requiresResolution = job.event.operation === 'outcome' && ['rental', 'failed'].includes(job.event.outcome) ||
+        config.kind === 'library_sierra' && job.event.operation === 'return';
+      if (result?.ack !== doc.id || requiresResolution && result.resolved !== true) throw new Error('No resolved acknowledgment');
+      // The API, event trigger and worker may deliver the same idempotency key. A late failure must not
+      // reopen an already confirmed job, and a late success must update only the current pending job.
+      await db.runTransaction(async tx => {
+        const ref = outbox.doc(doc.id), current = (await tx.get(ref)).data();
+        if (current?.state !== 'pending') return;
+        const lockRef = job.event.installationId ? locks.doc(job.event.installationId) : null;
+        const lock = lockRef ? (await tx.get(lockRef)).data() : null;
+        if (lock?.requestId === job.authorizationId && job.event.operation === 'outcome' &&
+          ['rental', 'failed'].includes(job.event.outcome) && result.resolved === true) tx.delete(lockRef);
+        delete current.dueAt;
+        tx.set(ref, {...current, state: 'completed', completedAt: new Date(now()).toISOString()});
+      });
+      return true;
+    } catch (_) {
+      return db.runTransaction(async tx => {
+        const ref = outbox.doc(doc.id), current = (await tx.get(ref)).data();
+        if (current?.state === 'completed') return true;
+        if (current?.state === 'pending' && current.attempts === job.attempts)
+          tx.set(ref, {...current, dueAt: new Date(now() + 60000), attempts: (job.attempts || 0) + 1});
+        return false;
+      });
     }
   }
-  return {policy, authorize, prepareOutcome, returned, queueLibrarySweepReturn, drain};
+  async function confirmLibraryReturn(rental, {timeout = 2500} = {}) {
+    const jobs = (await outbox.where('authorizationId', '==', rental.barcodeAuthorizationId).get()).docs
+      .filter(doc => {
+        const job = doc.data();
+        return job.clientId === rental.barcodeClientId && job.event.chargerId === rental.chargerid &&
+          job.event.transactionId === rental.localTransactionId;
+      });
+    const returns = jobs.filter(doc => doc.data().event.operation === 'return');
+    const checkIn = returns.find(doc => doc.data().state === 'completed') || returns[0];
+    if (!checkIn) return false;
+    const dispense = jobs.find(doc => doc.data().event.operation === 'outcome' && doc.data().event.outcome === 'rental');
+    const options = {timeout, libraryMode: rental.barcodeMode};
+    if (dispense && !await deliver(dispense, options)) return false;
+    return deliver(checkIn, options);
+  }
+  async function deliverLibraryCheckIn(jobId) {
+    const doc = await outbox.doc(jobId).get(), job = doc.data();
+    if (job?.event.operation !== 'return') return false;
+    const request = (await requests.doc(job.authorizationId).get()).data();
+    if (request?.provider !== 'library_sierra' || request.state !== 'approved' || request.outcome !== 'rental' ||
+        request.binding?.clientId !== job.clientId || request.binding.chargerId !== job.event.chargerId ||
+        request.binding.transactionId !== job.event.transactionId) return false;
+    const loan = {barcodeAuthorizationId: job.authorizationId, barcodeClientId: job.clientId,
+      barcodeMode: request.providerMode, chargerid: job.event.chargerId, localTransactionId: job.event.transactionId};
+    return confirmLibraryReturn(loan, {timeout: 20000});
+  }
+  async function drain() {
+    const pending = (await outbox.where('dueAt', '<=', new Date(now())).limit(3).get()).docs;
+    for (const doc of pending) await deliver(doc);
+  }
+  return {policy, authorize, prepareOutcome, returned, queueLibrarySweepReturn,
+    confirmLibraryReturn, deliverLibraryCheckIn, drain};
 }
 module.exports = {createBarcodeCheckout, invokeConnector, isLibrarySweepReturn};
