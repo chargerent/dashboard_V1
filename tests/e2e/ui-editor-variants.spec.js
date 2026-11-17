@@ -93,14 +93,96 @@ test('Sold out displays its selected screen and edited copy in both preview size
     await expect(panel).toContainText('All chargers are in use');
     await expect(panel).toContainText('Please return later.');
   }
-  await page.getByRole('button',{name:'Enlarge floating card',exact:true}).click();
-  const enlarged=page.getByTestId('stripe-payment-detail').locator('[data-checkout-phase]');
+  const [popup]=await Promise.all([page.waitForEvent('popup'),page.getByRole('button',{name:'Enlarge floating card',exact:true}).click()]);
+  const enlarged=popup.getByTestId('stripe-payment-detail').locator('[data-checkout-phase]');
   await expect(enlarged).toHaveAttribute('data-checkout-phase','sold_out');
   await expect(enlarged).toContainText('All chargers are in use');
-  await page.getByRole('button',{name:'Close enlarged payment preview',exact:true}).click();
+  await page.getByLabel('Stripe Title',{exact:true}).fill('No chargers available right now');
+  await expect(enlarged).toContainText('No chargers available right now');
+  await popup.getByRole('button',{name:'Close enlarged payment preview',exact:true}).click();
   await page.getByRole('tab',{name:'French',exact:true}).click();
   await expect(panel.getByRole('heading',{name:'Rupture de stock',exact:true})).toBeVisible();
   await page.getByRole('tab',{name:'English',exact:true}).click();
   await page.getByLabel('Preview screen orientation').selectOption('portrait');
   await panel.screenshot({path:'output/ui-editor-variants-20261015/sold-out-preview.png'});
+});
+
+test('Return instructions match across CK40 cards and Rental complete shows its message @desktop',async({page})=>{
+  const cards=page.getByRole('navigation',{name:'Stripe text sections'});
+  const card=preview(page).locator('.ms-checkout-panel');
+  await page.getByRole('slider',{name:'Expanded panel height'}).fill('16');
+  await page.getByLabel('Preview interaction mode').selectOption('noTouch');
+  const fields=[
+    ['returnAnySlot','Return to any available slot','To return'],
+    ['returnInstructions','Return instructions','Insert fully into any slot.'],
+    ['returnConfirmationHint','Return confirmation instruction','Wait for confirmation.'],
+  ];
+  await cards.getByRole('button',{name:'Sold out',exact:true}).click();
+  for(const [,label,text] of fields)await page.getByLabel('Stripe '+label,{exact:true}).fill(text);
+  let positions;
+  for(const name of ['Rent / Return','Sold out','Rental complete']){
+    await cards.getByRole('button',{name,exact:true}).click();
+    for(const [key,label,text] of fields){
+      await expect(page.getByLabel('Stripe '+label,{exact:true})).toHaveValue(text);
+      await expect(page.getByRole('group',{name:label+' layout',exact:true})).toBeVisible();
+      await expect(card.locator('[data-card-field="'+key+'"]')).toHaveText(text);
+    }
+    const measured=await card.evaluate((root,keys)=>{
+      const origin=root.getBoundingClientRect();
+      return keys.map(key=>{
+        const field=root.querySelector('[data-card-field="'+key+'"]');
+        const style=getComputedStyle(field);
+        return {x:Math.round(field.getBoundingClientRect().left-origin.left),font:style.fontSize,weight:style.fontWeight};
+      });
+    },fields.map(([key])=>key));
+    if(positions)expect(measured).toEqual(positions);
+    positions=measured;
+  }
+  const message='Return by the end of the day to avoid a $55 fee.';
+  await page.getByLabel('Stripe Message',{exact:true}).fill(message);
+  await expect(card.locator('[data-card-field="succeeded.body"]')).toBeVisible();
+  await expect(card.locator('[data-card-field="succeeded.body"]')).toHaveText(message);
+  await page.getByLabel('Preview interaction mode').selectOption('touch');
+  await cards.getByRole('button',{name:'Return instructions',exact:true}).click();
+  for(const [key,label] of fields){
+    await expect(page.getByLabel('Stripe '+label,{exact:true})).toBeVisible();
+    if(key==='returnInstructions')await page.getByLabel('Stripe '+label,{exact:true}).fill('Insert fully into any slot.');
+    await expect(card.locator('[data-card-field="'+key+'"]')).toBeVisible();
+  }
+});
+
+test('Rent / Return payment mark switch updates the kiosk and popup previews @desktop',async({page})=>{
+  await page.getByRole('slider',{name:'Expanded panel height'}).fill('16');
+  const toggle=page.getByRole('switch',{name:'Show accepted payment icons'});
+  const card=preview(page).locator('.ms-checkout-panel');
+  const marks=card.getByRole('group',{name:'Accepted payment methods'});
+  await expect(toggle).toBeChecked();
+  await expect(marks.getByRole('img')).toHaveCount(6);
+  await expect.poll(()=>marks.getByRole('img').evaluateAll(images=>images.every(image=>image.complete && image.naturalWidth>0))).toBe(true);
+  const assets=await marks.getByRole('img').evaluateAll(images=>images.map(image=>image.alt));
+  expect(assets).toEqual(['Visa','Mastercard','American Express','Apple Pay','Google Pay','Samsung Pay']);
+  const position=await card.evaluate(root=>{
+    const logos=root.querySelector('.ms-checkout-payment-marks').getBoundingClientRect();
+    const pricing=root.querySelector('.ms-checkout-pricing').getBoundingClientRect();
+    const footer=root.querySelector('.ms-checkout-tap-footer').getBoundingClientRect();
+    return {belowPrices:logos.top>=pricing.bottom,aboveFooter:logos.bottom<=footer.top};
+  });
+  expect(position).toEqual({belowPrices:true,aboveFooter:true});
+
+  const [popup]=await Promise.all([page.waitForEvent('popup'),page.getByRole('button',{name:'Enlarge floating card'}).click()]);
+  const popupMarks=popup.getByRole('group',{name:'Accepted payment methods'});
+  await expect(popupMarks).toBeVisible();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await expect(marks).toHaveCount(0);
+  await expect(popupMarks).toHaveCount(0);
+  expect(await page.evaluate(()=>window.editorDraft.cardLayouts.ready.fields.paymentIcons)).toEqual({hidden:true});
+
+  await page.getByLabel('Preview interaction mode').selectOption('touch');
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(marks.getByRole('img')).toHaveCount(6);
+  await page.getByRole('navigation',{name:'Stripe text sections'}).getByRole('button',{name:'Sold out',exact:true}).click();
+  await expect(toggle).toHaveCount(0);
+  await expect(marks).toHaveCount(0);
 });

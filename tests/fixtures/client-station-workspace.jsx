@@ -12,17 +12,28 @@ import {hardwareForCardTerminal} from '../../functions/cardTerminals.mjs';
 import '../../src/index.css';
 
 const params = new URLSearchParams(location.search);
+const v1P68Only = params.has('v1P68Only');
+const activeFilterScenario = params.has('activeFilter');
 const role = params.get('role') || 'admin';
 const user = role === 'admin' ? {isAdmin: true, username: 'test-admin'} : role === 'viewer'
   ? {clientId: 'CLIENT', features: {ui_editor: true}} : {clientId: role === 'partner' ? 'PARTNER' : 'CLIENT', role, commands: {edit: true}};
-const records = [
+const records = v1P68Only ? [
+  {stationid: 'FR0135', info: {client: 'CHARGEBOX', place: 'V1 P68'}, hardware: {type: 'CT10', screen: 'NO SCREEN', gateway: 'PAYTERP68'}, screen: {mode: 'picture'}, ui: {mode: 'media'}},
+] : [
   {stationid: 'US8012', info: {client: 'CLIENT', rep: 'PARTNER', place: 'NORTH LOBBY', location: 'CONVENTION CENTER', address: '1 Test Street', autoGeocode: false}, hardware: {type: 'CK48', screen: '32IN', sn: 'TERMINAL-NORTH', gateway: 'STRIPE', checkoutExecution: 'local', billingOwner: 'local_station_v1'}, pricing: {dailyprice: 5, taxrate: 7, text: 'EVENT - SIMPLE', currency: 'US', symbol: '$'}, ui: {mode: 'media'}, profileCapabilities: {chargerentApp: true}},
   {stationid: 'US8013', info: {client: 'CLIENT', rep: 'PARTNER', place: 'SOUTH LOBBY', location: 'CONVENTION CENTER'}, hardware: {type: 'CK48', sn: 'TERMINAL-SOUTH', screen: 'NO SCREEN', checkoutExecution: 'local', billingOwner: 'local_station_v1'}, pricing: {dailyprice: 6}},
   {stationid: 'FR0002', info: {client: 'OTHER', rep: 'PARTNER', place: 'APP KIOSK', location: 'OTHER VENUE'}, hardware: {type: 'CK50', screen: '32IN'}, pricing: {dailyprice: 9}, profileCapabilities: {chargerentApp: true}},
   {stationid: 'US8014', info: {client: '', place: 'WAREHOUSE'}, hardware: {type: 'CK48'}},
   {stationid: 'US0118', info: {client: 'CLIENT', place: 'LEGACY V1'}, hardware: {type: 'CK50', screen: '7IN'}},
 ];
-let profiles = ['CLIENT', 'OTHER', 'EMPTY'].map(createDefaultKioskUiProfile);
+if (activeFilterScenario) {
+  records.push(
+    {stationid: 'US8090', active: true, timestamp: new Date().toISOString(), info: {client: 'CLIENT', place: 'IAAPA CURRENT', location: 'CONVENTION CENTER'}, hardware: {type: 'CK50', screen: '7IN'}},
+    {stationid: 'US0190', timestamp: '2025-11-22T13:12:39.585Z', info: {client: 'CLIENT', place: 'IAAPA STALE', location: 'CONVENTION CENTER'}, hardware: {type: 'CK50', screen: '7IN'}},
+  );
+}
+const fixtureClients = v1P68Only ? ['CHARGEBOX'] : ['CLIENT', 'OTHER', 'EMPTY'];
+let profiles = fixtureClients.map(createDefaultKioskUiProfile);
 const sections = ['info', 'wifi', 'hardware', 'pricing', 'formoptions', 'marketingoptions', 'analyticsoptions'];
 const hash = value => JSON.stringify(value || {});
 const describe = kiosk => ({kiosk: structuredClone(kiosk), assignmentVersion: kiosk.clientAssignment?.version || 0, sectionHashes: Object.fromEntries(sections.map(key => [key, hash(kiosk[key])]))});
@@ -66,7 +77,7 @@ function describeClient(clientId) {
 }
 const request = async (name, data) => {
   if (name === 'uiProfile_list' && params.has('holdProfiles')) await new Promise(resolve => {window.releaseProfileList = resolve;});
-  if (name === 'uiProfile_list') return {profiles: structuredClone(params.has('legacyCreate') ? [...profiles, createDefaultKioskUiProfile('TEST')] : profiles), clients: ['CLIENT', 'OTHER', 'EMPTY'], capabilities: {clientStationLocations: params.has('old') ? 0 : 1, clientStationPricingOverrides: params.has('old') ? 0 : 1, librarySierraSettings: params.has('sierra') ? 1 : 0, stationSettings: params.has('old') ? 0 : 1, clientStationSettings: params.has('old') ? 0 : 1, clientStationAssignment: params.has('old') ? 0 : 1, clientProfileCreation: params.has('old') || params.has('legacyCreate') ? 0 : 1, stationBranding: 1, scopedProfiles: 1, chargerentAppProfiles: 1, chargerentAppKioskPublishing: 1}};
+  if (name === 'uiProfile_list') return {profiles: structuredClone(params.has('legacyCreate') ? [...profiles, createDefaultKioskUiProfile('TEST')] : profiles), clients: fixtureClients, capabilities: {clientStationLocations: params.has('old') ? 0 : 1, clientStationPricingOverrides: params.has('old') ? 0 : 1, librarySierraSettings: params.has('sierra') ? 1 : 0, stationSettings: params.has('old') ? 0 : 1, clientStationSettings: params.has('old') ? 0 : 1, clientStationAssignment: params.has('old') ? 0 : 1, clientProfileCreation: params.has('old') || params.has('legacyCreate') ? 0 : 1, stationBranding: 1, scopedProfiles: 1, chargerentAppProfiles: 1, chargerentAppKioskPublishing: 1}};
   if (name === 'uiProfile_createClient') {
     const clientId = String(data.clientId || '').trim().toUpperCase();
     if (profiles.some(profile => profile.clientId === clientId)) throw new Error('That client already exists. Choose it from the client list.');
@@ -155,12 +166,12 @@ const request = async (name, data) => {
 function Fixture() {
   const [stations, setStations] = useState(structuredClone(records));
   const [screen, setScreen] = useState(params.has('dashboard') ? 'dashboard' : 'profiles');
-  const [profileNavigation, setProfileNavigation] = useState({initialClientId: 'CLIENT', initialStationId: 'US8012'});
+  const [profileNavigation, setProfileNavigation] = useState({initialClientId: v1P68Only ? 'CHARGEBOX' : 'CLIENT', initialStationId: v1P68Only ? 'FR0135' : 'US8012'});
   const [dashboardSearch, setDashboardSearch] = useState('');
   const visible = user.isAdmin ? stations : stations.filter(station => role === 'partner' ? station.info.rep === user.clientId : station.info.client === user.clientId);
   if (screen === 'dashboard') {
     const noop = () => {};
-    return <DashboardPage clientInfo={{...user, features: {details: true, stationid: true}, commands: {edit: true}}} allStationsData={normalizeKioskData(stations.map(station => ({...station, status: 'provisioned', timestamp: new Date().toISOString(), ...(station.hardware.type === 'CK48' ? {modules: [{id: `${station.stationid}-module`, output: true, lastUpdated: new Date().toISOString(), slots: [{position: 1, sn: 'fixture-charger', batteryLevel: 100}]}]} : {})})))}
+    return <DashboardPage clientInfo={{...user, features: {details: true, stationid: true}, commands: {edit: true}}} allStationsData={normalizeKioskData(stations.map(station => ({...station, status: 'provisioned', timestamp: station.timestamp || new Date().toISOString(), ...(station.hardware.type === 'CK48' ? {modules: [{id: `${station.stationid}-module`, output: true, lastUpdated: station.timestamp || new Date().toISOString(), slots: [{position: 1, sn: 'fixture-charger', batteryLevel: 100}]}]} : {})})))}
       rentalData={[]} kiosksReady initialStatusCheck={false} setInitialStatusCheck={noop} t={key => key} language="en" setLanguage={noop}
       initialSearch={dashboardSearch}
       onNavigateToUiProfiles={navigation => {window.workspaceNavigation.push(navigation); if (params.has('roundtrip')) {setProfileNavigation(navigation); setScreen('profiles');}}} onNavigateToDashboard={noop} onNavigateToAdmin={noop} onLogout={noop}

@@ -140,6 +140,42 @@ test('a return retains its original library barcode even if the current mapping 
   assert.equal(f.calls.at(-1).body.itemBarcode, '39041121576994');
 });
 
+test('a confirmed inventory sweep queues the missing library return once', async () => {
+  const f = fixture();
+  const grant = (await f.service.authorize(f.installation, f.kiosk, f.input)).command;
+  const event = {...f.input, type: 'rental', eventId: 'rental-sweep-test', stationId: grant.stationId,
+    occurredAt: new Date(1000000).toISOString(), barcodeAuthorizationId: grant.authorizationId};
+  await f.db.runTransaction(async tx => {
+    const outcome = await f.service.prepareOutcome(tx, f.installation, event, {barcodeApprovalRequired: true});
+    outcome.apply();
+  });
+  const returnTime = new Date(2000000).toISOString();
+  const evidence = {reason: 'heartbeat_return_detected_no_act', status: 'success', chargerid: grant.chargerId,
+    stationid: 'US6002', moduleid: 'module-test', slotid: 4, timestamp: returnTime};
+  const rental = {billingOwner: 'local_station_v1', barcodeProvider: 'library_sierra', barcodeMode: 'live',
+    barcodeAuthorizationId: grant.authorizationId, barcodeClientId: grant.clientId, libraryItemBarcode: grant.itemBarcode,
+    rentalStationid: grant.stationId, installationId: grant.installationId, localTransactionId: grant.transactionId,
+    chargerid: grant.chargerId, rentalTime: event.occurredAt, status: 'returned', returnType: 'sweep-return',
+    autoClose: true, returnTimeEstimated: true, returnTime, returnStationid: evidence.stationid,
+    returnModuleid: evidence.moduleid, returnSlotid: evidence.slotid, processLog: [evidence]};
+
+  f.docs.set('rentals/recovered', {...rental, processLog: [{...evidence, slotid: 5}]});
+  assert.equal(await f.service.queueLibrarySweepReturn('recovered'), false);
+  f.docs.set('rentals/recovered', {...rental, localTransactionId: 'unrelated-rental'});
+  assert.equal(await f.service.queueLibrarySweepReturn('recovered'), false);
+  f.docs.set('rentals/recovered', rental);
+  assert.equal(await f.service.queueLibrarySweepReturn('recovered'), true);
+  assert.equal(await f.service.queueLibrarySweepReturn('recovered'), false);
+  f.setInvoke(async (_, body) => ({ack: body.requestId, resolved: true}));
+  await f.service.drain();
+  const returns = f.calls.filter(call => call.body.operation === 'return');
+  assert.equal(returns.length, 1);
+  assert.equal(returns[0].body.itemBarcode, grant.itemBarcode);
+  assert.equal(returns[0].body.stationId, evidence.stationid);
+  assert.equal(returns[0].body.occurredAt, returnTime);
+  assert.equal(await f.service.queueLibrarySweepReturn('recovered'), false);
+});
+
 test('mock library callbacks cannot be delivered to a connector switched to live mode', async () => {
   const f = fixture(); f.docs.get('clientBarcodeIntegrations/SMCL').mode = 'mock';
   const grant = (await f.service.authorize(f.installation, f.kiosk, f.input)).command;

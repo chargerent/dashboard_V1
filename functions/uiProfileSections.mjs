@@ -1,3 +1,4 @@
+import {validateCheckoutCardLayouts} from './checkoutCardLayouts.mjs';
 import {validateApolloScreenFlow} from './apolloScreens.mjs';
 import {normalizeReceiptPage} from './receiptPageProfile.mjs';
 
@@ -93,8 +94,9 @@ function validateChargerentAppProfile(copy) {
   if (copy.receiptPage !== undefined) normalizeReceiptPage(copy.receiptPage);
   const checkout = copy.checkout;
   if (!checkout || typeof checkout !== 'object' || Array.isArray(checkout) ||
-      Object.keys(checkout).some((key) => !['enabled', 'height', 'touch'].includes(key)) ||
+      Object.keys(checkout).some((key) => !['enabled', 'height', 'touch', 'rfidEnabled'].includes(key)) ||
       (checkout.touch !== undefined && typeof checkout.touch !== 'boolean') ||
+      (checkout.rfidEnabled !== undefined && typeof checkout.rfidEnabled !== 'boolean') ||
       typeof checkout.enabled !== 'boolean' || !Number.isFinite(Number(checkout.height)) ||
       Number(checkout.height) < 0.10 || Number(checkout.height) > 0.50) {
     throw new Error('The Chargerent checkout panel must be enabled or disabled and use 10% to 50% of the screen.');
@@ -103,6 +105,7 @@ function validateChargerentAppProfile(copy) {
   if (!stripeUi || typeof stripeUi !== 'object' || Array.isArray(stripeUi) || stripeUi.schemaVersion !== 1) {
     throw new Error('A supported Chargerent checkout UI is required.');
   }
+  validateCheckoutCardLayouts(stripeUi.cardLayouts);
   if (stripeUi.bootWifiSetup !== undefined && typeof stripeUi.bootWifiSetup !== 'boolean') {
     throw new Error('Boot Wi-Fi setup must be enabled or disabled.');
   }
@@ -116,7 +119,7 @@ function validateChargerentAppProfile(copy) {
   }
   if (stripeUi.rentReturn !== undefined) {
     const plans = ['EVENT_SIMPLE','PURCHASE_SIMPLE_DAILY','PURCHASE_MIXED_DAILY','PURCHASE_SIMPLE_24_HRS','PURCHASE_MIXED_DAY','LEASE_SIMPLE_DAILY','LEASE_MIXED_DAILY'];
-    const textKeys = ['ready.title','ready.body','rent','return','cancel','map','termsButton','information','helpTitle','helpTermsTitle','helpScan','touchBorrowTitle','eventFreeDay','eventLateDay','eventLateDays','eventNotReturned','returnAnySlot','returnConfirmationHint','touchConsent','touchHold','touchUpfrontPayment','pricing'];
+    const textKeys = ['ready.title','ready.body','rent','return','cancel','map','termsButton','information','helpTitle','helpTermsTitle','helpScan','touchBorrowTitle','eventFreeDay','eventLateDay','eventLateDays','eventNotReturned','returnAnySlot','returnInstructions','returnConfirmationHint','touchConsent','touchHold','touchUpfrontPayment','pricing'];
     const object = (value, keys) => {
       if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !keys.includes(key))) throw new Error('Rent / Return text contains an unsupported setting.');
       return Object.entries(value);

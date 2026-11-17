@@ -371,28 +371,28 @@ export default function DashboardPage({ _token, onLogout, clientInfo, t, languag
     const StatusButtonIcon = stationStatusSeverity === 'healthy' ? CheckCircleIcon : ExclamationTriangleIcon;
     
     const preFilteredKiosks = useMemo(() => {
-        // If a search term is present, start with all client stations and ignore other filters.
-        // This intentionally allows pending kiosks to appear when the Active filter is off.
+        let kiosks = clientStations;
+
+        // Search narrows the same station set as the other controls. It must not bypass
+        // Active, kiosk-generation, country, or operational-status filters.
         if (debouncedSearchTerm && (clientInfo.features.search || isAdminUser || !!statusFocusedKioskId || !!initialSearch)) {
             const lowercasedSearch = debouncedSearchTerm.toLowerCase();
 
             // Navigation from another page passes a station ID and should resolve to that kiosk only.
             if (initialSearch && lowercasedSearch === String(initialSearch).trim().toLowerCase()) {
-                return clientStations.filter(k => k.stationid.toLowerCase() === lowercasedSearch);
+                kiosks = kiosks.filter(k => k.stationid.toLowerCase() === lowercasedSearch);
+            } else {
+                kiosks = kiosks.filter(k =>
+                    k.info.location?.toLowerCase().includes(lowercasedSearch) ||
+                    k.stationid.toLowerCase().includes(lowercasedSearch) ||
+                    k.info.city?.toLowerCase().includes(lowercasedSearch) ||
+                    k.info.place?.toLowerCase().includes(lowercasedSearch) ||
+                    k.info.locationtype?.toLowerCase().includes(lowercasedSearch)
+                );
             }
-
-            return clientStations.filter(k =>
-                k.info.location?.toLowerCase().includes(lowercasedSearch) ||
-                k.stationid.toLowerCase().includes(lowercasedSearch) ||
-                k.info.city?.toLowerCase().includes(lowercasedSearch) ||
-                k.info.place?.toLowerCase().includes(lowercasedSearch) ||
-                k.info.locationtype?.toLowerCase().includes(lowercasedSearch)
-            );
         }
 
-        // If no search term, apply the standard filters.
-        let kiosks = clientStations;
-        if (showActiveOnly && (isAdminUser || clientInfo.partner)) {
+        if (showActiveOnly) {
             kiosks = kiosks.filter(k => isKioskActive(k, latestTimestamp));
         }
 

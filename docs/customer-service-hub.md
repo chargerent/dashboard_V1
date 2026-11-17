@@ -40,7 +40,7 @@ Create these Firebase secrets in the `node-red-alerts` project:
 - `CONTACT_FORM_WEBHOOK_TOKEN`: a long random token shared only with the website server.
 - `SUPPORT_COMMUNICATIONS_WEBHOOK_TOKEN`: a separate token for an email, SMS, or Quo event bridge.
 
-Support email uses keyless Gmail API domain-wide delegation. No mailbox password or Gmail app password is stored. The delegated mailer has `gmail.send` for reviewed outbound replies and `gmail.readonly` for inbound synchronization. It reads the dedicated `support@charge.rent` inbox and checks George's inbox metadata for messages addressed to `sales@charge.rent`; non-sales message bodies in George's inbox are not fetched or stored.
+Support email uses keyless Gmail API domain-wide delegation. No mailbox password or Gmail app password is stored. The delegated mailer has `gmail.send` for reviewed outbound replies and `gmail.readonly` for inbound synchronization. It reads the dedicated `support@charge.rent` inbox and checks the original `solutions@charge.rent` mailbox (which owns the `sales@charge.rent` alias) for messages addressed to Sales; non-sales message bodies in Solutions are not fetched or stored.
 
 Configure the charge.rent server with:
 
@@ -57,9 +57,11 @@ Use `support@charge.rent` as a licensed Google Workspace user mailbox, not an in
 
 The current implementation sends only after a dashboard administrator confirms the send dialog. Response subjects do not expose the internal case number. Gmail thread IDs attach customer replies to the correct case, while legacy ticket tokens remain supported for older conversations.
 
-Inbound replies arrive through Gmail push notifications and a periodic reconciliation. Matching priority is ticket token, Gmail thread ID, then one unambiguous open case for the sender. Messages that still look like replies but cannot be matched safely become visible email tickets marked `Needs case match`; they are never silently attached to a guessed case.
+Inbound replies arrive through Gmail push notifications and a periodic reconciliation. Matching checks the ticket token and Gmail thread ID first. A likely reply can fall back to the sender's only open case if its category is compatible. New inquiries from the same sender get their own case. Replies without a safe match get an email case marked `Needs case match`. A reply leaves the original case source intact, so website and chatbot cases remain findable in their source filters.
 
-Free-form messages addressed to `sales@charge.rent` are imported from George's mailbox as Sales cases. The sender, subject, and plain-text email body become the contact, case subject, and first activity. Newsletter/list mail, automated replies, drafts, sent mail, Spam, Trash, and legacy website-form notification emails are excluded. The importer uses recipient headers as a deterministic routing rule; it does not require a form or an AI classification step.
+The original Solutions mailbox supplies messages addressed to `sales@charge.rent`. Recipient headers determine which mail is eligible for import. The subject and message determine the case category: rental and refund problems go to Customer support, purchase and event inquiries go to Sales, and operator or integration inquiries go to Partnerships. Unclear inquiries go to General for review. Newsletter/list mail, automated replies, identifiable vendor promotions, drafts, sent mail, Spam, Trash, and legacy website-form notifications are excluded from new cases. These rules run locally without an AI service.
+
+A Firestore receipt is written in the same transaction as each newly imported Gmail message. Copies with the same original Message-ID and sender are imported once across the two inboxes. Copies with different sender addresses or rewritten Message-IDs require review before combining cases.
 
 ## Inbound email and normalized channel bridge
 

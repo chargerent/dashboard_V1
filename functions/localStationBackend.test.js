@@ -85,6 +85,28 @@ function fixture(option = 'FULLPRICE', scope = {}) {
   }
   return {db, service, installation, kiosk, stripe, intents, calls, annotations, event, advance: ms => { clock += ms; }, clock: () => clock};
 }
+test('kiosk slot locks use the dashboard address and do not replay over a later unlock', async () => {
+  const f = fixture();
+  f.kiosk.online = true;
+  f.kiosk.hardware.boardCount = 2;
+  f.kiosk.modules[0].slots = [1, 2, 3, 4].map(position => ({position, present: true, batteryLevel: 90, lock: false}));
+  const request = {requestId: 'slot-lock-unique-01', board: 2, slot: 1, locked: true};
+  const locked = await f.service.setSlotLock(f.installation, request);
+  assert.equal(locked.slotPolicy.find(x => x.board === 2 && x.slot === 1).locked, true);
+  const saved = f.db.rows.get('kiosks/id-test');
+  assert.equal(saved.modules[0].slots[2].lock, true);
+  assert.equal(saved.modules[0].slots[2].locked, true);
+  assert.equal(saved.modules[0].slots[0].lock, false);
+  assert.equal(saved.count, 3);
+  saved.modules[0].slots[2].lock = false; // Dashboard owns the canonical flag.
+  const config = await f.service.configuration(f.installation, saved);
+  assert.equal(config.slotPolicy.find(x => x.board === 2 && x.slot === 1).locked, false);
+  assert.equal((await f.service.setSlotLock(f.installation, request)).locked, false);
+  await assert.rejects(f.service.setSlotLock(f.installation, {...request, slot: 2}), /identity was reused/);
+  await assert.rejects(f.service.setSlotLock(f.installation, {...request, requestId: 'invalid-coordinate', board: 3}), /outside this cabinet/);
+  saved.modules[0].slots[2].quarantined = true;
+  await assert.rejects(f.service.setSlotLock(f.installation, {...request, requestId: 'quarantine-test', locked: false}), /quarantine/);
+});
 test('phone-verified dispense retains a rental, applies the client delay and sends one return receipt', async () => {
   const sent = [];
   const f = fixture('FULLPRICE', {phoneVerify: {send: async () => ({sid: `VE${'a'.repeat(32)}`}), check: async () => ({status: 'approved'})},
@@ -612,6 +634,30 @@ test('remote commands are claimed once and must be completed by the assigned ins
   await f.service.commands.complete(f.installation, input.requestId, {state: 'completed'});
   assert.equal((await f.service.commands.status(input.requestId, {isAdmin: true})).state, 'completed');
 });
+test('dashboard Rent, Eject All, and fixed counts delegate selection to updated kiosks', async () => {
+  const f = fixture(); const kiosk = f.db.rows.get('kiosks/id-test');
+  Object.assign(kiosk, {online: true, localHeartbeatAt: new Date(f.clock()).toISOString(),
+    localController: {staffEjectSelection: true}, info: {client: 'ACME'}});
+  const actions = [['rent', undefined, 'RENT'], ['eject all', undefined, 'ALL'],
+    ['eject count', 5, 'FIVE'], ['eject count', 10, 'TEN']];
+  for (const [action, slotid, selection] of actions) {
+    const input = {requestId: `staff-eject-${selection}`, stationid: 'US8001', action, slotid};
+    const auth = {profile: {clientId: 'ACME', features: {rentals: true}, commands: {eject: true, eject_multiple: true}}};
+    await assert.rejects(f.service.commands.queue(input, {profile: {...auth.profile, clientId: 'OTHER'}}), /Not allowed/);
+    const queued = await f.service.commands.queue(input, auth);
+    assert.equal(queued.selection, selection);
+    assert.deepEqual(queued.targets, []);
+    const claimed = await f.service.commands.claim(f.installation);
+    assert.equal(claimed.selection, selection);
+    await f.service.commands.complete(f.installation, input.requestId, {state: 'completed'});
+    assert.equal((await f.service.commands.status(input.requestId, auth)).state, 'completed');
+  }
+  const rent = {requestId: 'legacy-staff-rent-001', stationid: 'US8001', action: 'rent'};
+  await assert.rejects(f.service.commands.queue(rent, {profile: {clientId: 'ACME', commands: {eject: true}}}), /Not allowed/);
+  kiosk.localController.staffEjectSelection = false;
+  await assert.rejects(f.service.commands.queue(rent, {isAdmin: true}), /updated kiosk app/);
+});
+
 test('remote command refuses a customer reservation and stale station heartbeat', async () => {
   const f = fixture(); const kiosk = f.db.rows.get('kiosks/id-test');
   Object.assign(kiosk, {online: true, localHeartbeatAt: new Date(f.clock()).toISOString(), localController: {pending: true}});
@@ -762,6 +808,25 @@ test('dashboard Disable and Enable save rental settings without queuing an APK c
   assert.ok((await f.service.configuration(f.installation, f.db.rows.get('kiosks/id-test'))).pricingVersion);
   assert.deepEqual(f.db.rows.get('kiosks/other-station'), other);
   assert.deepEqual(f.calls, []);
+});
+
+test('kiosk rental controls use the dashboard setting and remain reachable while rentals are disabled', async () => {
+  const f = fixture(), {tokenHash} = require('./kioskTerminal');
+  const token = 't'.repeat(48), installation = {...f.installation, id: tokenHash(token), slotNumbers: [1, 2]};
+  f.db.rows.set(`kioskInstallations/${installation.id}`, installation);
+  const headers = {authorization: `Bearer ${token}`, 'x-chargerent-station': installation.stationId};
+  const request = {path: '/v1/rental-availability', headers};
+  const disable = {method: 'POST', ...request, body: {enabled: false, stationid: 'USOTHER', requestId: 'staff-disable-001'}};
+  const before = structuredClone(f.kiosk);
+  await assert.rejects(f.service.handle({...disable, headers: {...headers, 'x-chargerent-station': 'USOTHER'}}), {status: 403});
+  assert.deepEqual(await f.service.handle(disable), {requestId: 'staff-disable-001', enabled: false, active: true});
+  assert.deepEqual(f.db.rows.get('kiosks/id-test'), {...before, enabled: false, disabled: true});
+  assert.deepEqual(await f.service.handle({method: 'GET', ...request}), {enabled: false, active: true});
+  await assert.rejects(f.service.handle({method: 'GET', headers, path: '/v1/config'}), {code: 'disabled'});
+  assert.deepEqual(await f.service.handle({method: 'GET', headers, path: '/v1/commands'}), {command: null});
+  await f.service.commands.queue({requestId: 'dashboard-enable-002', stationid: installation.stationId, action: 'enable'}, {isAdmin: true});
+  assert.deepEqual(await f.service.handle(disable), {requestId: 'staff-disable-001', enabled: true, active: true});
+  assert.equal((await f.service.handle({method: 'GET', ...request})).enabled, true);
 });
 
 test('rental availability saves offline and during a pending checkout without clearing reservations or reactivating the station', async () => {

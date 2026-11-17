@@ -1,9 +1,13 @@
+import {createPortal} from 'react-dom';
+import {useFloatingCardPopup} from './useFloatingCardPopup.js';
+import {checkoutLayoutCardId} from '../../functions/checkoutCardLayouts.mjs';
+import {AddedFieldsEditor,CardFieldControls,CardTimeoutEditor} from './CardLayoutFields.jsx';
 import VariableTextField from './VariableTextField.jsx';
 import {CHECKOUT_VARIABLES,PRICING_VARIABLES,HELP_URL_VARIABLES} from './templateVariables.js';
 import StationBrandBackground from './StationBrandBackground.jsx';
 import {useMediaAssetUrl} from './mediaAssetUrl.js';
 import {mediaFetch} from './mediaApi.js';
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {CheckoutPanel} from './CheckoutPreview.jsx';
 import ScreenTimeoutField from './ScreenTimeoutField.jsx';
 import {ReceiptPageFields,ReceiptPagePreview} from './ReceiptPageEditor.jsx';
@@ -14,13 +18,13 @@ import {howItWorksOfferFromKiosk,checkoutHowItWorksGeometry} from './howItWorks.
 import {editorPreviewOffer,editorPreviewStage,editorPreviewSections,rentReturnEditorKeys} from './checkoutEditorPreview.js';
 import './media-studio.css';
 import {DashboardIcon as Icon} from './DashboardIcons.jsx';
-import {STRIPE_UI_LANGUAGES as STRIPE_LANGUAGES, STRIPE_UI_FIELDS, STRIPE_UI_COLORS as STRIPE_THEME_FIELDS, RENT_RETURN_PLANS, rentReturnOverrides, defaultStripeUi as createStripeUi, validateStripeUi as normalizeStripeUi} from './stripeUi.js';
+import {STRIPE_UI_LANGUAGES as STRIPE_LANGUAGES, STRIPE_UI_FIELDS, STRIPE_UI_COLORS as STRIPE_THEME_FIELDS, RENT_RETURN_PLANS, RENT_RETURN_TEXT_KEYS, RETURN_INSTRUCTION_FIELDS, rentReturnOverrides, defaultStripeUi as createStripeUi, validateStripeUi as normalizeStripeUi} from './stripeUi.js';
 
 const SECTION_META = [
   {key:'start',label:'Start'}, {key:'ready',label:'Rent / Return'}, {key:'sold_out',label:'Sold out'}, {key:'information',label:'How it works'},
   {key:'returning',label:'Return instructions'}, {key:'returned',label:'Return complete'},
   {key:'review',label:'Rental review'}, {key:'waiting_for_card',label:'Payment'},
-  {key:'loading',label:'Loading'}, {key:'authorizing',label:'Authorizing'},
+  {key:'loading',label:'Loading'}, {key:'please_wait',label:'Please wait'}, {key:'preparing_payment',label:'Preparing payment'}, {key:'checking_charger',label:'Checking availability'}, {key:'authorizing',label:'Authorizing'}, {key:'cancelling_payment',label:'Cancelling payment'},
   {key:'dispensing',label:'Releasing charger'}, {key:'succeeded',label:'Rental complete'},
   {key:'terms',label:'Terms'}, {key:'map',label:'Map'},
   {key:'failed',label:'Release failed'}, {key:'declined',label:'Card declined'}, {key:'cancelled',label:'Cancelled'}, {key:'out_of_order',label:'Out of order'},
@@ -29,7 +33,7 @@ const SECTION_META = [
 const COMMON_SECTIONS = {
   brand:'ready',start:'start',language:'start',pricing:'review',information:'information',support:'information',helpTitle:'ready',helpScan:'ready',
   helpTermsTitle:'ready',touchBorrowTitle:'ready',eventFreeDay:'ready',eventLateDay:'ready',eventLateDays:'ready',eventNotReturned:'ready',
-  touchConsent:'ready',touchHold:'ready',touchUpfrontPayment:'ready',returnAnySlot:'succeeded',returnConfirmationHint:'succeeded',eventBorrowTitle:'waiting_for_card',
+  touchConsent:'ready',touchHold:'ready',touchUpfrontPayment:'ready',returnAnySlot:'succeeded',returnInstructions:'succeeded',returnConfirmationHint:'succeeded',eventBorrowTitle:'waiting_for_card',
   rent:'ready',return:'ready',availability:'ready',availabilityUnavailable:'ready',unavailable:'out_of_order',returnPending:'returning',continue:'review',consent:'review',terms:'terms',termsButton:'terms',
   readerReady:'waiting_for_card',readerUnavailable:'waiting_for_card',cancel:'waiting_for_card',
   connecting:'loading',connectionLost:'shared',starting:'loading',checkingStatus:'loading',waitingSlot:'dispensing',
@@ -91,11 +95,12 @@ function previewGeometry(manifest,stage,offer={},screen) {
   return {screenWidth,screenHeight,reported,template,fontScale,templateMismatch,fraction,paymentHeight,idleWidth:Math.round(idleWidth),idleHeight:Math.round(idleHeight),margin:Math.round(margin),expandedWidth:Math.round(expandedWidth),detailHeight:Math.round(Math.max(paymentHeight,idleHeight)+2*margin)};
 }
 
-function ScaledDevicePreview({profile, language, selectedPage, group, manifest, previewStationId, previewScreen, previewStage, previewOffer=PREVIEW_OFFER, paymentOnly=false, previewStageChange, previewLanguageChange}) {
+function ScaledDevicePreview({profile, language, selectedPage, group, manifest, previewStationId, previewScreen, previewStage, previewOffer=PREVIEW_OFFER, paymentOnly=false, previewStageChange, previewLanguageChange, onCardMetrics}) {
   const box = useRef(null), [displayWidth,setDisplayWidth] = useState(0);
   useEffect(() => {
     if (!box.current) return;
-    const observer = new ResizeObserver(([entry]) => setDisplayWidth(entry.contentRect.width));
+    const Observer = box.current.ownerDocument.defaultView.ResizeObserver;
+    const observer = new Observer(([entry]) => setDisplayWidth(entry.contentRect.width));
     observer.observe(box.current); return () => observer.disconnect();
   }, []);
   const stage = selectedPage ? 'page' : editorPreviewStage(previewStage || previewStageFor(group),previewOffer);
@@ -109,16 +114,16 @@ function ScaledDevicePreview({profile, language, selectedPage, group, manifest, 
     {displayWidth > 0 && <div data-kiosk-viewport style={{position:'absolute',top:0,left:0,width:screenWidth,height:canvasHeight,transform:`scale(${scale})`,transformOrigin:'top left','--ms-preview-pixel':'1px',fontFamily:'Roboto,Arial,sans-serif',boxSizing:'border-box'}}>
       {!paymentOnly && <div data-testid="stripe-preview-media" style={{position:'absolute',inset:0,width:screenWidth,height:screenHeight,overflow:'hidden'}}>{manifest.stationBrandBackground !== false ? <StationBrandBackground brand={manifest.stationBrand || 'chargerent'}/> : (manifest.zones || []).map(zone => <MediaPreviewZone key={zone.id} zone={zone} assets={assets} width={zone.width*screenWidth} height={zone.height*screenHeight}/>)}</div>}
       {paymentHeight > 0 && <div style={{position:'absolute',inset:0,zIndex:1,width:screenWidth,height:canvasHeight,overflow:'visible',pointerEvents:'none'}} data-testid="stripe-preview-payment-region">
-        <CheckoutPanel checkout={previewCheckout} previewOnly stripeUi={previewProfile} height={fraction} previewStage={stage} previewPageId={selectedPage?.id} previewLanguage={language} previewStageChange={previewStageChange} previewLanguageChange={previewLanguageChange} viewportWidth={screenWidth} viewportHeight={screenHeight} fontScale={fontScale} screenTemplate={template}/>
+        <CheckoutPanel checkout={previewCheckout} previewOnly stripeUi={previewProfile} height={fraction} previewStage={stage} previewPageId={selectedPage?.id} previewLanguage={language} previewStageChange={previewStageChange} previewLanguageChange={previewLanguageChange} viewportWidth={screenWidth} viewportHeight={screenHeight} fontScale={fontScale} screenTemplate={template} onCardMetrics={onCardMetrics}/>
       </div>}
     </div>}
   </div>;
 }
 
-function DraftPreview({profile, language, selectedPage, group, manifest, previewScreen, previewScreenLoading, previewStage, previewPopupType, previewOffer, previewStageChange, previewLanguageChange, previewStations, previewStationId, onPreviewStationChange, previewOrientation, onPreviewOrientationChange, previewMode, onPreviewModeChange, kioskTouch, manifestError}) {
-  const [zoom,setZoom] = useState(false);
+function DraftPreview({profile, language, selectedPage, group, manifest, previewScreen, previewScreenLoading, previewStage, previewPopupType, previewOffer, previewStageChange, previewLanguageChange, previewStations, previewStationId, onPreviewStationChange, previewOrientation, onPreviewOrientationChange, previewMode, onPreviewModeChange, kioskTouch, manifestError, onCardMetrics}) {
+  const popup=useFloatingCardPopup();
   const stage=selectedPage?'page':editorPreviewStage(previewStage || previewStageFor(group),previewOffer);
-  const {screenWidth:width,screenHeight:height,reported,template,templateMismatch,fraction,paymentHeight,idleWidth,idleHeight,expandedWidth,margin,detailHeight} = previewGeometry(manifest,stage==='ready' && previewOffer.touch===false?'touch_ready':stage,previewOffer,previewScreen);
+  const {screenWidth:width,screenHeight:height,reported,template,templateMismatch,fraction,paymentHeight,idleWidth,idleHeight,expandedWidth,margin} = previewGeometry(manifest,stage==='ready' && previewOffer.touch===false?'touch_ready':stage,previewOffer,previewScreen);
   const idle = !selectedPage && ['start','loading'].includes(stage);
   const cardSize = `${idle?idleWidth:expandedWidth} × ${idle?idleHeight:paymentHeight}`;
   const previewProps = {profile,language,selectedPage,group,manifest,previewStationId,previewScreen,previewStage,previewPopupType,previewOffer,previewStageChange,previewLanguageChange};
@@ -140,16 +145,30 @@ function DraftPreview({profile, language, selectedPage, group, manifest, preview
     {manifestError && <p role="status" className="mb-2 text-xs text-amber-700">{manifestError}</p>}
     <p className="mb-3 mt-1 text-xs text-slate-500">{STRIPE_LANGUAGES.find(item => item.key === language)?.label} · {selectedPage?.name || sectionLabel(group)}</p>
     <>
-      <div className="overflow-hidden rounded-lg border border-slate-200 shadow-sm"><ScaledDevicePreview {...previewProps}/></div>
+      <div className="overflow-hidden rounded-lg border border-slate-200 shadow-sm"><ScaledDevicePreview {...previewProps} onCardMetrics={onCardMetrics}/></div>
       <p className="mt-3 text-xs font-semibold text-slate-700">{width} × {height} · {reported?'full-screen media':'example canvas'}</p>
       <p className="mt-1 text-xs text-slate-500" data-testid="preview-screen-source">{reported?`Screen size reported by ${previewStationId}.`:previewScreenLoading?'Loading the station’s screen size…':'Station screen size unavailable. Using an example canvas.'}</p>
       <p className="mt-1 text-xs font-semibold text-slate-700" data-testid="preview-screen-template">{template.label} · v{template.revision}</p>
       {!template.recognized && <p className="mt-1 text-xs text-amber-800">This kiosk model needs its own template. Showing the adaptive fallback.</p>}
       {templateMismatch && <p className="mt-1 text-xs text-amber-800">The station reports a different template version. Update the app to match this preview.</p>}
       {fraction > 0 && <p className="mt-1 text-xs leading-5 text-slate-600">{idle?'Start':'Expanded checkout'} card: {cardSize} px · {margin} px from the bottom.</p>}
-      {fraction > 0 ? <button type="button" onClick={() => setZoom(true)} className={`${buttonClass} mt-3 w-full`}><Icon name="display" size={16}/>Enlarge floating card</button> : <p className="mt-3 text-xs leading-5 text-slate-500">The checkout card is disabled in the published media layout.</p>}
+      {fraction > 0 ? <button type="button" onClick={popup.open} className={`${buttonClass} mt-3 w-full`}><Icon name="display" size={16}/>Enlarge floating card</button> : <p className="mt-3 text-xs leading-5 text-slate-500">The checkout card is disabled in the published media layout.</p>}
     </>
-    {zoom && manifest && <div role="dialog" aria-modal="true" aria-label="Enlarged payment preview" className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 p-4" onClick={() => setZoom(false)}><div className="w-full max-w-4xl rounded-2xl bg-white p-5 shadow-xl" onClick={event => event.stopPropagation()}><div className="mb-4 flex items-start justify-between gap-4"><div><h3 className="font-bold text-slate-900">Floating card · enlarged</h3><p className="mt-1 text-xs text-slate-500">{cardSize} px card, scaled with its {width} × {detailHeight} px bottom frame. Media is hidden in this detail view.</p></div><button type="button" className={buttonClass} onClick={() => setZoom(false)} aria-label="Close enlarged payment preview"><Icon name="close" size={18}/></button></div><div className="overflow-hidden rounded-lg border border-slate-200"><ScaledDevicePreview {...previewProps} paymentOnly/></div></div></div>}
+    {popup.blocked && <p role="status" className="mt-2 text-xs text-amber-800">Allow pop-ups for this site, then select Enlarge floating card again.</p>}
+    {popup.container && manifest && createPortal(
+      <main aria-label="Enlarged payment preview" className="min-h-screen bg-slate-100 p-4 sm:p-6">
+        <div className="mx-auto max-w-6xl rounded-2xl bg-white p-4 shadow-sm sm:p-5">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+            <div><h1 className="font-bold text-slate-900">Floating card preview</h1>
+              <p className="mt-1 text-sm text-slate-600">{previewStationId ? `${previewStationId} · ` : ''}{selectedPage?.name || sectionLabel(group)} · {cardSize} px</p>
+              <p className="mt-1 text-xs text-slate-500">Keep editing in the dashboard. This window follows your draft.</p>
+            </div>
+            <button type="button" className={buttonClass} onClick={popup.close} aria-label="Close enlarged payment preview"><Icon name="close" size={18}/>Close</button>
+          </div>
+          <div className="overflow-hidden rounded-lg border border-slate-200"><ScaledDevicePreview {...previewProps} paymentOnly/></div>
+        </div>
+      </main>, popup.container
+    )}
   </aside>;
 }
 
@@ -225,31 +244,63 @@ export default function StripeProfileEditor({value, checkout, onCheckoutChange, 
   const [previewPopupType, setPreviewPopupType] = useState('rental_complete');
   const [selectedPageId, setSelectedPageId] = useState('');
   const [query, setQuery] = useState('');
+  const [cardMetrics, setCardMetrics] = useState(null);
+  const reportCardMetrics = useCallback(next=>setCardMetrics(previous=>JSON.stringify(previous)===JSON.stringify(next)?previous:next), []);
   const [confirmRemove, setConfirmRemove] = useState('');
   const sharedCardStyle = ['CTS12','CK40'].includes(previewScreenTemplate(previewScreen,manifest?.orientation,manifest?.kioskModel).template.model);
   const groups = editorPreviewSections(SECTION_META,currentPreviewOffer).filter(section => (!sharedCardStyle || section.key!=='out_of_order' && (!directTap || section.key!=='loading')) && (section.key==='ready' || STRIPE_FIELDS.some(field => field.group === section.key))).map(section => section.key);
   useEffect(()=>{if(!groups.includes(group))setGroup(sharedCardStyle && group==='out_of_order'?'sold_out':'ready');},[directTap,group,sharedCardStyle]);
   const validation = useMemo(() => {if (!draft) return ''; try {normalizeStripeUi(draft); return '';} catch (failure) {return failure.message;}}, [draft]);
   const page = draft?.pages.find(item => item.id === selectedPageId) || draft?.pages[0];
+  const cardKey=checkoutLayoutCardId(group,tab==='Pages' && !directTap?page?.id:null);
+  const cardLayout=draft.cardLayouts?.[cardKey] || {};
+  const paymentIconsVisible=cardLayout.fields?.paymentIcons?.hidden!==true;
+  const metrics=cardMetrics?.cardId===cardKey?cardMetrics:null;
+  const editableCard=!['popups','shared'].includes(group) || tab==='Pages';
   const rateCopy=rentReturnOverrides(draft,language,currentPlan,!directTap);
-  const fieldValue=key=>group==='ready'?(rateCopy[key] ?? (key==='pricing'?'{rateSummary}':draft.locales[language]?.[key]) ?? ''):draft.locales[language]?.[key] || '';
+  const usesRateCopy=key=>RETURN_INSTRUCTION_FIELDS.includes(key) || group==='ready' && RENT_RETURN_TEXT_KEYS.includes(key);
+  const fieldValue=key=>usesRateCopy(key)?(rateCopy[key] ?? (key==='pricing'?'{rateSummary}':draft.locales[language]?.[key]) ?? ''):draft.locales[language]?.[key] || '';
   const readyFields=rentReturnEditorKeys(currentPreviewOffer,draft.navigation).map(key=>({...STRIPE_UI_FIELDS.find(field=>field.key===key),...(key==='pricing'?{label:'Pricing summary',hint:'Use {rateSummary} for the configured rates, {deposit} for the card amount, or {eventCharge} for the non-return price. Amounts follow station pricing.'}:{})}));
-  const unavailableFields=[...STRIPE_FIELDS.filter(field=>field.group==='out_of_order'),...['returnAnySlot','returnConfirmationHint',directTap?'helpTermsTitle':'helpTitle','helpScan'].map(key=>({...STRIPE_UI_FIELDS.find(field=>field.key===key),...(key==='returnAnySlot'?{label:'Return message'}:{})}))];
+  const hasReturnInstructions=['sold_out','out_of_order','returning'].includes(group) || directTap && group==='succeeded';
+  const returnFields=hasReturnInstructions?RETURN_INSTRUCTION_FIELDS.map(key=>STRIPE_UI_FIELDS.find(field=>field.key===key)):[];
+  const unavailableFields=[...STRIPE_FIELDS.filter(field=>field.group==='out_of_order'),...[directTap?'helpTermsTitle':'helpTitle','helpScan'].map(key=>STRIPE_UI_FIELDS.find(field=>field.key===key))];
   const liveReviewPricing=Array.isArray(currentPreviewOffer.pricingLines) && currentPreviewOffer.pricingLines.some(line=>typeof line==='string' && line.trim());
   const previewDeposit=checkoutMoney(currentPreviewOffer.depositAmountCents ?? currentPreviewOffer.amountCents,currentPreviewOffer.currency || 'usd',language);
   const reviewPriceSummary=checkoutReviewPriceSummary({liveTerminalEnabled:true,offer:currentPreviewOffer,deposit:previewDeposit,fallback:fieldValue('pricing')});
-  const visibleFields = (group==='out_of_order'?unavailableFields:group==='ready'?readyFields:STRIPE_FIELDS.filter(field => field.group === group && group !== 'popups'))
+  const groupFields=group==='ready'?readyFields:[
+    ...(group==='out_of_order'?unavailableFields:STRIPE_FIELDS.filter(field=>field.group===group && group!=='popups' && !RETURN_INSTRUCTION_FIELDS.includes(field.key))),
+    ...returnFields,
+  ];
+  // Shared copy can appear on several cards. Include it on each card where it is rendered.
+  const visibleFields = [...groupFields,...(editableCard?Object.keys(metrics?.fields || {}).filter(key=>!groupFields.some(field=>field.key===key)).map(key=>STRIPE_FIELDS.find(field=>field.key===key)).filter(Boolean):[])]
     .filter(field=>!(group==='review' && liveReviewPricing && field.key==='pricing'))
     .filter(field=>!sharedCardStyle || !field.key.startsWith('preparing_payment.') && (!directTap || !field.key.startsWith('loading.')))
     .filter(field=>!query || `${field.label} ${fieldValue(field.key)}`.toLowerCase().includes(query.toLowerCase()));
 
   const update = change => onChange?.({...draft, ...change});
   const updateText = (key, value) => {
-    if(group==='ready' && RENT_RETURN_PLANS.some(({key})=>key===currentPlan)){
+    if(usesRateCopy(key) && RENT_RETURN_PLANS.some(({key})=>key===currentPlan)){
       const plan=draft.rentReturn?.[currentPlan] || {},mode=directTap?'noTouch':'touch';
       update({rentReturn:{...draft.rentReturn,[currentPlan]:{...plan,[mode]:{...plan[mode],[language]:{...rateCopy,[key]:value}}}}});
     }else update({locales: {...draft.locales, [language]: {...draft.locales[language], [key]: value}}});
   };
+  function writeCard(patch) {
+    const card=Object.fromEntries(Object.entries({...cardLayout,...patch}).filter(([,value])=>value!==undefined && (typeof value!=='object' || Object.keys(value).length)));
+    const cardLayouts={...draft.cardLayouts};
+    if(Object.keys(card).length)cardLayouts[cardKey]=card;
+    else delete cardLayouts[cardKey];
+    update({cardLayouts:Object.keys(cardLayouts).length?cardLayouts:undefined});
+  }
+  function writeField(key,value) {
+    const fields={...cardLayout.fields};
+    const clean=Object.fromEntries(Object.entries(value).filter(([,setting])=>setting!==undefined));
+    if(Object.keys(clean).length)fields[key]=clean;
+    else delete fields[key];
+    writeCard({fields});
+  }
+  const builtInControls=(key,label)=>editableCard && <CardFieldControls label={label} value={cardLayout.fields?.[key]} start={metrics?.fields?.[key]} canRemove={!metrics?.fields?.[key]?.control && !['start','rent','return','done','back','continue','consent','cancel','nextLabel','loading.title','openLink','map','termsButton','information','language'].includes(key)} onChange={value=>writeField(key,value)}/>;
+  const cardTimeout=<CardTimeoutEditor value={cardLayout.timeoutSeconds} defaultSeconds={draft.screenTimeoutSeconds} onChange={timeoutSeconds=>writeCard({timeoutSeconds})}/>;
+  const addedFields=<AddedFieldsEditor fields={cardLayout.addedFields} metrics={metrics} language={language} onChange={value=>writeCard({addedFields:value})}/>;
   const updatePage = next => update({pages: draft.pages.map(item => item.id === next.id ? next : item)});
   const updatePageText = (key, value) => updatePage({...page, locales: {...page.locales, [language]: {...page.locales[language], [key]: value}}});
   function changePreviewStage(nextStage, nextPageId) {
@@ -274,7 +325,7 @@ export default function StripeProfileEditor({value, checkout, onCheckoutChange, 
     <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
       <div><h2 className="flex items-center gap-2 text-lg font-bold text-slate-900"><Icon name="card"/>Stripe checkout</h2><p className="mt-1 text-sm text-slate-500">Saved and published with this client profile.</p></div>
     </div>
-    <div className="mb-5 rounded-xl border border-cyan-100 bg-cyan-50 px-4 py-3 text-sm leading-5 text-cyan-900">These settings control the checkout screens inside the Chargerent integrated Android app. Reader provisioning and payment processing are managed separately.</div>
+    <div className="mb-5 rounded-xl border border-cyan-100 bg-cyan-50 px-4 py-3 text-sm leading-5 text-cyan-900">These settings control the checkout screens inside the Chargerent integrated Android app. Field layout changes require kiosk app build 151 or later. Once installed, publish new layouts through this profile.</div>
     {validation && <p role="alert" className="mb-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">{validation}</p>}
     <fieldset disabled={disabled} className="mb-5 grid min-w-0 gap-4 lg:grid-cols-2 disabled:opacity-60" aria-label="Checkout screen settings">
       <section className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 p-4" aria-label="Language settings">
@@ -331,6 +382,11 @@ export default function StripeProfileEditor({value, checkout, onCheckoutChange, 
               </div>}
               {['returned','succeeded'].includes(group) && <p className="rounded-xl border border-cyan-100 bg-cyan-50 p-3 text-xs leading-5 text-cyan-900">The receipt QR is generated for the successful transaction and updates after return.</p>}
               {group === 'ready' && <>
+                <button type="button" role="switch" aria-checked={paymentIconsVisible} aria-label="Show accepted payment icons" disabled={disabled} onClick={()=>writeField('paymentIcons',paymentIconsVisible?{hidden:true}:{})}
+                  className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold ${paymentIconsVisible?'border-emerald-200 bg-emerald-50 text-emerald-700':'border-slate-200 bg-slate-100 text-slate-600'}`}>
+                  <span aria-hidden="true" className={`h-2 w-2 rounded-full ${paymentIconsVisible?'bg-emerald-500':'bg-slate-400'}`}/>
+                  Show accepted payment icons <span aria-hidden="true">{paymentIconsVisible?'On':'Off'}</span>
+                </button>
                 <div role="tablist" aria-label="Rent / Return pricing modes" className="flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">{RENT_RETURN_PLANS.map(({key,label})=><button key={key} type="button" role="tab" aria-selected={currentPlan===key} onClick={()=>{setPreviewPlan(key);setQuery('');}} className={`rounded-lg px-3 py-2 text-xs font-semibold ${currentPlan===key?'bg-white text-cyan-800 shadow-sm':'text-slate-600'}`}>{label}</button>)}</div>
                 <p className="rounded-xl border border-cyan-100 bg-cyan-50 p-3 text-xs leading-5 text-cyan-900">Edit {RENT_RETURN_PLANS.find(({key})=>key===currentPlan)?.label || 'station pricing'} · {directTap?'No touch':'Touch'} · {STRIPE_LANGUAGES.find(({key})=>key===language)?.label}. Each pricing mode and interaction type saves its own text. Changing tabs previews that layout and keeps station rates unchanged. Independent text requires kiosk app version 85 or later.</p>
                 {Object.keys(rateCopy).length>0 && <button type="button" className={buttonClass} onClick={()=>{const plan=draft.rentReturn[currentPlan],mode=directTap?'noTouch':'touch',locales={...plan[mode]};delete locales[language];update({rentReturn:{...draft.rentReturn,[currentPlan]:{...plan,[mode]:locales}}});}}>Use shared text for this tab</button>}
@@ -339,7 +395,8 @@ export default function StripeProfileEditor({value, checkout, onCheckoutChange, 
               {OPTIONAL_PAGES.filter(item => item.section === group).map(item => <label key={item.key} className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm font-semibold text-slate-700"><span>Show {item.label.toLowerCase()}</span><input type="checkbox" aria-label={`Show Stripe ${item.label}`} checked={draft.navigation?.[item.key] !== false} onChange={event => update({navigation:{...draft.navigation,[item.key]:event.target.checked}})} className="h-4 w-4 accent-cyan-700"/></label>)}
               {['terms','map'].includes(group) && <Field label={`${sectionLabel(group)} URL`} hint="Use an HTTPS page. Leave blank to show an unavailable message until a real destination is configured."><input aria-label={`Stripe ${sectionLabel(group)} URL`} type="url" maxLength={1000} placeholder="https://" value={draft.links?.[group] || ''} onChange={event => update({links:{...draft.links,[group]:event.target.value}})} className={inputClass}/></Field>}
               {group === 'information' && <p className="rounded-xl border border-cyan-100 bg-cyan-50 p-3 text-xs leading-5 text-cyan-900">The first step, rental amounts, return instructions, and bank timing follow the kiosk gateway and pricing automatically. Edit the heading and charging instructions below.</p>}
-              {visibleFields.map(field => <Field key={field.key} label={field.label} hint={field.hint}><VariableTextField as={['touchConsent','helpScan'].includes(field.key)?'input':'textarea'} variables={group==='ready' && field.key==='pricing'?PRICING_VARIABLES:CHECKOUT_VARIABLES} aria-label={`Stripe ${field.label}`} value={fieldValue(field.key)} maxLength={2000} rows={['touchConsent','helpScan'].includes(field.key)?undefined:/body|terms|pricing|message/i.test(field.key) ? 3 : 2} onChange={value => updateText(field.key, value)} className={`${inputClass} resize-y leading-6`}/></Field>)}{!visibleFields.length && group !== 'popups' && <p className="py-6 text-center text-sm text-slate-500">No matching text.</p>}</div></div>
+              {editableCard && <>{cardTimeout}<p className="text-xs leading-5 text-slate-500">X and Y start at the top left of the card. Default positions reflect the selected preview; arrows move by 1 px. Removing built-in text hides it until restored.</p></>}
+              {visibleFields.map(field => <div key={field.key} className="space-y-2"><div className="flex flex-wrap items-end justify-between gap-2"><span className="text-sm font-semibold text-slate-700">{field.label}</span>{builtInControls(field.key,field.label)}</div><Field hint={field.hint}><VariableTextField as={['touchConsent','helpScan'].includes(field.key)?'input':'textarea'} variables={group==='ready' && field.key==='pricing'?PRICING_VARIABLES:CHECKOUT_VARIABLES} aria-label={`Stripe ${field.label}`} value={fieldValue(field.key)} maxLength={2000} rows={['touchConsent','helpScan'].includes(field.key)?undefined:/body|terms|pricing|message/i.test(field.key) ? 3 : 2} onChange={value => updateText(field.key, value)} className={`${inputClass} resize-y leading-6`}/></Field></div>)}{!visibleFields.length && group !== 'popups' && <p className="py-6 text-center text-sm text-slate-500">No matching text.</p>}{editableCard && addedFields}</div></div>
           </div>
         </>}
         {tab === 'Pages' && directTap && <p className="rounded-xl bg-cyan-50 p-4 text-sm leading-6 text-cyan-900">No-touch kiosks use the card reader directly. On-screen navigation buttons and pages before payment are available in the Touch preview.</p>}
@@ -350,16 +407,21 @@ export default function StripeProfileEditor({value, checkout, onCheckoutChange, 
           {!page ? <div className="rounded-xl border border-dashed border-slate-300 px-4 py-8 text-center"><Icon name="text" className="mx-auto text-slate-400" size={28}/><h4 className="mt-3 font-semibold text-slate-700">Go straight to rental review</h4><p className="mt-1 text-sm text-slate-500">Add a page when customers need more information.</p></div> : <div className="space-y-4 rounded-2xl border border-slate-200 p-4">
             <div className="flex items-center justify-between gap-4"><h4 className="font-bold text-slate-900">{page.name}</h4><label className="flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={page.enabled} onChange={event => updatePage({...page,enabled:event.target.checked})} className="h-4 w-4 accent-cyan-700"/>Show page</label></div>
             <Field label="Page name" hint="For your dashboard only."><input aria-label="Stripe page name" maxLength={80} value={page.name} onChange={event => updatePage({...page,name:event.target.value})} className={inputClass}/></Field>
+            {cardTimeout}
+            {builtInControls("title","Title")}
             <Field label="Title"><VariableTextField variables={CHECKOUT_VARIABLES} aria-label="Stripe page title" maxLength={200} value={page.locales[language]?.title || ''} placeholder={page.locales[draft.defaultLanguage]?.title || page.locales.en?.title || ''} onChange={value => updatePageText('title',value)} className={inputClass}/></Field>
+            {builtInControls("body","Message")}
             <Field label="Message"><VariableTextField as="textarea" variables={CHECKOUT_VARIABLES} aria-label="Stripe page message" rows={4} maxLength={2000} value={page.locales[language]?.body || ''} placeholder={page.locales[draft.defaultLanguage]?.body || page.locales.en?.body || ''} onChange={value => updatePageText('body',value)} className={inputClass}/></Field>
+            {builtInControls("nextLabel","Continue button")}
             <Field label="Continue button"><VariableTextField variables={CHECKOUT_VARIABLES} aria-label="Stripe page continue button" maxLength={80} value={page.locales[language]?.nextLabel || ''} placeholder={page.locales[draft.defaultLanguage]?.nextLabel || page.locales.en?.nextLabel || ''} onChange={value => updatePageText('nextLabel',value)} className={inputClass}/></Field>
-            {confirmRemove === page.id ? <div className="rounded-xl bg-red-50 p-3 text-sm text-red-900"><p>Remove “{page.name}” from this draft?</p><div className="mt-3 flex gap-2"><button type="button" onClick={() => {update({pages:draft.pages.filter(item => item.id !== page.id)});setSelectedPageId('');setConfirmRemove('');}} className={buttonClass}>Remove page</button><button type="button" onClick={() => setConfirmRemove('')} className={buttonClass}>Keep page</button></div></div> : <button type="button" onClick={() => setConfirmRemove(page.id)} className={`${buttonClass} text-red-700`}><Icon name="trash" size={16}/>Delete page</button>}
+            {addedFields}
+            {confirmRemove === page.id ? <div className="rounded-xl bg-red-50 p-3 text-sm text-red-900"><p>Remove “{page.name}” from this draft?</p><div className="mt-3 flex gap-2"><button type="button" onClick={() => {const cardLayouts={...draft.cardLayouts};delete cardLayouts[`page:${page.id}`];update({pages:draft.pages.filter(item => item.id !== page.id),cardLayouts:Object.keys(cardLayouts).length?cardLayouts:undefined});setSelectedPageId('');setConfirmRemove('');}} className={buttonClass}>Remove page</button><button type="button" onClick={() => setConfirmRemove('')} className={buttonClass}>Keep page</button></div></div> : <button type="button" onClick={() => setConfirmRemove(page.id)} className={`${buttonClass} text-red-700`}><Icon name="trash" size={16}/>Delete page</button>}
           </div>}
           <p className="mt-4 text-xs leading-5 text-slate-500">Rental review, consent, payment, and dispensing stay in the checkout flow. Edit their text under Text.</p>
         </>}
         {tab === 'Colors' && <><h3 className="font-bold text-slate-900">Brand colors</h3><p className="mb-5 mt-1 text-sm text-slate-500">Apply your colors to the payment section and added pages.</p><div className="grid gap-4 sm:grid-cols-2">{STRIPE_THEME_FIELDS.map(({key,label}) => <div key={key} className="rounded-2xl border border-slate-200 p-4"><div className="mb-3 flex items-center justify-between gap-3"><label htmlFor={`stripe-color-${key}`} className="text-sm font-semibold text-slate-800">{label}</label><input type="color" aria-label={`Stripe ${label} color picker`} value={/^#[0-9a-f]{6}$/i.test(draft.theme[key]) ? draft.theme[key] : '#000000'} onChange={event => update({theme:{...draft.theme,[key]:event.target.value.toUpperCase()}})} className="h-10 w-10 cursor-pointer rounded-lg border border-slate-200 bg-white p-1"/></div><input id={`stripe-color-${key}`} aria-label={`Stripe ${label} color`} value={draft.theme[key]} maxLength={7} onChange={event => update({theme:{...draft.theme,[key]:event.target.value.toUpperCase()}})} className={inputClass}/></div>)}</div></>}
       </fieldset>
-      {tab==='Receipt page'?<ReceiptPagePreview value={receiptPage} language={language} logoFile={receiptLogoFile} brandName={receiptBrandName}/>:<DraftPreview profile={draft} language={language} selectedPage={tab === 'Pages' && !directTap ? page : null} group={group} manifest={manifest} previewScreen={previewScreen} previewScreenLoading={previewScreenLoading} previewStage={group === 'popups' ? previewPopupType === 'rental_complete' ? 'succeeded' : previewPopupType === 'charger_returned' ? 'returned' : 'failed' : previewStageFor(group)} previewPopupType={previewPopupType} previewOffer={currentPreviewOffer} previewStageChange={changePreviewStage} previewLanguageChange={setLanguage} previewStations={stationIds} previewStationId={previewStationId} onPreviewStationChange={id=>{setPreviewStationId(id);setPreviewPlan('auto');setPreviewMode('auto');}} previewMode={previewMode} onPreviewModeChange={setPreviewMode} kioskTouch={kioskOffer.touch!==false || kioskOffer.paymentRequired===false} previewOrientation={previewOrientation} onPreviewOrientationChange={changePreviewOrientation} manifestError={manifestError}/>}
+      {tab==='Receipt page'?<ReceiptPagePreview value={receiptPage} language={language} logoFile={receiptLogoFile} brandName={receiptBrandName}/>:<DraftPreview profile={draft} language={language} selectedPage={tab === 'Pages' && !directTap ? page : null} group={group} manifest={manifest} previewScreen={previewScreen} previewScreenLoading={previewScreenLoading} previewStage={group === 'popups' ? previewPopupType === 'rental_complete' ? 'succeeded' : previewPopupType === 'charger_returned' ? 'returned' : 'failed' : previewStageFor(group)} previewPopupType={previewPopupType} previewOffer={currentPreviewOffer} previewStageChange={changePreviewStage} previewLanguageChange={setLanguage} previewStations={stationIds} previewStationId={previewStationId} onPreviewStationChange={id=>{setPreviewStationId(id);setPreviewPlan('auto');setPreviewMode('auto');}} previewMode={previewMode} onPreviewModeChange={setPreviewMode} kioskTouch={kioskOffer.touch!==false || kioskOffer.paymentRequired===false} previewOrientation={previewOrientation} onPreviewOrientationChange={changePreviewOrientation} manifestError={manifestError} onCardMetrics={reportCardMetrics}/>}
     </div>
   </div>;
 }

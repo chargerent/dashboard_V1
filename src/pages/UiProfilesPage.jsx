@@ -13,7 +13,6 @@ import {
   BoltIcon,
   ChevronRightIcon,
   CreditCardIcon,
-  IdentificationIcon,
   LockClosedIcon,
   MapPinIcon,
   MagnifyingGlassIcon,
@@ -282,22 +281,6 @@ function ButtonControlPill({ label, enabled, onToggle }) {
       <span className="font-semibold opacity-75">{enabled ? 'On' : 'Off'}</span>
     </button>
   );
-}
-
-function useDesktopViewport() {
-  const [isDesktop, setIsDesktop] = useState(() => (
-    typeof window === 'undefined' || window.matchMedia('(min-width: 1024px)').matches
-  ));
-
-  useEffect(() => {
-    const query = window.matchMedia('(min-width: 1024px)');
-    const updateViewport = (event) => setIsDesktop(event.matches);
-    setIsDesktop(query.matches);
-    query.addEventListener('change', updateViewport);
-    return () => query.removeEventListener('change', updateViewport);
-  }, []);
-
-  return isDesktop;
 }
 
 function QrPlaceholder({ color }) {
@@ -607,12 +590,10 @@ export default function UiProfilesPage({
   const [clientBrandDrafts, setClientBrandDrafts] = useState({});
   const requestedProfileLoadKeysRef = useRef(new Set());
   const profileLoadSequenceRef = useRef(0);
-  const isDesktopViewport = useDesktopViewport();
-
   const canUseProfileEditor = currentUser?.isAdmin || currentUser?.username === 'chargerent' || currentUser?.features?.ui_editor === true || currentUser?.commands?.['client edit'] === true;
   const canUseStationEditor = currentUser?.isAdmin || currentUser?.username === 'chargerent' || currentUser?.commands?.edit === true || currentUser?.commands?.['client edit'] === true;
   const canUseUiEditor = canUseProfileEditor || canUseStationEditor;
-  const canLoadUiEditor = canUseUiEditor && (isDesktopViewport || canUseStationEditor);
+  const canLoadUiEditor = canUseUiEditor;
   const isAdmin = currentUser?.isAdmin || currentUser?.role === 'admin' || currentUser?.username === 'chargerent';
   const canManageCampaigns = allowCampaignManager || isAdmin;
   const userClientId = normalizeClientId(currentUser?.clientId);
@@ -659,11 +640,11 @@ export default function UiProfilesPage({
     request: profileRequest, onBusy: setStationBusy});
   const barcodeIntegrationControl = <SierraIntegrationToggle integration={libraryIntegration} clientId={profileClientId} disabled={stationBusy || loading} />;
   const deviceSections = [
-    ...(canUseStationEditor && (editableKiosks.length || isAdmin) ? [{key: 'stationSettings', label: 'Station settings'}] : []),
-    ...(canUseProfileEditor && isDesktopViewport && (isAdmin || profileClientId === userClientId) ? PROFILE_SECTIONS.filter(({key}) => (
+    ...(canUseStationEditor && editableKiosks.length ? [{key: 'stationSettings', label: 'Station settings'}] : []),
+    ...(canUseProfileEditor && (isAdmin || profileClientId === userClientId) ? PROFILE_SECTIONS.filter(({key}) => (
       isProfileDeviceSectionAvailable(key, capabilities, matchingKiosks)
-    )) : []), ...(canManageCampaigns && isDesktopViewport ? [{key:'campaigns',label:'Campaigns'}] : []),
-    ...(canUseProfileEditor && isDesktopViewport && (isAdmin || profileClientId === userClientId) ? [{key: 'branding', label: 'Brand'}] : []),
+    )) : []), ...(canManageCampaigns ? [{key:'campaigns',label:'Campaigns'}] : []),
+    ...(canUseProfileEditor && (isAdmin || profileClientId === userClientId) ? [{key: 'branding', label: 'Brand'}] : []),
     ...(libraryIntegration.value?.selected ? [{key: 'sierra', label: 'Sierra SIP2'}] : [])];
   const activeDevice = deviceSections.find(({key}) => key === deviceSection)?.key || deviceSections[0]?.key || '';
   const deviceLabel = deviceSections.find(({key}) => key === activeDevice)?.label || 'No compatible profile';
@@ -967,25 +948,6 @@ export default function UiProfilesPage({
     return <div className="min-h-screen bg-slate-100 p-6"><div className="mx-auto max-w-3xl rounded-2xl border border-red-200 bg-red-50 p-6 text-red-700">UI editor access is not enabled.</div></div>;
   }
 
-  if (!isDesktopViewport && !canUseStationEditor) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-100 p-6">
-        <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
-          <IdentificationIcon className="mx-auto h-10 w-10 text-cyan-700" aria-hidden="true" />
-          <h1 className="mt-4 text-xl font-bold text-slate-900">Desktop required</h1>
-          <p className="mt-2 text-sm leading-6 text-slate-500">Client profiles are available on desktop screens.</p>
-          <DashboardPageActions
-            className="mt-5"
-            onNavigateToDashboard={() => navigateSafely(onNavigateToDashboard)}
-            onNavigateToAdmin={() => navigateSafely(onNavigateToAdmin)}
-            onLogout={() => navigateSafely(onLogout)}
-            t={t}
-          />
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
       <CommandStatusToast status={saveStatus} onDismiss={() => setSaveStatus(null)} />
@@ -1170,7 +1132,10 @@ export default function UiProfilesPage({
                       <input type="checkbox" role="switch" aria-label="Checkout visibility" checked={appProfile.checkout.enabled} disabled={!appKioskPublishing} onChange={event => updateAppProfile({...appProfile, checkout: {...appProfile.checkout, enabled: event.target.checked}})} className="mt-1 h-5 w-5 accent-cyan-700" />
                     </label>
                   </div>
-                  <CheckoutMethodCards key={checkoutDraftKey} storageKey={checkoutDraftKey} kiosks={targetKiosks} disabled={busy || !sectionAllowed} />
+                  <CheckoutMethodCards key={checkoutDraftKey} storageKey={checkoutDraftKey} kiosks={targetKiosks}
+                    rfidEnabled={appProfile.checkout.rfidEnabled === true}
+                    onRfidChange={rfidEnabled => updateAppProfile({...appProfile, checkout: {...appProfile.checkout, rfidEnabled}})}
+                    disabled={busy || !sectionAllowed} />
                   {!appKioskPublishing && <p role="status" className="mt-3 text-sm text-amber-900">Checkout controls and individual kiosk publishing require the updated app profile service.</p>}
                 </div>
                 <StripeProfileEditor value={appProfile.stripeUi} checkout={appProfile.checkout} onCheckoutChange={(checkout) => updateAppProfile({...appProfile, checkout})}

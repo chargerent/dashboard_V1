@@ -22,9 +22,11 @@ export function normalizeChargerentAppProfile(value) {
     throw new Error('The Chargerent checkout panel must be enabled or disabled and use 10% to 50% of the screen.');
   }
   if (checkout.touch !== undefined && typeof checkout.touch !== 'boolean') throw new Error('Choose Touch or No touch for the checkout interaction.');
+  if (checkout.rfidEnabled !== undefined && typeof checkout.rfidEnabled !== 'boolean') throw new Error('RFID must be enabled or disabled.');
   const stripeUi=validateStripeUi(source.stripeUi || fallback.stripeUi);
   return {
-    checkout: {enabled: checkout.enabled, height, ...(checkout.touch !== undefined ? {touch: checkout.touch} : {})},
+    checkout: {enabled: checkout.enabled, height, ...(checkout.touch !== undefined ? {touch: checkout.touch} : {}),
+      ...(checkout.rfidEnabled !== undefined ? {rfidEnabled: checkout.rfidEnabled} : {})},
     stripeUi,
     receiptPage: normalizeReceiptPage({...(source.receiptPage || fallback.receiptPage),defaultLanguage:stripeUi.defaultLanguage,enabledLanguages:stripeUi.enabledLanguages}),
   };

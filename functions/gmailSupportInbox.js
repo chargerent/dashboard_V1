@@ -5,7 +5,7 @@ const GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
 const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const GMAIL_API_ROOT = "https://gmail.googleapis.com/gmail/v1";
 const DEFAULT_MAILBOX = "support@charge.rent";
-const DEFAULT_SALES_MAILBOX = "george@charge.rent";
+const DEFAULT_SALES_MAILBOX = "solutions@charge.rent";
 const DEFAULT_SALES_RECIPIENT = "sales@charge.rent";
 const DEFAULT_TOPIC = "chargerent-support-gmail";
 const SYNC_COLLECTION = "supportMailboxSync";
@@ -104,6 +104,7 @@ function trimQuotedReply(value) {
   const normalized = String(value || "").replace(/\r\n/g, "\n").trim();
   const markers = [
     /^On .+wrote:\s*$/im,
+    /^Le .+a écrit\s*:\s*$/im,
     /^From:\s.+$/im,
     /^-{2,}\s*Original Message\s*-{2,}$/im,
   ];
@@ -135,7 +136,8 @@ function isAutomatedMessage(headers, fromEmail) {
     ["bulk", "junk", "list"].includes(precedence) ||
     Boolean(headers["list-id"] || headers["list-unsubscribe"] || headers["x-mailing-list"]) ||
     Boolean(headers["x-autoreply"] || headers["x-autorespond"]) ||
-    /^(?:mailer-daemon|postmaster|no-?reply|notifications?)@/i.test(fromEmail);
+    /^(?:mailer-daemon|postmaster|notifications?)@/i.test(fromEmail) ||
+    /(?:^|[._+-])(?:no[._-]?reply|do[._-]?not[._-]?reply)(?:[._+-]|@)/i.test(fromEmail.split("@")[0] + "@");
 }
 
 function isSalesGroupRelay(headers, recipients, fromEmail, replyToEmail) {
@@ -185,14 +187,12 @@ function parseGmailMessage(message, mailbox = DEFAULT_MAILBOX) {
 function routeGmailMessage(parsed, {
   mailbox = DEFAULT_MAILBOX,
   recipientFilter = "",
-  defaultCategory = "",
 } = {}) {
   const requiredRecipient = text(recipientFilter, 254).toLowerCase();
   const recipients = Array.isArray(parsed?.recipientAddresses) ? parsed.recipientAddresses : [];
   if (requiredRecipient && !recipients.includes(requiredRecipient)) return null;
   return {
     ...parsed,
-    ...(defaultCategory ? {category: defaultCategory} : {}),
     inboundMailbox: text(mailbox, 254).toLowerCase(),
     originalRecipient: requiredRecipient || text(parsed?.to, 254).toLowerCase(),
   };
@@ -234,7 +234,6 @@ function createGmailSupportInbox({
   clock = () => Date.now(),
   mailboxAddress = "",
   recipientFilter = "",
-  defaultCategory = "",
   syncDocument = "",
   logger = console,
 } = {}) {
@@ -368,7 +367,6 @@ function createGmailSupportInbox({
     const parsed = routeGmailMessage(parseGmailMessage(await getMessage(messageId), mailbox), {
       mailbox,
       recipientFilter: requiredRecipient,
-      defaultCategory,
     });
     if (!parsed) return {messageId, skipped: true, reason: "different-recipient"};
     const excludedLabels = new Set(["SENT", "DRAFT", "SPAM", "TRASH"]);
@@ -509,11 +507,14 @@ function createGmailSupportInbox({
     try {
       const snapshot = await stateRef.get();
       const state = snapshot.exists ? snapshot.data() || {} : {};
+      // Gmail history IDs are mailbox-specific. Recover recent mail when Sales
+      // moves from a forwarded staff copy to the original mailbox.
+      const mailboxChanged = Boolean(state.mailbox && state.mailbox !== mailbox);
       const profile = targetHistoryId ? null : await getProfile();
       const target = text(targetHistoryId, 100) || text(profile?.historyId, 100);
       if (!target) throw failure("unavailable", "Gmail did not provide a history cursor.");
 
-      if (targetHistoryId && /^\d+$/.test(state.historyId || "") && /^\d+$/.test(target) &&
+      if (!mailboxChanged && targetHistoryId && /^\d+$/.test(state.historyId || "") && /^\d+$/.test(target) &&
           BigInt(target) <= BigInt(state.historyId)) {
         await releaseLease(leaseOwner);
         return {ok: true, skipped: true, reason: "stale-notification"};
@@ -522,7 +523,7 @@ function createGmailSupportInbox({
       let results = [];
       let nextHistoryId = target;
       let backlogPending = false;
-      if (!text(state.historyId, 100)) {
+      if (mailboxChanged || !text(state.historyId, 100)) {
         results = await bootstrapRecent();
       } else if (String(state.historyId) !== String(target)) {
         try {
@@ -614,7 +615,6 @@ function createGmailSupportInbox({
       configured,
       mailbox,
       recipientFilter: requiredRecipient,
-      defaultCategory,
       stateDocument,
       projectId,
       serviceAccount,

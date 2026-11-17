@@ -159,7 +159,6 @@ const gmailSalesInbox = createGmailSupportInbox({
   ticketService: supportTickets,
   mailboxAddress: process.env.SALES_GMAIL_SOURCE_INBOX || DEFAULT_SALES_MAILBOX,
   recipientFilter: process.env.SALES_GMAIL_RECIPIENT || DEFAULT_SALES_RECIPIENT,
-  defaultCategory: "sales",
   syncDocument: SALES_SYNC_DOCUMENT,
 });
 const gmailInboxes = Object.freeze([gmailSupportInbox, gmailSalesInbox]);
@@ -14694,6 +14693,15 @@ exports.localStation_reconcile = onSchedule({schedule: "every 1 minutes", timeou
   secrets: [STRIPE_TEST_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY, STRIPE_US_LIVE_SECRET_KEY, RENTAL_RECEIPT_SIGNING_KEY, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_SUPPORT_NUMBER],
 }, async () => { const result = await localStationService.tick();
   if (result.failed) console.warn("Local station settlement requires reconciliation", result); });
+const {isLibrarySweepReturn} = require("./barcodeCheckout");
+exports.rentals_syncLibrarySweepReturn = onDocumentWritten(
+    {document: "rentals/{rentalId}", region: "us-central1", retry: true},
+    async (event) => {
+      if (isLibrarySweepReturn(event.data?.after.data()) && !isLibrarySweepReturn(event.data.before.data())) {
+        await localStationService.barcodeCheckout.queueLibrarySweepReturn(event.params.rentalId);
+      }
+    },
+);
 
 const stripeRentalRefundService = createStripeRentalRefunds({db, sources: [
   {mode: "test", getClient: () => getStripeTerminalClient({accountCountry: "US", mode: "test"})},

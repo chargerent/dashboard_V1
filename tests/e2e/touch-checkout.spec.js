@@ -15,14 +15,17 @@ for(const lang of ['en','fr','es'])test(`CK40/CK48 portrait keeps 15-percent non
  const panel=page.getByRole('region',{name:'Floating payment card'});
  await expect(panel).toHaveAttribute('data-checkout-phase','touch_ready');
  await expect(panel.locator('.ms-checkout-help-qr')).toBeVisible();
- expect((await panel.locator('.ms-checkout-help-qr').boundingBox()).width).toBeCloseTo(112*288/392,1);
- const heading=await panel.locator('.ms-checkout-tap-heading').evaluate(node=>{const range=document.createRange();range.selectNodeContents(node);return {lines:range.getClientRects().length,width:node.clientWidth,content:node.scrollWidth};});
- expect(heading.lines).toBe(1);expect(heading.content).toBeLessThanOrEqual(heading.width);
+ expect((await panel.locator('.ms-checkout-help-qr').boundingBox()).width).toBeCloseTo(112,1);
+ const headings=panel.locator('.ms-checkout-main h2,.ms-checkout-portrait-headings h2,.ms-checkout-actions .ms-checkout-return-instruction');
+ await expect(headings).toHaveCount(2);
+ const bounds=await headings.evaluateAll(nodes=>nodes.map(node=>({top:node.getBoundingClientRect().top,width:node.clientWidth,content:node.scrollWidth})));
+ expect(bounds[0].top).toBeCloseTo(bounds[1].top,0);
+ expect(bounds.every(heading=>heading.content<=heading.width)).toBe(true);
  await expect(panel.locator('.ms-checkout-pricing>span')).toHaveCount(2);
  await expect(panel.locator('.ms-checkout-pricing')).not.toContainText('24-hour');
  await expect(panel.locator('.ms-checkout-pricing')).not.toContainText('{eventCharge}');
  await expect(panel.locator('.ms-checkout-pricing>span').last()).toContainText('1');
- expect((await panel.boundingBox()).height).toBe(288);
+ expect((await panel.boundingBox()).height).toBe(520);
  const verifyFits=async()=>{
   const dimensions=await panel.evaluate(node=>[...node.querySelectorAll('.ms-checkout-main,.ms-checkout-actions')].map(el=>({height:el.clientHeight,content:el.scrollHeight})));
   for(const size of dimensions)expect(size.content).toBeLessThanOrEqual(size.height+1);
@@ -31,9 +34,11 @@ for(const lang of ['en','fr','es'])test(`CK40/CK48 portrait keeps 15-percent non
   const alignment=await panel.locator('.ms-return-receipt').evaluate(row=>{
    const qr=row.querySelector('img').getBoundingClientRect(),caption=row.querySelector('p'),range=document.createRange();
    range.selectNodeContents(caption);
-   return {qrCenter:qr.x+qr.width/2,qrBottom:qr.bottom,captionTop:caption.getBoundingClientRect().top,textCenters:[...range.getClientRects()].map(rect=>rect.x+rect.width/2)};
+   const captionBounds=caption.getBoundingClientRect();
+   return {qrCenter:qr.x+qr.width/2,qrBottom:qr.bottom,captionTop:captionBounds.top,captionCenter:captionBounds.x+captionBounds.width/2,textAlign:getComputedStyle(caption).textAlign};
   });
-  for(const center of alignment.textCenters)expect(Math.abs(center-alignment.qrCenter)).toBeLessThanOrEqual(1);
+  expect(Math.abs(alignment.captionCenter-alignment.qrCenter)).toBeLessThanOrEqual(1);
+  expect(alignment.textAlign).toBe('center');
   expect(alignment.captionTop).toBeGreaterThan(alignment.qrBottom);
  };
  await verifyFits();
@@ -42,7 +47,7 @@ for(const lang of ['en','fr','es'])test(`CK40/CK48 portrait keeps 15-percent non
   await page.evaluate(phase=>window.touchPreview.phase(phase),phase);
   await expect(panel).toHaveAttribute('data-checkout-phase',phase);
   await expect(panel.locator('.ms-checkout-help')).toHaveCount(0);
-  expect((await panel.boundingBox()).height).toBe(288);
+  expect((await panel.boundingBox()).height).toBe(520);
   await verifyFits();
   if(phase==='succeeded'){await expect(panel.locator('.ms-return-receipt img')).toBeVisible();await verifyReceiptAlignment();}
   await page.screenshot({path:`${output}/ck4048-${lang}-${phase}.png`});
@@ -50,14 +55,14 @@ for(const lang of ['en','fr','es'])test(`CK40/CK48 portrait keeps 15-percent non
  await page.evaluate(()=>{window.touchPreview.phase('idle');window.touchPreview.soldOut();});
  await expect(panel).toHaveAttribute('data-checkout-phase','sold_out');
  await expect(panel.locator('.ms-checkout-help')).toHaveCount(0);
- expect((await panel.boundingBox()).height).toBe(288);
+ expect((await panel.boundingBox()).height).toBe(520);
  await verifyFits();
  await page.evaluate(()=>window.touchPreview.returned());
  await expect(panel).toHaveAttribute('data-checkout-phase','returned');
  await expect(panel.locator('.ms-checkout-help,.ms-checkout-return-instruction,.ms-checkout-vend-return')).toHaveCount(0);
  await expect(panel.locator('.ms-return-receipt img')).toBeVisible();
  await verifyReceiptAlignment();
- expect((await panel.boundingBox()).height).toBe(288);
+ expect((await panel.boundingBox()).height).toBe(520);
  await verifyFits();
  await page.screenshot({path:`${output}/ck4048-${lang}-returned.png`});
 });
@@ -67,7 +72,7 @@ test('Touch off displays a direct tap screen with help QR, return instructions a
  await expect(page.getByText('Tap your card on the reader below to borrow.',{exact:true})).toBeVisible();
  await expect(page.getByAltText('Help and rental terms QR code for US6000')).toBeVisible();
  await expect(page.getByText('Help & terms',{exact:true})).toBeVisible();
- await expect(panel.locator('img')).toHaveCount(1);
+ await expect(panel.locator('.ms-checkout-help-qr')).toHaveCount(1);
  await expect(page.getByText('Return your charger to any available slot.',{exact:false})).toBeVisible();
  await expect(panel.getByRole('button')).toHaveCount(0);
  const link=await page.locator('[data-help-url]').getAttribute('data-help-url');
@@ -97,7 +102,7 @@ for(const orientation of ['landscape','portrait'])test(`Touch off keeps prices, 
  await page.goto(`/portal/tests/fixtures/touch-checkout.html?orientation=${orientation}&terms=true`);
  const panel=page.getByRole('region',{name:'Floating payment card'});
  await expect(page.getByAltText('Help and rental terms QR code for US6000')).toBeVisible();
- await expect(panel.locator('img')).toHaveCount(1);
+ await expect(panel.locator('.ms-checkout-help-qr')).toHaveCount(1);
  await expect(page.getByAltText('Rental terms',{exact:true})).toHaveCount(0);
  await expect(page.getByText('By tapping your card, you agree to the rental terms.',{exact:true})).toBeVisible();
  await expect(page.getByText('I accept the $1.00 temporary card authorization',{exact:false})).toHaveCount(0);
@@ -111,18 +116,19 @@ for(const orientation of ['landscape','portrait'])test(`Touch off keeps prices, 
  await expect(panel.locator('.ms-checkout-pricing')).not.toContainText('temporary card hold');
  await expect(panel.locator('.ms-checkout-tap-hold')).toHaveCount(0);
  await expect(panel.locator('.ms-checkout-help-mark')).toHaveCount(0);
- const free=panel.locator('.ms-checkout-free-day');
+ const free=panel.locator('.ms-checkout-pricing .ms-checkout-free-day');
  await expect(free).toHaveText('Free if returned by end of day.');
  const freeStyle=await free.evaluate(el=>({size:parseFloat(getComputedStyle(el.querySelector("strong") || el).fontSize),weight:Number(getComputedStyle(el.querySelector("strong") || el).fontWeight),otherSize:parseFloat(getComputedStyle(el.nextElementSibling).fontSize)}));
  expect(freeStyle.weight).toBeGreaterThanOrEqual(500);expect(freeStyle.size).toBeGreaterThan(freeStyle.otherSize);
  const footer=await panel.locator('.ms-checkout-tap-footer').boundingBox(),card=await panel.boundingBox();
  expect(card.y+card.height-footer.y-footer.height).toBeLessThan(50);
  expect(orientation==='portrait'?footer.x-card.x:card.x+card.width-footer.x-footer.width).toBeLessThan(50);
- const pricing=await panel.locator('.ms-checkout-pricing').boundingBox();
- const help=await panel.locator('.ms-checkout-help').boundingBox();
- const paymentTerms=await panel.locator(orientation==='portrait'?'.ms-checkout-main':'.ms-checkout-actions').boundingBox();
- if(orientation==='portrait'){expect(help.x).toBeGreaterThanOrEqual(paymentTerms.x+paymentTerms.width);expect(help.y).toBeGreaterThan(pricing.y);}
- else{expect(help.x).toBeLessThan(paymentTerms.x);expect(help.y).toBeGreaterThanOrEqual(pricing.y+pricing.height);}
+ const rental=await panel.locator('.ms-checkout-main').boundingBox();
+ const help=await panel.locator('.ms-checkout-help-zone').boundingBox();
+ const returns=await panel.locator('.ms-checkout-actions').boundingBox();
+ expect(help.x+help.width/2).toBeCloseTo(card.x+card.width/2,0);
+ expect(rental.x+rental.width).toBeLessThanOrEqual(help.x+1);
+ expect(help.x+help.width).toBeLessThanOrEqual(returns.x+1);
  await expect(panel.getByRole('button')).toHaveCount(0);
  const dimensions=await panel.evaluate(node=>[...node.querySelectorAll('.ms-checkout-main,.ms-checkout-actions')].map(el=>({height:el.clientHeight,content:el.scrollHeight})));
  for(const size of dimensions)expect(size.content).toBeLessThanOrEqual(size.height+1);
@@ -139,29 +145,34 @@ test('Event Simple uses borrow wording with Touch on @desktop',async({page})=>{
 
 test('The combined QR landing page offers station-tagged support and matching terms @desktop',async({page})=>{
  const html=await fs.readFile('/Users/georgegazelian/Documents/ChatGPT/Chargerent Media app/deploy/terms/help-and-terms.html','utf8');
+ const script=await fs.readFile('/Users/georgegazelian/Documents/ChatGPT/Chargerent Media app/deploy/terms/help-page.js','utf8');
  await page.route('https://chargerentstations.com/terms/help-and-terms.html**',route=>route.fulfill({contentType:'text/html',body:html}));
+ await page.route('https://chargerentstations.com/terms/help-page.js',route=>route.fulfill({contentType:'text/javascript',body:script}));
+ await page.route('https://us-central1-node-red-alerts.cloudfunctions.net/customerHelpApi**',route=>route.fulfill({json:{stationId:'US6000',brand:'chargerent',defaultLanguage:'en'}}));
  for(const [lang,label,pdf] of [['en','Rental terms','english'],['fr','Conditions de location','french'],['es','Condiciones de alquiler','spanish']]){
   await page.goto(`https://chargerentstations.com/terms/help-and-terms.html?station=US6000&plan=EVENT_SIMPLE&lang=${lang}`);
   await expect(page.locator('#station')).toContainText('US6000');
-  await expect(page.locator('#support')).toHaveAttribute('href','sms:+18189969991?body=I%20need%20help!%20US6000');
-  await expect(page.getByRole('link',{name:label,exact:true})).toHaveAttribute('href',`/terms/event-simple/terms-${pdf}-EVENT-SIMPLE.pdf`);
+  expect(decodeURIComponent(await page.locator('#support').getAttribute('href'))).toContain('US6000');
+  const terms=page.locator('#terms');
+  await expect(terms).toContainText(label);
+  expect(new URL(await terms.getAttribute('href')).pathname).toBe(`/terms/event-simple/terms-${pdf}-EVENT-SIMPLE.pdf`);
  }
  await page.goto('https://chargerentstations.com/terms/help-and-terms.html?station=US6000&plan=UNKNOWN&help=javascript:alert(1)');
  await expect(page.locator('#terms')).toBeHidden();
  await expect(page.locator('#unavailable')).toBeVisible();
- await expect(page.locator('#support')).toHaveAttribute('href','sms:+18189969991?body=I%20need%20help!%20US6000');
+ expect(decodeURIComponent(await page.locator('#support').getAttribute('href'))).toContain('US6000');
 });
 test('Touch saves per station, defaults on and remains on for no-card mode @desktop',async({page})=>{
  await page.goto('/portal/tests/fixtures/stripe-offline-pricing.html');
  await page.getByText('Pricing',{exact:true}).click();
- const toggle=page.getByRole('checkbox',{name:'Touch',exact:true});
+ const toggle=page.getByRole('switch',{name:'Touch',exact:true});
  await expect(toggle).toBeChecked();
- await page.locator('label[for="touch"]').click();
+ await toggle.click();
  await page.getByRole('button',{name:'Save Pricing',exact:true}).click();
  expect((await page.evaluate(()=>window.savedPricing.pricing)).touch).toBe(false);
  await expect(toggle).not.toBeChecked();
- await page.locator('label[for="offline"]').click();
- await expect(toggle).toBeChecked();await expect(toggle).toBeDisabled();
+ await page.getByRole('checkbox',{name:'Button',exact:true}).check();
+ await expect(toggle).toHaveCount(0);
  await page.getByRole('button',{name:'Save Pricing',exact:true}).click();
  expect((await page.evaluate(()=>window.savedPricing.pricing)).touch).toBe(true);
 });

@@ -132,6 +132,10 @@ test("newsletter and no-reply mail is marked for exclusion", () => {
 
   assert.equal(newsletter.automated, true);
   assert.equal(noReply.automated, true);
+  const prefixed = parseGmailMessage({
+    payload: {headers: [{name: "From", value: "workspace-noreply@example.com"}]},
+  });
+  assert.equal(prefixed.automated, true);
 });
 
 test("messages from Charge.rent users remain eligible for case import", () => {
@@ -155,7 +159,7 @@ test("messages from Charge.rent users remain eligible for case import", () => {
   assert.equal(parsed.body, "This internal test reply should reach the case.");
 });
 
-test("sales-recipient messages are routed into the sales case category", () => {
+test("the sales alias controls mailbox eligibility without assigning a category", () => {
   const parsed = parseGmailMessage({
     id: "gmail-sales-lead",
     threadId: "thread-sales-lead",
@@ -174,7 +178,6 @@ test("sales-recipient messages are routed into the sales case category", () => {
   const routed = routeGmailMessage(parsed, {
     mailbox: "george@charge.rent",
     recipientFilter: "sales@charge.rent",
-    defaultCategory: "sales",
   });
 
   assert.deepEqual(parseAddresses("Sales <sales@charge.rent>, George <george@charge.rent>"), [
@@ -182,7 +185,7 @@ test("sales-recipient messages are routed into the sales case category", () => {
     "george@charge.rent",
   ]);
   assert.deepEqual(parsed.recipientAddresses, ["sales@charge.rent", "george@charge.rent"]);
-  assert.equal(routed.category, "sales");
+  assert.equal(routed.category, undefined);
   assert.equal(routed.inboundMailbox, "george@charge.rent");
   assert.equal(routed.originalRecipient, "sales@charge.rent");
 });
@@ -211,8 +214,7 @@ test("Google Group sales deliveries use the external Reply-To sender", () => {
   assert.equal(routeGmailMessage(parsed, {
     mailbox: "george@charge.rent",
     recipientFilter: "sales@charge.rent",
-    defaultCategory: "sales",
-  }).category, "sales");
+  }).originalRecipient, "sales@charge.rent");
 });
 
 test("messages in George's inbox that were not sent to Sales are not routed", () => {
@@ -231,7 +233,6 @@ test("messages in George's inbox that were not sent to Sales are not routed", ()
   assert.equal(routeGmailMessage(parsed, {
     mailbox: "george@charge.rent",
     recipientFilter: "sales@charge.rent",
-    defaultCategory: "sales",
   }), null);
 });
 

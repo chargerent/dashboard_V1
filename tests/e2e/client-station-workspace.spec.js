@@ -8,6 +8,19 @@ const open = async (page, suffix = '') => {
   return errors;
 };
 
+test('Active remains authoritative while an administrator searches stations @desktop', async ({page}) => {
+  await page.goto(fixture + '?dashboard=1&activeFilter=1');
+  await page.getByRole('textbox', {name: 'search_placeholder', exact: true}).fill('IAAPA');
+  await expect(page.getByRole('heading', {name: 'US8090', exact: true})).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'US0190', exact: true})).toHaveCount(0);
+});
+
+test('Active removes stale stations for regular client accounts @desktop', async ({page}) => {
+  await page.goto(fixture + '?dashboard=1&activeFilter=1&role=viewer');
+  await expect(page.getByRole('heading', {name: 'US8090', exact: true})).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'US0190', exact: true})).toHaveCount(0);
+});
+
 for (const suffix of ['', ' @desktop']) {
   test(`editing waits on a blank profile page, then station ID returns to a filtered dashboard${suffix}`, async ({page}, testInfo) => {
     const errors = [];
@@ -254,6 +267,23 @@ test('mobile station settings remain usable and transferring is keyboard accessi
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(errors).toEqual([]);
 });
+
+for (const suffix of ['', ' @desktop']) {
+  test(`a V1 P68-only client defaults to its publishable profile${suffix}`, async ({page}) => {
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(fixture + '?v1P68Only=1');
+    const sections = page.getByRole('navigation', {name: 'Profile device sections'});
+    await expect(sections).toBeVisible();
+    await expect(sections.getByRole('button', {name: 'Station settings', exact: true})).toHaveCount(0);
+    await expect(sections.getByRole('button', {name: 'P68', exact: true})).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', {name: 'Publish P68 to FR0135', exact: true})).toBeVisible();
+    await expect(page.getByRole('button', {name: 'Publish P68 (1)', exact: true})).toBeVisible();
+    await expect(page.getByText('Desktop required', {exact: true})).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(errors).toEqual([]);
+  });
+}
 
 test('every station settings tab saves its own section and leaves profile publishing untouched @desktop', async ({page}) => {
   await open(page);

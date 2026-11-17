@@ -2342,7 +2342,7 @@ function App() {
       : null;
     const targetIsV2Kiosk = isV2Kiosk(targetKiosk);
     const kioskType = String(targetKiosk?.hardware?.type || '').trim();
-    if (targetKiosk?.hardware?.checkoutExecution === 'local' && (action.startsWith('eject') || action === 'check' || action === 'reload ui' || action === 'recover reader' || action === 'exit app' || action === 'enable' || action === 'disable')) {
+    if (targetKiosk?.hardware?.checkoutExecution === 'local' && (action.startsWith('eject') || action === 'rent' || action === 'check' || action === 'reload ui' || action === 'recover reader' || action === 'exit app' || action === 'enable' || action === 'disable')) {
       const requestId = createCommandRequestId(action, stationid, moduleid);
       setCommandStatus({ state: 'sending', message: t('sending_command') });
       try {
@@ -2354,7 +2354,7 @@ function App() {
             return {...updated, count: normalizeKioskData([updated])[0].count};
           }));
         }
-        const deadline = Date.now() + 180000;
+        const deadline = Date.now() + (receipt.selection ? 17 * 60 * 1000 : 180000);
         while (['queued', 'running'].includes(receipt.state) && Date.now() < deadline) {
           setCommandStatus({state: 'pending', message: action === 'exit app' ? 'Waiting for the kiosk app to exit safely…' : action === 'recover reader' ? 'Waiting for the card reader to reconnect…' : action === 'reload ui' ? 'Waiting for the transaction flow to reset safely…' : 'Waiting for the local controller result…'});
           await new Promise(resolve => setTimeout(resolve, 1000));

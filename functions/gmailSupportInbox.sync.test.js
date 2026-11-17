@@ -82,7 +82,7 @@ function harness({
       imported.add(parsed.messageId);
       return {ok: true, duplicate, created: !duplicate};
     }},
-    ...(sales ? {mailboxAddress: "george@charge.rent", recipientFilter: "sales@charge.rent", syncDocument: "sales-at-charge-rent"} : {}),
+    ...(sales ? {mailboxAddress: "solutions@charge.rent", recipientFilter: "sales@charge.rent", syncDocument: "sales-at-charge-rent"} : {}),
   });
   return {inbox, calls, imported, logs, state: () => state};
 }
@@ -185,6 +185,23 @@ test("an expired history cursor still uses the existing recent-message recovery 
   await h.inbox.syncMailbox();
   assert.equal(h.state().historyId, "200");
   assert.equal(h.imported.size, 1);
+});
+
+test("moving Sales to the original mailbox bootstraps without using George's history cursor", async () => {
+  const h = harness({
+    sales: true,
+    state: {mailbox: "george@charge.rent", historyId: "900000"},
+    profile: "200",
+    history: () => { throw new Error("Old mailbox history must not be read"); },
+    getMessage: (id) => message(id, "sales@charge.rent"),
+  });
+  await h.inbox.syncMailbox();
+  assert.equal(h.state().mailbox, "solutions@charge.rent");
+  assert.equal(h.state().historyId, "200");
+  assert.equal(h.imported.size, 1);
+  assert.equal(h.calls.some((u) => u.pathname.endsWith("/history")), false);
+  assert.equal(h.calls.some((u) => u.pathname.endsWith("/messages") &&
+    u.pathname.includes("solutions%40charge.rent")), true);
 });
 
 test("the sync lease covers the function deadline and excludes concurrent workers", async () => {

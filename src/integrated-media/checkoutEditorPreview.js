@@ -1,5 +1,5 @@
 import {howItWorksOfferFromKiosk} from './howItWorks.js';
-import {RENT_RETURN_PLANS,rentReturnPlanCode,eventReturnDeadline,directTapFooterKeys} from './stripeUi.js';
+import {RENT_RETURN_PLANS,RETURN_INSTRUCTION_FIELDS,rentReturnPlanCode,eventReturnDeadline,directTapFooterKeys} from './stripeUi.js';
 import {calculateRateArray} from '../utils/kioskPricing.js';
 
 export function editorPreviewOffer(offer={}, {mode='auto',plan='auto'}={}) {
@@ -47,7 +47,7 @@ export function rentReturnEditorKeys(offer={},navigation={}) {
   if(offer.touch!==false || offer.paymentRequired===false)return ['ready.title','ready.body','rent','return','cancel',
     ...[['map','map'],['terms','termsButton'],['information','information']].filter(([setting])=>navigation[setting]!==false).map(([,key])=>key),'helpTitle','helpScan'];
   return ['touchBorrowTitle',...(['EVENT_SIMPLE','EVENT_COMP'].includes(offer.planCode)?['eventFreeDay',eventReturnDeadline(offer).key]:['pricing']),
-    'returnAnySlot','returnConfirmationHint','helpTermsTitle','helpScan',...directTapFooterKeys(offer.gatewayOption).filter(key=>key!=='touchUpfrontPayment')];
+    ...RETURN_INSTRUCTION_FIELDS,'helpTermsTitle','helpScan',...directTapFooterKeys(offer.gatewayOption).filter(key=>key!=='touchUpfrontPayment')];
 }
 
 export function editorPreviewStage(group,offer={}) {

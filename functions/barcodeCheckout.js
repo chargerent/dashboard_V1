@@ -21,6 +21,18 @@ function endpoint(config) {
     return url.toString();
   } catch (_) { fail(503, 'barcode-integration', 'Barcode checkout is awaiting the client server integration.'); }
 }
+function isLibrarySweepReturn(rental) {
+  if (rental?.billingOwner !== 'local_station_v1' || rental.barcodeProvider !== 'library_sierra' ||
+    !rental.barcodeAuthorizationId || rental.status !== 'returned' || rental.returnType !== 'sweep-return' ||
+    rental.autoClose !== true || rental.returnTimeEstimated !== true ||
+    !rental.returnStationid || !rental.returnModuleid || !rental.returnSlotid ||
+    !(Date.parse(rental.returnTime) >= Date.parse(rental.rentalTime))) return false;
+  return Array.isArray(rental.processLog) && rental.processLog.some(entry =>
+    entry?.reason === 'heartbeat_return_detected_no_act' && entry.status === 'success' &&
+    entry.chargerid === rental.chargerid && entry.stationid === rental.returnStationid &&
+    entry.moduleid === rental.returnModuleid && entry.slotid === rental.returnSlotid &&
+    entry.timestamp === rental.returnTime);
+}
 /** Each client connector implements this contract; Sierra credentials never reach a station. */
 async function invokeConnector(config, body) {
   const url = endpoint(config);
@@ -146,6 +158,24 @@ function createBarcodeCheckout({db, now = Date.now, invoke = invokeConnector}) {
     enqueue(tx, rental.barcodeAuthorizationId, rental.barcodeClientId, {eventId: event.eventId, operation: 'return',
       transactionId: rental.localTransactionId, chargerId: event.chargerId, stationId: event.stationId, occurredAt: event.occurredAt});
   }
+  async function queueLibrarySweepReturn(rentalId) {
+    return db.runTransaction(async tx => {
+      const rental = (await tx.get(db.collection('rentals').doc(rentalId))).data();
+      if (!isLibrarySweepReturn(rental)) return false;
+      const request = (await tx.get(requests.doc(rental.barcodeAuthorizationId))).data();
+      const binding = request?.binding;
+      if (request?.state !== 'approved' || request.outcome !== 'rental' || request.provider !== 'library_sierra' ||
+        request.providerMode !== rental.barcodeMode || !binding?.itemBarcode ||
+        binding.itemBarcode !== rental.libraryItemBarcode || binding.chargerId !== rental.chargerid ||
+        binding.clientId !== rental.barcodeClientId || binding.transactionId !== rental.localTransactionId ||
+        binding.installationId !== rental.installationId || binding.stationId !== rental.rentalStationid) return false;
+      const jobs = await tx.get(outbox.where('authorizationId', '==', rental.barcodeAuthorizationId));
+      if (jobs.docs.some(job => job.data().event?.operation === 'return')) return false;
+      returned(tx, rental, {eventId: 'inventory-sweep-return', chargerId: rental.chargerid,
+        stationId: rental.returnStationid, occurredAt: rental.returnTime});
+      return true;
+    });
+  }
   async function drain() {
     const pending = (await outbox.where('dueAt', '<=', new Date(now())).limit(3).get()).docs;
     for (const doc of pending) {
@@ -174,6 +204,6 @@ function createBarcodeCheckout({db, now = Date.now, invoke = invokeConnector}) {
       }
     }
   }
-  return {policy, authorize, prepareOutcome, returned, drain};
+  return {policy, authorize, prepareOutcome, returned, queueLibrarySweepReturn, drain};
 }
-module.exports = {createBarcodeCheckout, invokeConnector};
+module.exports = {createBarcodeCheckout, invokeConnector, isLibrarySweepReturn};

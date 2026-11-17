@@ -5,7 +5,7 @@ import {PHONE_REMINDER_HOURS, checkoutMethodsForStation, normalizePhoneReminders
 const OPTIONS = [
   {key: 'card', label: 'Credit card', description: 'Guests use a credit card to check out a charger.', Icon: CreditCardIcon},
   {key: 'barcode', label: 'Barcode', description: 'Guests present an approved barcode to the kiosk’s scanner to check out a charger.', Icon: BarcodeIcon},
-  {key: 'rfid', label: 'RFID', description: 'Guests present an approved RFID card or tag. Configure UIDs in Station settings → Pricing.', Icon: SignalIcon},
+  {key: 'rfid', label: 'RFID', description: 'Let guests tap an enrolled card on a compatible kiosk while the card scan screen is open. Save and publish the app profile to apply this setting.', Icon: SignalIcon},
   {key: 'phone', label: 'Phone', description: 'Guests verify their phone number before a charger is released.', Icon: PhoneIcon},
   {key: 'qr', label: 'QR code', description: 'Guests scan the kiosk’s QR code with their phone to check out a charger.', Icon: QrCodeIcon},
   {key: 'button', label: 'Button', description: 'Guests press a button to release a charger without verification.', Icon: CursorArrowRaysIcon},
@@ -15,20 +15,31 @@ function BarcodeIcon(props) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" {...props}><path d="M3 5v14M6 5v14M10 5v14M12 5v14M16 5v14M18 5v14M21 5v14" /></svg>;
 }
 
-export default function CheckoutMethodCards({storageKey, kiosks = [], disabled = false}) {
+export default function CheckoutMethodCards({storageKey, kiosks = [], rfidEnabled = false, onRfidChange, disabled = false}) {
   const [draft, setDraft] = useState(() => {
     try {return {phoneReminders: normalizePhoneReminders(), ...readCheckoutMethodsDraft(window.localStorage, storageKey), error: false};}
     catch {return {methods: undefined, phoneReminders: normalizePhoneReminders(), error: true};}
   });
-  const selected = draft.methods || checkoutMethodsForStation(kiosks[0]?.pricing);
+  const localMethods = (draft.methods || checkoutMethodsForStation(kiosks[0]?.pricing)).filter(key => key !== 'rfid');
+  const selected = rfidEnabled ? [...localMethods.filter(key => key !== 'button'), 'rfid'] :
+    localMethods.length ? localMethods : ['barcode'];
   const updateDraft = changes => {
-    const next = {methods: selected, phoneReminders: draft.phoneReminders, ...changes};
+    const next = {methods: localMethods.length ? localMethods : ['barcode'], phoneReminders: draft.phoneReminders, ...changes};
     try {
       saveCheckoutMethodsDraft(window.localStorage, storageKey, next);
       setDraft({...next, error: false});
     } catch {setDraft({...next, error: true});}
   };
-  const choose = method => updateDraft({methods: toggleCheckoutMethod(selected, method)});
+  const choose = method => {
+    if (method === 'rfid') {
+      if (!rfidEnabled && localMethods.includes('button')) updateDraft({methods: ['barcode']});
+      onRfidChange(!rfidEnabled);
+      return;
+    }
+    if (method === 'button' && rfidEnabled) onRfidChange(false);
+    const methods = toggleCheckoutMethod(selected, method).filter(key => key !== 'rfid');
+    if (methods.length) updateDraft({methods});
+  };
   const changeReminderHour = hour => {
     const hours = draft.phoneReminders.hours;
     if (hours.includes(hour) && hours.length === 1) return;
@@ -66,7 +77,7 @@ export default function CheckoutMethodCards({storageKey, kiosks = [], disabled =
       })}
     </div>
     {!draft.methods && <p className="mt-3 text-xs leading-5 text-slate-500">Showing the first app kiosk’s current methods. Choose cards to create a local selection for this client.</p>}
-    <p role="status" className="mt-3 rounded-xl bg-white/70 p-3 text-xs leading-5 text-slate-600">{draft.methods && !draft.error ? 'Selection saved in this browser. ' : ''}Checkout cards are a dashboard draft only. Enable Barcode in Station settings → Pricing to change station checkout. Sierra integration settings save separately to the server.</p>
+    <p role="status" className="mt-3 rounded-xl bg-white/70 p-3 text-xs leading-5 text-slate-600">{draft.methods && !draft.error ? 'Selection saved in this browser. ' : ''}RFID follows the published app profile. Other selections are browser drafts. Enable Barcode in Station settings → Pricing to change station checkout. Sierra integration settings save separately.</p>
     {draft.error && <p role="alert" className="mt-2 text-xs text-amber-900">The local draft could not be loaded or saved. Your current selection stays available while this tab is open.</p>}
   </fieldset>;
 }

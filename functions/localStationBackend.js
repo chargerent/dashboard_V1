@@ -49,6 +49,25 @@ function localTopology(kiosk, installation) {
   return {aggregate, moduleIds: Array.from({length: hardware.boardCount}, (_, i) => { const m = aggregate ? modules[0] : modules[i]; return String(m?.id || m?.moduleid || m?.moduleId || installation.moduleId); }),
     slotOffsets: Array.from({length: hardware.boardCount}, (_, i) => aggregate ? i * hardware.slotsPerBoard : 0)};
 }
+const storedSlotLock = slot => Boolean(slot.lock ?? slot.locked);
+const quarantinedSlot = slot => slot.abnormal === true || slot.quarantined === true;
+const effectiveSlotLock = slot => storedSlotLock(slot) || quarantinedSlot(slot);
+function localSlotPolicy(kiosk, hardware, topology) {
+  const slotPolicy = (kiosk.modules || []).flatMap((module, index) => (module.slots || []).map(slot => {
+    const position = Number(slot.position);
+    const lockReason = String(slot.lockReason || '').slice(0, 500);
+    return {board: topology.aggregate ? Math.floor((position - 1) / hardware.slotsPerBoard) + 1 : index + 1,
+      slot: topology.aggregate ? (position - 1) % hardware.slotsPerBoard + 1 : position,
+      locked: effectiveSlotLock(slot), quarantined: quarantinedSlot(slot), lockReason,
+      automaticLock: effectiveSlotLock(slot) && (quarantinedSlot(slot) || /^auto[ ._-]+lock/i.test(lockReason))};
+  }));
+  return {slotPolicy, slotLockRevision: Number(kiosk.slotLockRevision || 0)};
+}
+function availableLocalSlots(modules, threshold) {
+  return modules.filter(module => module.online !== false && module.operationalEnabled !== false)
+    .flatMap(module => module.slots || []).filter(slot =>
+      slot.present === true && !effectiveSlotLock(slot) && !slot.fault && Number(slot.batteryLevel) >= threshold);
+}
 function verifyPayment(intent, event, pricing, installation) {
   const m = intent?.metadata || {};
   if (intent?.id !== event.paymentIntentId || m.chargerent_local_transaction !== event.transactionId ||
@@ -257,12 +276,50 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
       barcodeOffer = {pricing: barcodePricing, pricingVersion: version};
     }
     const primaryOffer = pricing.checkoutMethod === 'barcode' ? barcodeOffer : {pricing, pricingVersion};
+    const hardware = localHardware(kiosk);
     return {stationId: installation.stationId, provisionId: installation.provisionId,
       stationBrand: normalizeStationBrand(kiosk.stationBrand),
       checkoutMethods: [...new Set([pricing.checkoutMethod, ...(phoneOffer ? ['phone'] : []), ...(barcodeOffer ? ['barcode'] : [])])], ...(phoneOffer ? {phoneOffer} : {}), ...(barcodeOffer && pricing.checkoutMethod !== 'barcode' ? {barcodeOffer} : {}),
-      ...primaryOffer, hardware: localHardware(kiosk), billingOwner: OWNER, topology,
-      slotPolicy: (kiosk.modules || []).flatMap((module, index) => (module.slots || []).map(slot => ({board: topology.aggregate ? Math.floor((Number(slot.position) - 1) / localHardware(kiosk).slotsPerBoard) + 1 : index + 1,
-        slot: topology.aggregate ? (Number(slot.position) - 1) % localHardware(kiosk).slotsPerBoard + 1 : Number(slot.position), locked: Boolean(slot.locked || slot.lock || slot.abnormal || slot.quarantined)})))};
+      ...primaryOffer, hardware, billingOwner: OWNER, topology, ...localSlotPolicy(kiosk, hardware, topology)};
+  }
+  async function setSlotLock(installation, input) {
+    assertScope(installation);
+    const requestId = id(input.requestId);
+    const {board, slot: hole, locked} = input;
+    if (!Number.isInteger(board) || !Number.isInteger(hole) || typeof locked !== 'boolean')
+      fail(400, 'slot-lock', 'A board, slot and explicit lock state are required.');
+    const fingerprint = hash({board, hole, locked});
+    const ref = db.collection('kiosks').doc(installation.provisionId);
+    const receipt = db.collection('localStationSlotLockRequests').doc(hash([installation.id, requestId]));
+    return db.runTransaction(async tx => {
+      const current = (await tx.get(ref)).data(), previous = (await tx.get(receipt)).data();
+      if (current?.stationid !== installation.stationId || current.hardware?.vendor !== installation.hardwareVendor)
+        fail(409, 'station-changed', 'The station assignment changed. Refresh before modifying the slot.');
+      const hardware = localHardware(current), topology = localTopology(current, installation);
+      if (board < 1 || board > hardware.boardCount || hole < 1 || hole > hardware.slotsPerBoard)
+        fail(400, 'slot-lock', 'The slot address is outside this cabinet.');
+      if (previous && previous.fingerprint !== fingerprint) fail(409, 'slot-lock', 'The lock request identity was reused.');
+      const module = current.modules[topology.aggregate ? 0 : board - 1];
+      const position = topology.slotOffsets[board - 1] + hole;
+      const target = module.slots[position - 1];
+      if (!previous) {
+        if (!locked && quarantinedSlot(target)) fail(409, 'slot-quarantined', 'Clear the slot quarantine in the dashboard before unlocking it.');
+        if (storedSlotLock(target) !== locked) {
+          target.lock = locked;
+          target.locked = locked;
+          if (locked) target.lockReason = 'Locked from kiosk admin';
+          else delete target.lockReason;
+          module.lock = module.slots.filter(storedSlotLock).length;
+          const count = current.online === true ? availableLocalSlots(current.modules, hardware.minimumBattery).length : 0;
+          current.slotLockRevision = Number(current.slotLockRevision || 0) + 1;
+          tx.update(ref, {modules: current.modules, count, chargers: count || 'soldout', slotLockRevision: current.slotLockRevision,
+            lockcount: current.modules.flatMap(entry => entry.slots).filter(storedSlotLock).length});
+        }
+        tx.create(receipt, {fingerprint, stationId: installation.stationId, board, slot: hole, locked,
+          createdAt: new Date(now()).toISOString()});
+      }
+      return {requestId, locked: effectiveSlotLock(target), ...localSlotPolicy(current, hardware, topology)};
+    });
   }
   async function ingest(installation, kiosk, input) {
     assertScope(installation);
@@ -418,14 +475,13 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
         return {...old, ...module, id: old.id || module.id, moduleid: old.moduleid || old.id || module.id,
           slots: module.slots.map(slot => { const previous = (old.slots || []).find(s => Number(s.position) === Number(slot.position)) || {};
             const libraryItem = libraryItems.byCharger.get(slot.chargerId);
-            return {...previous, ...slot, locked: previous.locked ?? previous.lock ?? false, sn: slot.chargerId || '',
+            return {...previous, ...slot, locked: storedSlotLock(previous), sn: slot.chargerId || '',
               libraryItemBarcode: libraryItem?.itemBarcode || null, libraryItemBarcodeState: libraryItem?.state || null,
-              s: slot.present === true ? 1 : 0, status: slot.present === true ? 1 : 0, power: slot.batteryLevel, rented: false, lock: previous.lock ?? previous.locked ?? false}; }),
+              s: slot.present === true ? 1 : 0, status: slot.present === true ? 1 : 0, power: slot.batteryLevel, rented: false, lock: storedSlotLock(previous)}; }),
           online: event.online === true && module.online !== false, output: event.online === true && module.online !== false, heartbeatOutput: event.online === true && module.online !== false, lastupdate: event.occurredAt};
       });
       const slots = modules.flatMap(m => m.slots || []), banks = slots.filter(s => s.present === true);
-      const available = modules.filter(m => m.online !== false && m.operationalEnabled !== false).flatMap(m => m.slots || []).filter(s =>
-        s.present === true && !s.lock && !s.locked && !s.fault && !s.abnormal && !s.quarantined && Number(s.batteryLevel) >= hardware.minimumBattery);
+      const available = availableLocalSlots(modules, hardware.minimumBattery);
       const full = banks.filter(s => Number(s.batteryLevel) >= hardware.minimumBattery).length;
       libraryItems.apply();
       tx.set(presence.doc(installation.provisionId), {observedAt: event.occurredAt, dueAt: new Date(now() + 60000)});
@@ -436,6 +492,7 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
         lastSeen: event.occurredAt, lastupdate: event.occurredAt, localHeartbeatAt: event.occurredAt, localController: {
           vendor: event.vendor, pending: event.pending === true, outboxCount: event.outboxCount || 0,
           maintenanceHandoff: event.maintenanceHandoff === true,
+          staffEjectSelection: event.staffEjectSelection === true,
           transactionFlowReset: event.transactionFlowReset === true,
           readerRecovery: event.readerRecovery === true,
           appExit: event.appExit === true,
@@ -1017,6 +1074,13 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
   async function handle(req) {
     const {installation, kiosk} = await authorize(req);
     const path = (req.path || req.url || '').split('?')[0];
+    if (path === '/v1/rental-availability') {
+      if (req.method === 'GET') return require('./localStationCommands').rentalAvailability(kiosk);
+      if (req.method === 'POST') {
+        const result = await commands.setInstallationRentalAvailability(installation, req.body || {});
+        return {requestId: result.id, ...result.rentalAvailability};
+      }
+    }
     if (['/v1/config', '/v1/reference-block', '/v1/terminal/connection-token'].includes(path) && (kiosk.active === false || kiosk.enabled === false || kiosk.disabled === true)) fail(409, 'disabled', 'Rentals are disabled for this station.');
     if (req.method === 'GET' && path === '/v1/config') {
       if (kiosk.pricing?.barcodeCheckout === true && req.headers?.['x-chargerent-barcode-checkout'] !== '1')
@@ -1028,6 +1092,8 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
       return configuration(installation, kiosk);
     }
     if (req.method === 'POST' && path === '/v1/barcode/authorize') return barcodeCheckout.authorize(installation, kiosk, req.body || {});
+    if (req.method === 'GET' && path === '/v1/slot-lock') return localSlotPolicy(kiosk, localHardware(kiosk), localTopology(kiosk, installation));
+    if (req.method === 'POST' && path === '/v1/slot-lock') return setSlotLock(installation, req.body || {});
     if (req.method === 'POST' && path.startsWith('/v1/phone/')) {
       if (!phoneVerify) fail(503, 'phone-unavailable', 'Phone verification is unavailable.');
       const action = path.slice('/v1/phone/'.length);
@@ -1075,7 +1141,7 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
     if (req.method === 'GET' && /^\/v1\/events\/[A-Za-z0-9_-]{8,120}\/receipt$/.test(path)) return returnReceipt(installation, path.split('/')[3]);
     fail(404, 'not-found', 'Local station route not found.');
   }
-  return {handle, ingest, configuration, tick, settle, reconcileOffline, forwardedPayment, processReturn, returnReceipt, failedCheckoutStatus, reportCheckoutDiagnostics, activity, commands, references, phoneCheckout, rentalSms, barcodeCheckout};
+  return {handle, ingest, configuration, setSlotLock, tick, settle, reconcileOffline, forwardedPayment, processReturn, returnReceipt, failedCheckoutStatus, reportCheckoutDiagnostics, activity, commands, references, phoneCheckout, rentalSms, barcodeCheckout};
 }
 function createLocalStationHandler(service) {
   return async (req, res) => {

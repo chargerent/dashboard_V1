@@ -104,46 +104,56 @@ function createFakeSupportStore(ticket) {
 function createFakeInboundEmailStore() {
   const tickets = new Map();
   const messages = new Map();
+  const receipts = new Map();
   const reference = (kind, id, ticketId = "") => ({kind, id, ticketId});
-  const emptyQuery = {
-    limit() {
-      return this;
-    },
-    async get() {
-      return {docs: []};
-    },
+  const recordMap = (ref) => ref.kind === "ticket" ? tickets : ref.kind === "receipt" ? receipts : messages;
+  const recordKey = (ref) => ref.kind === "message" ? `${ref.ticketId}:${ref.id}` : ref.id;
+  const read = (ref) => {
+    const record = recordMap(ref).get(recordKey(ref));
+    return {id: ref.id, ref, exists: Boolean(record), data: () => record};
   };
+  let pendingTransaction = Promise.resolve();
   const db = {
     collection(name) {
+      if (name === "supportInboundEmailReceipts") return {doc: (id) => reference("receipt", id)};
       assert.equal(name, "supportTickets");
       return {
         doc(ticketId) {
           const ticketRef = reference("ticket", ticketId);
           return {
             ...ticketRef,
+            get: async () => read(ticketRef),
             collection(collectionName) {
               assert.equal(collectionName, "messages");
               return {doc: (messageId) => reference("message", messageId, ticketId)};
             },
           };
         },
-        where() {
-          return emptyQuery;
+        where(field, operator, value) {
+          return {limit: (count) => ({get: async () => ({docs: [...tickets.keys()]
+            .map((id) => read(reference("ticket", id)))
+            .filter((doc) => {
+              const fieldValue = field.split(".").reduce((record, key) => record?.[key], doc.data());
+              if (operator === "array-contains") return fieldValue?.includes(value);
+              assert.equal(operator, "==");
+              return fieldValue === value;
+            }).slice(0, count)})})};
         },
       };
     },
-    async runTransaction(callback) {
-      const transaction = {
-        async get(ref) {
-          const record = ref.kind === "ticket" ? tickets.get(ref.id) : messages.get(`${ref.ticketId}:${ref.id}`);
-          return {exists: Boolean(record), data: () => record};
-        },
-        set(ref, data) {
-          if (ref.kind === "ticket") tickets.set(ref.id, data);
-          else messages.set(`${ref.ticketId}:${ref.id}`, data);
-        },
-      };
-      return callback(transaction);
+    runTransaction(callback) {
+      const result = pendingTransaction.then(async () => {
+        const writes = [];
+        const value = await callback({
+          get: async (ref) => read(ref),
+          set: (ref, data) => writes.push(() => recordMap(ref).set(recordKey(ref), data)),
+          update: (ref, data) => writes.push(() => recordMap(ref).set(recordKey(ref), {...read(ref).data(), ...data})),
+        });
+        writes.forEach((write) => write());
+        return value;
+      });
+      pendingTransaction = result.catch(() => {});
+      return result;
     },
   };
   const admin = {
@@ -224,8 +234,7 @@ test("a free-form message to the sales address creates a Sales case", async () =
     fromName: "Roza Prospect",
     to: "sales@charge.rent",
     originalRecipient: "sales@charge.rent",
-    inboundMailbox: "george@charge.rent",
-    category: "sales",
+    inboundMailbox: "solutions@charge.rent",
     subject: "Event in Sunnyvale",
     body: "We are hosting a summit and would like portable power banks.",
     receivedAt: "2026-09-29T12:00:00.000Z",
@@ -237,11 +246,96 @@ test("a free-form message to the sales address creates a Sales case", async () =
   assert.match(ticket.displayTicketNumber, /^SL-/);
   assert.equal(ticket.customer.email, "roza@example.com");
   assert.equal(ticket.originalRecipient, "sales@charge.rent");
-  assert.equal(ticket.inboundMailbox, "george@charge.rent");
+  assert.equal(ticket.inboundMailbox, "solutions@charge.rent");
   assert.equal(ticket.replyAddress, "support@charge.rent");
   const message = [...store.messages.values()][0];
   assert.equal(message.body, "We are hosting a summit and would like portable power banks.");
   assert.equal(message.originalRecipient, "sales@charge.rent");
+});
+
+test("email intake distinguishes refunds, sales, partnerships, and promotions independently of recipient", async () => {
+  const store = createFakeInboundEmailStore();
+  const service = createSupportTicketService(store);
+  const examples = [
+    ["Caution non restituée", "J'ai loué une batterie. Le montant a été débité.", "customer_support"],
+    ["Refund for charger rental", "We returned the power bank at the venue and were still charged.", "customer_support"],
+    ["Need a charging kiosk", "Can you quote six charging stations for our event?", "sales"],
+    ["New vending operator", "I’m starting a power bank rental business and need an eight-slot station.", "partnership"],
+    ["Venue sales for your business", "We run an outreach system and can do lead generation for you on a commission-only basis.", null],
+    ["Call for sponsors", "Sponsor our next conference.", null],
+    ["Contact request", "Please let me know who I should talk to.", "general"],
+  ];
+  for (const [index, [subject, body, expected]] of examples.entries()) {
+    const result = await service.importInboundEmail({
+      messageId: `gmail-example-${index}`,
+      inboundMailbox: "solutions@charge.rent",
+      originalRecipient: "sales@charge.rent",
+      from: "customer@example.com", subject, body,
+    });
+    if (expected) assert.equal(store.tickets.get(result.ticketId).category, expected);
+    else assert.equal(result.reason, "unsolicited-promotion");
+  }
+  assert.equal(store.tickets.size, 5);
+});
+
+test("two mailbox copies of the same original email write one ticket and message", async () => {
+  const store = createFakeInboundEmailStore();
+  const service = createSupportTicketService(store);
+  const incoming = {
+    rfcMessageId: "<original@example.com>",
+    from: "customer@example.com",
+    subject: "Refund for charger rental",
+    body: "I returned the charger and have not received a refund.",
+  };
+  const results = await Promise.all([
+    service.importInboundEmail({...incoming, messageId: "gmail-a", inboundMailbox: "support@charge.rent"}),
+    service.importInboundEmail({...incoming, messageId: "gmail-b", inboundMailbox: "solutions@charge.rent"}),
+  ]);
+  assert.equal(results.filter((result) => result.duplicate).length, 1);
+  assert.equal(results[0].ticketId, results[1].ticketId);
+  assert.equal(store.tickets.size, 1);
+  assert.equal(store.messages.size, 1);
+});
+
+test("a fresh inquiry does not reopen a same-sender case, and a referenced reply preserves the original source", async () => {
+  const store = createFakeInboundEmailStore();
+  const service = createSupportTicketService(store);
+  store.tickets.set("web-case", {
+    source: "website", category: "customer_support", status: "waiting_customer",
+    customer: {email: "customer@example.com"}, gmailThreadIds: ["original-thread"],
+  });
+  const reply = {
+    threadId: "original-thread", messageId: "gmail-reply",
+    rfcMessageId: "<original-reply@example.com>", subject: "Re: Support request",
+    from: "customer@example.com", body: "Yes, that's right.",
+  };
+  assert.equal((await service.importInboundEmail(reply)).ticketId, "web-case");
+  assert.equal((await service.importInboundEmail({...reply, messageId: "gmail-reply-copy", threadId: "other-thread"})).duplicate, true);
+  assert.equal(store.tickets.get("web-case").source, "website");
+  assert.equal(store.messages.size, 1);
+
+  const result = await service.importInboundEmail({
+    messageId: "gmail-new-request", subject: "Refund for a second rental",
+    from: "customer@example.com", body: "Yesterday another charger did not dispense.",
+  });
+  assert.equal(result.created, true);
+  assert.notEqual(result.ticketId, "web-case");
+});
+
+test("an email from an excluded promotional thread cannot reopen the archived case", async () => {
+  const store = createFakeInboundEmailStore();
+  const service = createSupportTicketService(store);
+  store.tickets.set("archived-promotion", {
+    source: "email", category: "sales", status: "closed", gmailIntakeExcluded: true,
+    customer: {email: "vendor@example.com"}, gmailThreadIds: ["vendor-thread"],
+  });
+  const result = await service.importInboundEmail({
+    threadId: "vendor-thread", messageId: "vendor-followup", subject: "Re: Hello",
+    from: "vendor@example.com", body: "Did you have a chance to look at this?",
+  });
+  assert.equal(result.reason, "excluded-case");
+  assert.equal(store.tickets.get("archived-promotion").status, "closed");
+  assert.equal(store.messages.size, 0);
 });
 
 test("chatbot events normalize into customer-service cases without storing full card data", () => {

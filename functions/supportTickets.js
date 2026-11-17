@@ -1,5 +1,6 @@
 /* eslint-env node */
 const crypto = require("node:crypto");
+const {classifyInboundSupportEmail} = require("./supportEmailIntake");
 
 const SUPPORT_CATEGORIES = new Set(["customer_support", "sales", "partnership", "general"]);
 const SUPPORT_STATUSES = new Set(["new", "in_progress", "waiting_customer", "resolved", "closed"]);
@@ -165,6 +166,22 @@ function externalMessageDocumentId(externalMessageId) {
   return normalized ?
     `external-${crypto.createHash("sha256").update(normalized).digest("hex").slice(0, 40)}` :
     "";
+}
+
+function inboundEmailReceiptId(data) {
+  const rfcId = cleanText(data?.rfcMessageId, 500);
+  const from = cleanEmail(data?.from);
+  const gmailId = cleanText(data?.messageId, 500);
+  // The same delivery can have different Gmail IDs in two inboxes. A valid
+  // Message-ID from the same sender identifies the original mail in both.
+  const identity = /^<[^<>\s@]+@[^<>\s@]+>$/.test(rfcId) ?
+    `rfc:${from}:${rfcId}` : `gmail:${cleanEmail(data?.inboundMailbox)}:${gmailId}`;
+  return crypto.createHash("sha256").update(identity).digest("hex");
+}
+
+function isInboundEmailReply(data) {
+  return /^re\s*:/i.test(cleanText(data?.subject, 300)) ||
+    Boolean(cleanText(data?.inReplyTo, 500) || cleanText(data?.references, 2000));
 }
 
 function chatbotTicketNumber(provider, conversationId) {
@@ -959,7 +976,7 @@ function createSupportTicketService({db, admin, sendEmail = null, clock = () => 
     return {ok: true, ticketId: id, messageId: cleanText(result?.messageId, 500)};
   }
 
-  async function importMessage(data) {
+  async function importMessage(data, {emailReceiptRef} = {}) {
     const subject = cleanText(data?.subject, 300);
     const subjectTicket = subject.match(/\[([A-Za-z0-9_-]{6,120})\]/)?.[1] || "";
     const ticketId = cleanId(data?.ticketId || subjectTicket);
@@ -970,8 +987,6 @@ function createSupportTicketService({db, admin, sendEmail = null, clock = () => 
     const externalMessageId = cleanText(data?.messageId, 500);
     const messageId = externalMessageDocumentId(externalMessageId) || undefined;
     const messageRef = messageId ? ref.collection("messages").doc(messageId) : ref.collection("messages").doc();
-    const existing = messageId ? await messageRef.get() : null;
-    if (existing?.exists) return {ok: true, ticketId: id, duplicate: true};
     const now = clock();
     const externalThreadId = cleanText(data?.threadId, 500);
     const rfcMessageId = cleanText(data?.rfcMessageId, 500);
@@ -979,8 +994,7 @@ function createSupportTicketService({db, admin, sendEmail = null, clock = () => 
     const inboundMailbox = cleanEmail(data?.inboundMailbox);
     const originalRecipient = cleanEmail(data?.originalRecipient || data?.to);
     const arrayUnion = admin.firestore.FieldValue.arrayUnion;
-    const batch = db.batch();
-    batch.set(messageRef, {
+    const message = {
       type: source === "phone" ? "call" : "message",
       direction: "inbound",
       channel: source,
@@ -998,9 +1012,8 @@ function createSupportTicketService({db, admin, sendEmail = null, clock = () => 
       ...(originalRecipient ? {originalRecipient} : {}),
       createdAt: serverTimestamp(),
       createdAtIso: cleanText(data?.receivedAt, 80) || now.toISOString(),
-    });
-    batch.update(ref, {
-      ...(source === "email" ? {source: "email"} : {}),
+    };
+    const ticketChanges = {
       status: "new",
       unread: true,
       updatedAt: serverTimestamp(),
@@ -1018,18 +1031,43 @@ function createSupportTicketService({db, admin, sendEmail = null, clock = () => 
       ...(inboundMailbox ? {lastInboundMailbox: inboundMailbox} : {}),
       ...(originalRecipient ? {lastInboundRecipient: originalRecipient} : {}),
       emailMatchStatus: "matched",
-    });
+    };
+    if (emailReceiptRef) {
+      return db.runTransaction(async (transaction) => {
+        const [receipt, existing, currentTicket] = await Promise.all([
+          transaction.get(emailReceiptRef),
+          transaction.get(messageRef),
+          transaction.get(ref),
+        ]);
+        if (receipt.exists) return {ok: true, ticketId: receipt.data().ticketId, duplicate: true};
+        if (currentTicket.data()?.gmailIntakeExcluded === true) {
+          return {ok: true, ticketId: id, skipped: true, reason: "excluded-case"};
+        }
+        if (!existing.exists) {
+          transaction.set(messageRef, message);
+          transaction.update(ref, ticketChanges);
+        }
+        transaction.set(emailReceiptRef, {ticketId: id, createdAt: serverTimestamp()});
+        return {ok: true, ticketId: id, duplicate: existing.exists};
+      });
+    }
+    const existing = messageId ? await messageRef.get() : null;
+    if (existing?.exists) return {ok: true, ticketId: id, duplicate: true};
+    const batch = db.batch();
+    batch.set(messageRef, message);
+    batch.update(ref, ticketChanges);
     await batch.commit();
     return {ok: true, ticketId: id, duplicate: false};
   }
 
-  async function findInboundEmailTicket(data) {
+  async function findInboundEmailTicket(data, category) {
     const explicitTicket = cleanText(data?.ticketId, 120) || ticketTokenFromSubject(data?.subject);
     if (explicitTicket) {
       try {
         const found = await getTicket(explicitTicket);
         return {ticketId: found.id, matchMethod: "ticket_token"};
-      } catch {
+      } catch (error) {
+        if (!/^Support ticket (?:was not found|number is ambiguous)\.$/.test(error?.message || "")) throw error;
         // Continue with thread and sender matching when an old or mistyped token is present.
       }
     }
@@ -1045,8 +1083,10 @@ function createSupportTicketService({db, admin, sendEmail = null, clock = () => 
       }
     }
 
+    // An unrelated new inquiry from the same person should start its own
+    // case. Sender-only matching is reserved for plausible replies.
     const from = cleanEmail(data?.from);
-    if (!from) return null;
+    if (!from || !category || !isInboundEmailReply(data)) return null;
     const customerSnapshot = await db.collection("supportTickets")
         .where("customer.email", "==", from)
         .limit(10)
@@ -1055,25 +1095,19 @@ function createSupportTicketService({db, admin, sendEmail = null, clock = () => 
       const status = cleanText(document.data()?.status, 40);
       return !["resolved", "closed"].includes(status);
     });
-    if (openTickets.length === 1) {
+    if (openTickets.length === 1 &&
+        (category === "general" || openTickets[0].data()?.category === category)) {
       return {ticketId: openTickets[0].id, matchMethod: "unique_open_customer"};
     }
     return null;
   }
 
-  async function createInboundEmailTicket(data) {
+  async function createInboundEmailTicket(data, category, emailReceiptRef) {
     const externalMessageId = cleanText(data?.messageId, 500);
     const body = cleanText(data?.body, 12000);
     const from = cleanEmail(data?.from);
-    if (!externalMessageId || !body || !from) {
-      throw new Error("An inbound Gmail message ID, sender, and body are required.");
-    }
     const subject = cleanText(data?.subject, 300) || "Email inquiry";
-    const category = SUPPORT_CATEGORIES.has(data?.category) ?
-      data.category : inferEmailCategory(subject, body);
-    const ticketNumber = cleanId(
-        data?.ticketId || `EMAIL-${crypto.createHash("sha256").update(externalMessageId).digest("hex").slice(0, 20)}`,
-    );
+    const ticketNumber = `EMAIL-${crypto.createHash("sha256").update(externalMessageId).digest("hex").slice(0, 20)}`;
     const displayTicketNumber = supportTicketDisplayNumber(ticketNumber, category);
     const ticketRef = db.collection("supportTickets").doc(ticketNumber);
     const messageRef = ticketRef.collection("messages").doc(externalMessageDocumentId(externalMessageId));
@@ -1083,15 +1117,17 @@ function createSupportTicketService({db, admin, sendEmail = null, clock = () => 
     const references = cleanText(data?.references, 2000);
     const inboundMailbox = cleanEmail(data?.inboundMailbox);
     const originalRecipient = cleanEmail(data?.originalRecipient || data?.to);
-    const appearsToBeReply = /^(?:re|fwd?):/i.test(subject) ||
-      Boolean(cleanText(data?.inReplyTo, 500) || references);
-    let duplicate = false;
+    const appearsToBeReply = isInboundEmailReply(data);
 
-    await db.runTransaction(async (transaction) => {
-      const snapshot = await transaction.get(ticketRef);
+    return db.runTransaction(async (transaction) => {
+      const [receipt, snapshot] = await Promise.all([
+        transaction.get(emailReceiptRef),
+        transaction.get(ticketRef),
+      ]);
+      if (receipt.exists) return {ok: true, ticketId: receipt.data().ticketId, duplicate: true};
+      transaction.set(emailReceiptRef, {ticketId: ticketNumber, createdAt: serverTimestamp()});
       if (snapshot.exists) {
-        duplicate = true;
-        return;
+        return {ok: true, ticketId: ticketNumber, duplicate: true};
       }
       transaction.set(ticketRef, {
         schemaVersion: 1,
@@ -1159,25 +1195,31 @@ function createSupportTicketService({db, admin, sendEmail = null, clock = () => 
         createdAt: serverTimestamp(),
         createdAtIso: receivedAtIso,
       });
+      return {
+        ok: true,
+        ticketId: ticketNumber,
+        duplicate: false,
+        created: true,
+        matchMethod: appearsToBeReply ? "unmatched_reply" : "new_email",
+      };
     });
-    return {
-      ok: true,
-      ticketId: ticketNumber,
-      duplicate,
-      created: !duplicate,
-      matchMethod: appearsToBeReply ? "unmatched_reply" : "new_email",
-    };
   }
 
   async function importInboundEmail(data) {
-    const match = await findInboundEmailTicket(data);
-    if (!match) return createInboundEmailTicket(data);
+    if (!cleanText(data?.messageId, 500) || !cleanText(data?.body, 12000) || !cleanEmail(data?.from)) {
+      throw new Error("An inbound Gmail message ID, sender, and body are required.");
+    }
+    const {category, skipReason} = classifyInboundSupportEmail(data.subject, data.body);
+    const match = await findInboundEmailTicket(data, category);
+    if (!match && skipReason) return {ok: true, skipped: true, reason: skipReason};
+    const emailReceiptRef = db.collection("supportInboundEmailReceipts").doc(inboundEmailReceiptId(data));
+    if (!match) return createInboundEmailTicket(data, category, emailReceiptRef);
     return importMessage({
       ...data,
       ticketId: match.ticketId,
       source: "email",
       matchMethod: match.matchMethod,
-    });
+    }, {emailReceiptRef});
   }
 
   return {

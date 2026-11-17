@@ -19,9 +19,11 @@ The signing role is granted on the mailer service account, not at project level.
 Inbox synchronization has two sources:
 
 - `support@charge.rent` imports support messages and keeps its cursor in `supportMailboxSync/support-at-charge-rent`.
-- `george@charge.rent` imports only messages whose recipient headers include `sales@charge.rent`, forces the Sales category, and keeps its cursor in `supportMailboxSync/sales-at-charge-rent`. The source mailbox and recipient can be overridden with `SALES_GMAIL_SOURCE_INBOX` and `SALES_GMAIL_RECIPIENT`.
+- `solutions@charge.rent` imports only messages whose recipient headers include its `sales@charge.rent` alias and keeps its cursor in `supportMailboxSync/sales-at-charge-rent`. The source mailbox and recipient can be overridden with `SALES_GMAIL_SOURCE_INBOX` and `SALES_GMAIL_RECIPIENT`.
 
-Both Gmail watches publish changes to the `chargerent-support-gmail` Pub/Sub topic. The backend routes each notification by its Gmail `emailAddress`, reads changes using Gmail history, imports matching messages into tickets, and ignores unrelated George-inbox messages after a metadata-only recipient check. A 15-minute scheduled reconciliation covers delayed or dropped notifications, and a daily job renews both Gmail watches.
+Both Gmail watches publish changes to the `chargerent-support-gmail` Pub/Sub topic. The backend routes each notification by its Gmail `emailAddress`, reads changes using Gmail history, and ignores unrelated Solutions-inbox messages after a metadata-only recipient check. Both inboxes use the same [case routing and filtering rules](customer-service-hub.md#dedicated-mailbox). A 15-minute scheduled reconciliation covers delayed or dropped notifications, and a daily job renews both Gmail watches.
+
+Workspace Gmail routing also copies inbound mail for `sales@charge.rent`, `solutions@charge.rent`, `info@charge.rent`, and `info@chargerent.net` directly to George and Arthur. This replaces the former `solutions → info → admin` Gmail forwarding chain; account-wide forwarding in Solutions and Info is disabled. The Sales auto-reply filter remains in Solutions. Do not enable a broad spam-filter bypass for the additional recipients. The dashboard Sales importer reads the original Solutions mailbox independently of whether staff copies pass spam filtering.
 
 ## Sender boundary
 

@@ -125,6 +125,30 @@ test('checkout cards combine methods, explain guest QR scanning and save only in
   await page.screenshot({path: '.codex-tmp/checkout-methods/dashboard-only.png', fullPage: true});
 });
 
+test('RFID starts off despite a browser draft and is saved and published with the client app profile @desktop', async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem('chargerent:checkout-methods:v1:local:dashboard%3Aclient', JSON.stringify({
+    version: 1, methods: ['card', 'rfid'], qrFlow: 'guest_scans_kiosk',
+  })));
+  await page.goto(fixture);
+  const rfid = page.getByRole('checkbox', {name: 'RFID', exact: true});
+  await expect(rfid).not.toBeChecked();
+  await rfid.check();
+  expect(await page.evaluate(() => window.profileWrites)).toEqual([]);
+  await page.getByRole('button', {name: 'Save draft', exact: true}).click();
+  await expect(page.getByText(/draft saved.*No devices updated/)).toBeVisible();
+  await page.getByRole('button', {name: 'Publish Chargerent app to US8012', exact: true}).click();
+  await expect(page.getByText(/published to US8012.*Awaiting kiosk confirmation/)).toBeVisible();
+  await rfid.uncheck();
+  await page.getByRole('button', {name: 'Save draft', exact: true}).click();
+  await expect(page.getByText(/draft saved.*No devices updated/)).toBeVisible();
+  const writes = await page.evaluate(() => window.profileWrites);
+  const published = writes.findIndex(item => item.name === 'uiProfile_apply');
+  expect(published).toBeGreaterThan(0);
+  expect(writes[published - 1].data.profile.applicationProfiles.chargerentMedia.checkout.rfidEnabled).toBe(true);
+  expect(writes[published].data.stationids).toEqual(['US8012']);
+  expect(writes.at(-1).data.profile.applicationProfiles.chargerentMedia.checkout.rfidEnabled).toBe(false);
+});
+
 test('Button replaces every other method and cannot be combined or leave an empty selection @desktop', async ({page}) => {
   await page.goto(fixture);
   const cards = page.getByRole('group', {name: 'Available checkout methods'});
@@ -255,4 +279,100 @@ test('reminder toggles and times stay scoped to the client and retain at least o
   await expect(page.getByRole('checkbox', {name: '6 hrs', exact: true})).toBeChecked();
   await expect(page.getByRole('checkbox', {name: '6 hrs', exact: true})).toBeDisabled();
   expect(await page.evaluate(() => window.profileWrites)).toEqual([]);
+});
+
+test('card layout changes preview, save, and publish with the app profile @desktop', async ({page}) => {
+  await page.goto(fixture);
+  await page.getByLabel('Preview interaction mode').selectOption('touch');
+  await page.getByRole('navigation', {name:'Stripe text sections'}).getByRole('button', {name:'Rent / Return',exact:true}).click();
+  const card=page.getByTestId('stripe-device-preview').getByRole('region',{name:'Floating payment card'});
+  const title=card.locator('[data-card-field="ready.title"]');
+  const timeout=page.getByLabel('Card timeout',{exact:true});
+  await expect(timeout.locator('option:checked')).toHaveText('Default (45 seconds)');
+  const x=page.getByLabel('Title X position',{exact:true});
+  const y=page.getByLabel('Title Y position',{exact:true});
+  await expect(x).toHaveAttribute('placeholder',/^\d+$/);
+  await expect(y).toHaveAttribute('placeholder',/^\d+$/);
+  await page.getByLabel('Title font style',{exact:true}).selectOption('italic');
+  await page.getByLabel('Title font size',{exact:true}).selectOption('28');
+  await x.fill('65');
+  await y.fill('30');
+  await page.getByRole('button',{name:'Move Title right',exact:true}).click();
+  await expect(x).toHaveValue('66');
+  await expect(title).toHaveCSS('font-style','italic');
+  await expect(title).toHaveCSS('font-size','28px');
+  await expect.poll(()=>title.evaluate(el=>{
+    const card=el.closest('.ms-checkout-panel'), box=card.getBoundingClientRect(), origin=el.getBoundingClientRect();
+    const scale=box.width/card.offsetWidth;
+    return [Math.round((origin.left-box.left)/scale),Math.round((origin.top-box.top)/scale)];
+  })).toEqual([66,30]);
+  await page.getByRole('button',{name:'Remove Message',exact:true}).click();
+  await expect(card.locator('[data-card-field="ready.body"]')).toBeHidden();
+  await page.getByRole('button',{name:'+ Add text field',exact:true}).click();
+  await page.getByLabel('Added text 1',{exact:true}).fill('Venue notice');
+  await expect(card.getByText('Venue notice',{exact:true})).toBeVisible();
+  await timeout.selectOption('20');
+  await expect(card).toHaveAttribute('data-inactivity-timeout-ms','20000');
+  await page.getByRole('button',{name:'Save draft',exact:true}).click();
+  await expect(page.getByText(/draft saved.*No devices updated/)).toBeVisible();
+  const saved=await page.evaluate(()=>window.profileWrites[0].data.profile.applicationProfiles.chargerentMedia.stripeUi);
+  expect(saved.screenTimeoutSeconds).toBe(45);
+  expect(saved.cardLayouts.ready).toMatchObject({timeoutSeconds:20,fields:{'ready.title':{style:'italic',fontSize:28,x:66,y:30},'ready.body':{hidden:true}}});
+  expect(Object.values(saved.cardLayouts.ready.addedFields)[0]).toMatchObject({locales:{en:'Venue notice'}});
+  await page.getByRole('button',{name:'Publish Chargerent app to US8012',exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>window.profileWrites.filter(item=>item.name==='uiProfile_apply').length)).toBe(1);
+  await page.getByRole('button',{name:'Restore Message',exact:true}).click();
+  await expect(card.locator('[data-card-field="ready.body"]')).toBeVisible();
+  await page.getByRole('button',{name:'Remove Added text 1',exact:true}).click();
+  await expect(card.getByText('Venue notice',{exact:true})).toHaveCount(0);
+  await timeout.selectOption('');
+  await expect(card).toHaveAttribute('data-inactivity-timeout-ms','45000');
+});
+
+test('a custom page has a separate layout and inherits changes to the default timeout @desktop', async ({page}) => {
+  await page.goto(fixture);
+  await page.getByLabel('Preview interaction mode').selectOption('touch');
+  await page.getByRole('slider',{name:'Screen timeout',exact:true}).fill('60');
+  await page.getByRole('navigation',{name:'Stripe settings'}).getByRole('button',{name:'Pages',exact:true}).click();
+  await page.getByRole('button',{name:'Add page',exact:true}).click();
+  const timeout=page.getByLabel('Card timeout',{exact:true});
+  await expect(timeout.locator('option:checked')).toHaveText('Default (60 seconds)');
+  await timeout.selectOption('18');
+  await page.getByLabel('Title font style',{exact:true}).selectOption('bold');
+  const card=page.getByTestId('stripe-device-preview').getByRole('region',{name:'Floating payment card'});
+  await expect(card).toHaveAttribute('data-inactivity-timeout-ms','18000');
+  await page.getByRole('navigation',{name:'Stripe settings'}).getByRole('button',{name:'Text',exact:true}).click();
+  await expect(timeout.locator('option:checked')).toHaveText('Default (60 seconds)');
+  await expect(card).toHaveAttribute('data-inactivity-timeout-ms','60000');
+  await page.getByRole('button',{name:'Save draft',exact:true}).click();
+  await expect(page.getByText(/draft saved/i)).toBeVisible();
+  const saved=await page.evaluate(()=>window.profileWrites[0].data.profile.applicationProfiles.chargerentMedia.stripeUi);
+  expect(saved.cardLayouts).toEqual({[`page:${saved.pages[0].id}`]:{timeoutSeconds:18,fields:{title:{style:'bold'}}}});
+});
+
+test('enlarged card stays in sync with layout edits while the dashboard stays interactive @desktop', async ({page}) => {
+  await page.goto(fixture);
+  await page.getByLabel('Preview interaction mode').selectOption('touch');
+  const sections=page.getByRole('navigation',{name:'Stripe text sections'});
+  await sections.getByRole('button',{name:'Rent / Return',exact:true}).click();
+  const open=()=>Promise.all([page.waitForEvent('popup'),page.getByRole('button',{name:'Enlarge floating card'}).click()]).then(([popup])=>popup);
+  const popup=await open();
+  const card=popup.getByTestId('stripe-payment-detail').getByRole('region',{name:'Floating payment card'});
+  const title=card.locator('[data-card-field="ready.title"]');
+  await expect(title).toBeVisible();
+  await expect(page.getByRole('dialog',{name:'Enlarged payment preview'})).toHaveCount(0);
+  await page.getByLabel('Stripe Title',{exact:true}).fill('Rent from this kiosk');
+  await page.getByLabel('Title font style',{exact:true}).selectOption('italic');
+  await page.getByLabel('Title font size',{exact:true}).selectOption('36');
+  await page.getByLabel('Card timeout',{exact:true}).selectOption('19');
+  await expect(title).toHaveText('Rent from this kiosk');
+  await expect(title).toHaveCSS('font-style','italic');
+  await expect(title).toHaveCSS('font-size','36px');
+  await expect(card).toHaveAttribute('data-inactivity-timeout-ms','19000');
+  await sections.getByRole('button',{name:'Sold out',exact:true}).click();
+  await expect(card).toHaveAttribute('data-checkout-phase','sold_out');
+  await popup.close();
+  const reopened=await open();
+  await expect(reopened.getByTestId('stripe-payment-detail').locator('[data-checkout-phase]')).toHaveAttribute('data-checkout-phase','sold_out');
+  await reopened.getByRole('button',{name:'Close enlarged payment preview'}).click();
 });

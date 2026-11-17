@@ -152,6 +152,23 @@ test('P68 publication ignores legacy kiosk overrides and uses the client profile
   assert.equal(result.profileSections.p68.source, 'client');
 });
 
+test('RFID opt-in survives saving the app profile, and legacy profiles stay off', async () => {
+  const {normalizeChargerentAppProfile} = await import('../src/utils/chargerentAppProfile.js');
+  const original = profile();
+  assert.equal(getChargerentAppProfile(original).checkout.rfidEnabled, undefined);
+  for (const rfidEnabled of [true, false]) {
+    const source = profile();
+    const checkout = source.applicationProfiles.chargerentMedia.checkout;
+    checkout.rfidEnabled = rfidEnabled;
+    const normalized = normalizeChargerentAppProfile(source.applicationProfiles.chargerentMedia);
+    assert.equal(normalized.checkout.rfidEnabled, rfidEnabled);
+    assert.equal(getChargerentAppProfile(mergeProfileSection(original, source, 'chargerentApp')).checkout.rfidEnabled, rfidEnabled);
+  }
+  const invalid = profile();
+  invalid.applicationProfiles.chargerentMedia.checkout.rfidEnabled = 'true';
+  assert.throws(() => mergeProfileSection(original, invalid, 'chargerentApp'));
+});
+
 test('touchscreen publication retains previously applied P68 text and section metadata', () => {
   const target = kiosk();
   target.ui.profileSections = {p68: {profileId: 'old', profileVersion: 7}};

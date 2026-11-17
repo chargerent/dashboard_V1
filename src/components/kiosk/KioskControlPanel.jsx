@@ -315,7 +315,9 @@ function KioskControlPanel({ kiosk, t, onCommand, serverUiVersion, serverFlowVer
                 )}
 
                 {clientInfo.features.rentals && (
-                        <ControlButton debugAction="rent" debugContext={debugContext} onClick={() => onCommand(kiosk.stationid, 'rent')} disabled={disabled} label={t('rent')} className="col-span-2 bg-sky-100 hover:bg-sky-200 text-sky-800" />
+                        <ControlButton debugAction="rent" debugContext={debugContext} onClick={() => onCommand(kiosk.stationid, 'rent')} disabled={disabled || (kiosk.hardware?.checkoutExecution === 'local' && kiosk.localController?.staffEjectSelection !== true)}
+                            label={t('rent')} subLabel={kiosk.hardware?.checkoutExecution === 'local' ? 'Dispense the highest-charge charger' : null}
+                            className="col-span-2 bg-sky-100 hover:bg-sky-200 text-sky-800" />
                 )}
 
                 {renderEjectControls()}

@@ -1,3 +1,4 @@
+import {validateCheckoutCardLayouts} from '../../functions/checkoutCardLayouts.mjs';
 // Shared customer UI contract. Monetary amounts and checkout decisions are never configured here.
 export const STRIPE_UI_LANGUAGES = [{key:'en',label:'English'},{key:'fr',label:'French'},{key:'es',label:'Spanish'}];
 export const STRIPE_UI_COLORS = [
@@ -60,6 +61,7 @@ const common = {
   eventNotReturned:['Event not-returned charge','{eventCharge} if not returned.','{eventCharge} si non rendu.','{eventCharge} si no se devuelve.'],
   touchConsent:["Direct tap consent", "By tapping your card, you agree to the rental terms.", "En présentant votre carte, vous acceptez les conditions de location.", "Al acercar tu tarjeta, aceptas las condiciones de alquiler."],
   returnAnySlot:["Return to any available slot", "Return your charger to any available slot.", "Rendez votre batterie dans un compartiment vide.", "Devuelve tu batería en cualquier compartimento vacío."],
+  returnInstructions:['Return instructions','','',''],
   returnConfirmationHint:['Return confirmation instruction','Insert fully and wait for on-screen confirmation.','Insérez-la complètement et attendez la confirmation à l’écran.','Insértala completamente y espera la confirmación en pantalla.'],
   touchHold:['Direct tap card hold','{deposit} temporary card hold.','Empreinte bancaire temporaire de {deposit}.','Retención temporal de {deposit} en tu tarjeta.'],
   touchUpfrontPayment:['Direct tap upfront payment','{deposit} upfront payment.','Paiement initial de {deposit}.','Pago inicial de {deposit}.'],
@@ -169,8 +171,9 @@ export const RENT_RETURN_PLANS = [
   ['PURCHASE_MIXED_DAY','Purchase · Mixed day'], ['LEASE_SIMPLE_DAILY','Lease · Simple daily'],
   ['LEASE_MIXED_DAILY','Lease · Mixed daily'],
 ].map(([key,label])=>({key,label}));
+export const RETURN_INSTRUCTION_FIELDS = ['returnAnySlot','returnInstructions','returnConfirmationHint'];
 export const RENT_RETURN_TEXT_KEYS = ['ready.title','ready.body','rent','return','cancel','map','termsButton','information','helpTitle','helpTermsTitle','helpScan',
-  'touchBorrowTitle','eventFreeDay','eventLateDay','eventLateDays','eventNotReturned','returnAnySlot','returnConfirmationHint',
+  'touchBorrowTitle','eventFreeDay','eventLateDay','eventLateDays','eventNotReturned',...RETURN_INSTRUCTION_FIELDS,
   'touchConsent','touchHold','touchUpfrontPayment','pricing'];
 // Preserve legacy hold fields in saved profiles; the no-touch footer shows consent.
 export function directTapFooterKeys(_gatewayOption) {
@@ -196,7 +199,7 @@ export function stripeRentReturnText(profile,language,key,planCode,touch,values=
 export function defaultStripeUi() {
   const locales={};
   STRIPE_UI_LANGUAGES.forEach(({key},i)=>{
-    locales[key]=Object.fromEntries(Object.entries(common).map(([field,values])=>[field,values[i+1]]));
+    locales[key]=Object.fromEntries(Object.entries(common).filter(([field])=>field!=='returnInstructions').map(([field,values])=>[field,values[i+1]]));
     Object.entries(stages).forEach(([stage,values])=>{locales[key][`${stage}.title`]=values[i];locales[key][`${stage}.body`]=values[i+3];});
   });
   return {schemaVersion:1,bootWifiSetup:false,cardOpacityPercent:CARD_OPACITY_DEFAULT_PERCENT,screenTimeoutSeconds:SCREEN_TIMEOUT_DEFAULT_SECONDS,defaultLanguage:'en',enabledLanguages:['en','fr','es'],navigation:{language:true,information:true,terms:true,map:true,receipt:false},links:{terms:'',map:'',receipt:'',help:''},theme:{background:'#f6f9f4',surface:'#e2ebdf',primary:'#143c2d',secondary:'#143c2d',text:'#143c2d',muted:'#426354',buttonText:'#ffffff',danger:'#943925'},locales,pages:[]};
@@ -208,7 +211,9 @@ const known=(value,keys,label)=>{if(!plain(value))reject(`${label} must be an ob
 const textValue=(value,label,max=2000)=>{if(typeof value!=='string'||value.length>max||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value))reject(`${label} must be text of at most ${max} characters.`);return value;};
 export function validateStripeUi(input) {
   const result=defaultStripeUi();
-  known(input,['schemaVersion','bootWifiSetup','cardOpacityPercent','screenTimeoutSeconds','defaultLanguage','enabledLanguages','navigation','links','theme','locales','pages','rentReturn'],'Stripe UI');
+  known(input,['schemaVersion','bootWifiSetup','cardOpacityPercent','screenTimeoutSeconds','defaultLanguage','enabledLanguages','navigation','links','theme','locales','pages','rentReturn','cardLayouts'],'Stripe UI');
+  validateCheckoutCardLayouts(input.cardLayouts);
+  if(input.cardLayouts!==undefined)result.cardLayouts=input.cardLayouts;
   if(input.bootWifiSetup!==undefined){
     if(typeof input.bootWifiSetup!=='boolean')reject('Boot Wi-Fi setup must be enabled or disabled.');
     result.bootWifiSetup=input.bootWifiSetup;
@@ -297,7 +302,7 @@ export function resolveStripeLanguage(profile,language) {
 }
 export function stripeText(profile,language,key,values={}) {
   const defaults=defaultStripeUi(),selected=resolveStripeLanguage(profile,language);
-  const supplied=profile?.locales?.[selected]?.[key] ?? profile?.locales?.[profile.defaultLanguage]?.[key];
+  const supplied=profile?.locales?.[selected]?.[key] ?? (key==='returnInstructions'?'':profile?.locales?.[profile.defaultLanguage]?.[key]);
   const template=[...Object.values(legacyStaffHelp),...Object.values(previousProgressCopy)].some(copy=>copy[key]===supplied) || key==='failed.body' && Object.values(previousFailureBody).includes(supplied) ? (defaults.locales[selected]?.[key] ?? defaults.locales.en[key] ?? '') : (supplied ?? defaults.locales[selected]?.[key] ?? defaults.locales.en[key] ?? '');
   return template.replace(/\{(deposit|fee|refund|slot|available|eventCharge|overdueDays)\}/g,(match,name)=>values[name]===undefined?match:String(values[name]));
 }
