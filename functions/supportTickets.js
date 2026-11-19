@@ -514,8 +514,9 @@ function normalizePublicSubmission(payload, {createdAt = null, createdAtIso = ne
   const name = isIaapa ? "IAAPA Expo attendee" : cleanText(lead.name, 100);
   const preferredContactMethod = lead.preferredContactMethod;
   if (isIaapa) {
-    const validEmail = preferredContactMethod === "email" && email && !phone;
-    const validPhone = preferredContactMethod === "phone" && !email && /^\+?\d{7,15}$/.test(phone);
+    const hasValidPhone = /^\+?\d{7,15}$/.test(phone);
+    const validEmail = preferredContactMethod === "email" && email && (!phone || hasValidPhone);
+    const validPhone = preferredContactMethod === "phone" && !email && hasValidPhone;
     if (!validEmail && !validPhone) throw new Error("An IAAPA lead requires its selected contact detail.");
   } else if (!name || !email) {
     throw new Error("A valid name and email address are required.");
