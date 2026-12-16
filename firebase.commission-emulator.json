@@ -1,0 +1,1 @@
+{"firestore":{"rules":"firestore.commission.rules"},"emulators":{"firestore":{"port":8089},"ui":{"enabled":false},"singleProjectMode":false}}
