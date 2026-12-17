@@ -341,7 +341,7 @@ function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rental
                         <div></div>
                     )}
                     <div className="-mb-4 flex select-none items-end justify-end">
-                        <span className="text-2xl font-black tracking-widest text-gray-300">{kiosk.hardware?.model || kiosk.hardware?.type}</span>
+                        <span className="text-2xl font-black tracking-widest text-gray-300">{kiosk.stationModel || kiosk.hardware?.model || kiosk.hardware?.type}</span>
                     </div>
                 </div>
                 {kiosk.disabled && <div className="mt-2 p-2 bg-red-100 text-red-700 text-center rounded-md text-sm font-semibold">{t('kiosk_disabled')}</div>}
