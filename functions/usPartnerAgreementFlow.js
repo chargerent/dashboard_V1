@@ -1,6 +1,7 @@
 /* eslint-env node */
 const crypto = require("node:crypto");
 const {generateUsPartnerAgreement, appendUsAgreementSignature, VERSION, TITLE} = require("./usPartnerAgreementTemplate");
+const {normalizeCommissionTerms, POLICY_VERSION} = require('./partnerCommissionPolicy.mjs');
 const NEW_FLOW = "us_new_agreement_v1";
 const clean = (v, max = 300) => typeof v === "string" ? v.trim().slice(0, max) : "";
 const hash = (v) => crypto.createHash("sha256").update(v).digest("hex");
@@ -36,7 +37,7 @@ function createUsPartnerAgreementFlow({db, bucket, load, userFor, adminTarget, p
     const user = await userFor(invite);
     const buffer = await generateUsPartnerAgreement({profile, invite});
     const file = await savePdf(invite, buffer);
-    const agreement = {...file, sourceHash: file.sha256, sourceStoragePath: file.storagePath, legalName: profile.legalName, version: VERSION, title: TITLE, preparedAt: now(), companySigned: false, partnerSigned: false};
+    const agreement = {...file, sourceHash: file.sha256, sourceStoragePath: file.storagePath, legalName: profile.legalName, version: invite.commissionTerms?POLICY_VERSION:VERSION, title: TITLE, preparedAt: now(), companySigned: false, partnerSigned: false};
     await db.runTransaction(async (tx) => {
       const current = (await tx.get(ref)).data() || {};
       const currentUser = (await tx.get(user.ref)).data() || {};
@@ -94,7 +95,7 @@ function createUsPartnerAgreementFlow({db, bucket, load, userFor, adminTarget, p
     });
     if (!initiallyValid) throw fail("invalid-argument", "The verification code is invalid, expired, or has too many attempts. Request a fresh code.");
     const buffer = await download(invite.agreement);
-    const signature = {...signer, party: "partner", legalName: invite.profile.legalName, clientId: invite.clientId, testMode: invite.testMode, identity: invite.contactEmail, authMethod: "Invitation link and contact email verification code", sourceHash: invite.agreement.sourceHash, reviewedHash: invite.agreement.sha256, signedAt: now().toISOString()};
+    const signature = {...signer, version:invite.agreement.version, party: "partner", legalName: invite.profile.legalName, clientId: invite.clientId, testMode: invite.testMode, identity: invite.contactEmail, authMethod: "Invitation link and contact email verification code", sourceHash: invite.agreement.sourceHash, reviewedHash: invite.agreement.sha256, signedAt: now().toISOString()};
     const signed = await appendUsAgreementSignature(buffer, signature);
     const file = await savePdf(invite, signed);
     const user = await userFor(invite);
@@ -127,7 +128,7 @@ function createUsPartnerAgreementFlow({db, bucket, load, userFor, adminTarget, p
     const buffer = await download(invite.agreement);
     let emailStatus = "unknown";
     try {
-      await deliverEmail({to: invite.contactEmail, fromName: "Chargerent", subject: `${invite.testMode ? "[TEST] " : ""}Your executed Chargerent partner agreement`, body: `Hi ${invite.contactName},\n\nAttached is your agreement signed by both parties. Please return to your onboarding invitation to complete secure Stripe payout setup. We will review your setup before enabling dashboard access.\n\nChargerent`, attachments: [{filename: `${invite.clientId}-Chargerent-Executed-Agreement.pdf`, content: buffer, contentType: "application/pdf"}]});
+      await deliverEmail({to: invite.contactEmail, fromName: "Chargerent", subject: `${invite.testMode ? "[TEST] " : ""}Your executed Chargerent partner agreement`, body: `Hi ${invite.contactName},\n\nAttached is your agreement signed by both parties. Please return to your onboarding invitation to complete secure Stripe payout setup. ${invite.existingAccount ? 'Keep using your existing dashboard login.' : 'We will review your setup before enabling dashboard access.'}\n\nChargerent`, attachments: [{filename: `${invite.clientId}-Chargerent-Executed-Agreement.pdf`, content: buffer, contentType: "application/pdf"}]});
       emailStatus = "sent";
     } catch { /* Document remains available and delivery can be retried. */ }
     await ref.set({agreement: {emailStatus, emailUpdatedAt: now()}}, {merge: true});
@@ -138,7 +139,7 @@ function createUsPartnerAgreementFlow({db, bucket, load, userFor, adminTarget, p
     if (invite.flow !== NEW_FLOW || invite.agreementStatus !== "partner_signed") throw fail("failed-precondition", "Review the partner-signed agreement before countersigning.");
     const signer = signatureInput(input);
     if (input.reviewedHash !== invite.agreement.sha256) throw fail("failed-precondition", "Review the current partner-signed PDF before countersigning.");
-    const signature = {...signer, party: "company", clientId: invite.clientId, testMode: invite.testMode, identity: authState.uid, authMethod: "Authenticated Chargerent administrator", sourceHash: invite.agreement.sourceHash, reviewedHash: invite.agreement.sha256, signedAt: now().toISOString()};
+    const signature = {...signer, version:invite.agreement.version, party: "company", clientId: invite.clientId, testMode: invite.testMode, identity: authState.uid, authMethod: "Authenticated Chargerent administrator", sourceHash: invite.agreement.sourceHash, reviewedHash: invite.agreement.sha256, signedAt: now().toISOString()};
     const buffer = await download(invite.agreement);
     const file = await savePdf(invite, await appendUsAgreementSignature(buffer, signature));
     await db.runTransaction(async (tx) => {
@@ -147,7 +148,10 @@ function createUsPartnerAgreementFlow({db, bucket, load, userFor, adminTarget, p
       checkCurrent(current, invite);
       if (current.agreementStatus !== "partner_signed" || currentUser.regionalPartner?.onboarding?.inviteId !== ref.id) throw fail("failed-precondition", "The agreement was already countersigned or the invitation changed. Refresh the pipeline.");
       tx.set(ref, {agreement: {...file, companySigned: true, companySignature: {...signature, ipAddress: clean(evidence.ipAddress, 120), userAgent: clean(evidence.userAgent, 500)}, verifiedBy: authState.uid, verifiedAt: now(), emailStatus: "pending"}, agreementStatus: "fully_executed", status: "awaiting_payouts", updatedAt: timestamp()}, {merge: true});
-      tx.set(user.ref, {regionalPartner: {onboarding: {agreementStatus: "fully_executed"}}}, {merge: true});
+      const terms = normalizeCommissionTerms(invite.commissionTerms,invite.commissionPercent);
+      if(terms && invite.testMode !== true)tx.set(db.collection('systemConfig').doc('partnerCommissions'),{enabled:true,version:POLICY_VERSION,updatedAt:timestamp()},{merge:true});
+      tx.set(user.ref, {regionalPartner: {onboarding: {agreementStatus: "fully_executed"},
+        ...(terms && invite.testMode !== true ? {commissionPolicy:{...terms,effectiveAt:now(),agreementHash:file.sha256,approvedBy:authState.uid}} : {})}}, {merge: true});
     });
     return sendExecuted({ref, invite: (await ref.get()).data()});
   }

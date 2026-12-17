@@ -35,7 +35,8 @@ export default function UsPartnerAgreementReview({invite, onUpdated, disabled}) 
     <button disabled={busy || disabled} onClick={load} className="w-full rounded-lg border border-violet-300 px-4 py-2 text-sm font-semibold text-violet-800 disabled:opacity-50">{busy ? 'Working…' : needsSignature ? 'Review and countersign agreement' : 'View agreement'}</button>
     {message && <p role="status" className="text-sm text-slate-700">{message}</p>}
     {review && <div className="rounded-xl bg-violet-50 p-4 text-sm">
-      <p className="font-bold">{review.profile.legalName} · {review.commissionPercent}% · USD</p>
+      <p className="font-bold">{review.profile.legalName} · {review.commissionTerms ? `${review.commissionTerms.poolPercent}% of gross revenue minus venue percentage` : `${review.commissionPercent}%`} · USD</p>
+      {review.commissionTerms && <p className="text-sm">{review.commissionTerms.referralDescription}</p>}
       <p className="mt-1">{review.territory}</p>
       <p className="mt-1">{review.profile.businessAddress}, {review.profile.city}, {review.profile.state} {review.profile.postalCode}</p>
       <p className="mt-1">Partner signer: {review.profile.signerName}, {review.profile.signerTitle}</p>

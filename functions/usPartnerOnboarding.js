@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const {NEW_FLOW, createUsPartnerAgreementFlow} = require("./usPartnerAgreementFlow");
 const isUsFlow = (flow) => [FLOW, NEW_FLOW].includes(flow);
 const {summarizeAccount} = require("./chargeDropsStripeConnect");
+const {normalizeCommissionTerms, commissionTermsSummary} = require('./partnerCommissionPolicy.mjs');
 
 // Keep US invitations in the existing server-only collection. The flow marker
 // prevents a Canadian invite from ever entering the US agreement/payout path.
@@ -142,6 +143,7 @@ function createUsPartnerOnboarding({
       flow: invite.flow, countryCode: "US", currency: "USD", contractingEntity: "Ocharge LLC", partnerName: invite.partnerName || "",
       contactName: invite.contactName, clientId: invite.clientId, username: invite.username,
       territory: invite.territory, partnerType: "company", commissionPercent: invite.commissionPercent,
+      commissionTerms: commissionTermsSummary(invite.commissionTerms), existingAccount: invite.existingAccount === true,
       expiresAt: iso(invite.expiresAt), testMode: invite.testMode,
       profile: invite.profile || {legalName: invite.agreement?.legalName || "", signerName: invite.contactName}, profileStatus: invite.profileStatus || "not_started",
       agreement: {status: invite.agreementStatus, title: invite.agreement?.title || "Chargerent Regional Representative Agreement", agreementUrl, sha256: invite.agreement?.sha256 || "", emailStatus: invite.agreement?.emailStatus || ""},
@@ -176,7 +178,10 @@ function createUsPartnerOnboarding({
       invite.agreementStatus === "partner_signed" ?
         "Your signature is recorded. Chargerent will review and countersign your agreement before you continue to payouts." :
         "Enter your business details, then review and sign your populated US agreement. Stripe-hosted payout setup follows Chargerent's countersignature.";
-    return `Hi ${invite.contactName},\n\n${action}\n\nContinue using your secure onboarding link:\n${inviteLink(token)}\n\nYour agreed commission is ${invite.commissionPercent}% under your US partner agreement. Your territory is ${invite.territory}. An administrator will review your completed setup and send dashboard password-setup instructions. Your invitation expires in 30 days.\n\nGeorge Gazelian\nChargerent`;
+    const terms=commissionTermsSummary(invite.commissionTerms);
+    const commission=terms?`${terms.description}. ${terms.referralDescription}.`:`Your agreed commission is ${invite.commissionPercent}% under your US partner agreement.`;
+    const access=invite.existingAccount?'Your existing dashboard account and login remain in place while you complete this setup.':'An administrator will review your completed setup and send dashboard password-setup instructions.';
+    return `Hi ${invite.contactName},\n\n${action}\n\nContinue using your secure onboarding link:\n${inviteLink(token)}\n\n${commission} Your territory is ${invite.territory}. ${access} Your invitation expires in 30 days.\n\nGeorge Gazelian\nChargerent`;
   }
 
   async function emailInvitation(ref, invite, token, buffer) {
@@ -206,6 +211,11 @@ function createUsPartnerOnboarding({
       username: clean(input.username, 64).toLowerCase(), clientId: clean(input.clientId, 24).toUpperCase(),
       territory: clean(input.territory, 240), commissionPercent: Number(input.commissionPercent),
     };
+    try {
+      const terms = normalizeCommissionTerms(input.commissionTerms, values.commissionPercent);
+      if (terms) values.commissionTerms = terms;
+    } catch (error) { throw fail('invalid-argument', error.message); }
+    if (values.commissionTerms && !newAgreement) throw fail('invalid-argument', 'Custom commission terms require a new agreement for both parties to sign.');
     if ((newAgreement && !values.partnerName) || !values.contactName || !values.territory || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.contactEmail) ||
         !/^[a-z0-9._-]+$/.test(values.username) || !/^[A-Z0-9_-]{2,24}$/.test(values.clientId) ||
         !Number.isFinite(values.commissionPercent) || values.commissionPercent < 0 || values.commissionPercent > 100 || Math.abs(values.commissionPercent * 100 - Math.round(values.commissionPercent * 100)) > 0.000001) {
@@ -218,15 +228,37 @@ function createUsPartnerOnboarding({
       db.collection("users").where("clientId", "==", values.clientId).limit(1).get(),
       db.collection("users").where("contact.email", "==", values.contactEmail).limit(1).get(),
     ]);
-    if (matches.some((snapshot) => snapshot.docs.length > 0)) throw fail("already-exists", "This partner ID, username, or contact email already exists. Refresh the pipeline and use the existing account's resend action.");
+    const existingUid = clean(input.existingPartnerUid, 128);
+    let existingProfile, existingAuth;
+    if (existingUid) {
+      if (existingUid.includes('/')) throw fail('invalid-argument', 'Select a valid existing partner.');
+      const snapshot = await db.collection('users').doc(existingUid).get();
+      existingProfile = snapshot.data();
+      existingAuth = await admin.auth().getUser(existingUid);
+      if (!snapshot.exists || existingProfile.role !== 'partner' || existingProfile.active !== true ||
+          existingProfile.username !== values.username || existingProfile.clientId !== values.clientId ||
+          clean(existingProfile.contact?.email).toLowerCase() !== values.contactEmail ||
+          existingProfile.authEmail !== existingAuth.email || existingAuth.disabled ||
+          existingAuth.customClaims?.role !== 'partner' || existingAuth.customClaims?.clientId !== values.clientId || existingAuth.customClaims?.username !== values.username) {
+        throw fail('permission-denied', 'The selected existing partner and contact do not match the active dashboard account.');
+      }
+      if (existingProfile.regionalPartner?.onboarding?.inviteId) throw fail('already-exists', 'This partner already has onboarding. Use its current invitation or resend action.');
+    }
+    if (matches.some((snapshot) => snapshot.docs.some(doc => !existingUid || doc.id !== existingUid))) throw fail("already-exists", "This partner ID, username, or contact email already exists. Refresh the pipeline and use the existing account's resend action.");
+    for (const referral of values.commissionTerms?.referrals || []) {
+      const sources = await db.collection('users').where('clientId','==',referral.sourcePartnerId).limit(2).get();
+      const source = sources.docs[0]?.data();
+      if (sources.docs.length !== 1 || source.role !== 'partner' || source.active !== true || Number(source.commission) !== referral.sourcePartnerPercent) throw fail('failed-precondition', 'Review the originating partner and its agreed commission before creating a referral agreement.');
+      if (referral.sourcePartnerId === values.clientId) throw fail('invalid-argument','A partner cannot be its own referral source.');
+    }
     const token = generateToken();
     const id = digest(token);
-    const authEmail = `${values.username}@auth.charge.rent`;
+    const authEmail = existingProfile?.authEmail || `${values.username}@auth.charge.rent`;
     const createdAt = now();
-    const requestHash = digest(JSON.stringify({...values, testMode: input.testMode === true, platform: expectedPlatformAccountId, flow, agreementHash: agreement?.sha256 || "", legalName: agreement?.legalName || ""}));
+    const requestHash = digest(JSON.stringify({...values, existingUid, testMode: input.testMode === true, platform: expectedPlatformAccountId, flow, agreementHash: agreement?.sha256 || "", legalName: agreement?.legalName || ""}));
     const claims = {username: values.username, clientId: values.clientId, role: "partner", commands: {}, onboardingRequestHash: requestHash};
-    let authUser;
-    try { authUser = await admin.auth().createUser({uid: `us-partner-${values.clientId}`, email: authEmail, disabled: true, displayName: values.username}); }
+    let authUser = existingAuth;
+    try { if (!authUser) authUser = await admin.auth().createUser({uid: `us-partner-${values.clientId}`, email: authEmail, disabled: true, displayName: values.username}); }
     catch (error) {
       if (!["auth/uid-already-exists", "auth/email-already-exists"].includes(error?.code)) throw error;
       const existing = await admin.auth().getUser(`us-partner-${values.clientId}`).catch(() => null);
@@ -237,6 +269,7 @@ function createUsPartnerOnboarding({
     const ref = db.collection(COLLECTION).doc(id);
     const invite = {
       ...values, id, uid: authUser.uid, authEmail, flow, countryCode: "US", currency: "USD",
+      ...(existingUid ? {existingAccount:true, previousCommissionPercent:Number(existingProfile.commission)||0} : {}),
       partnerType: "company", contractingEntity: "Ocharge LLC", testMode: input.testMode === true,
       ...(agreement ? {agreement: {...agreement, companySigned: true, partnerSigned: true, verifiedBy: authState.uid, verifiedAt: createdAt}} : {}),
       agreementStatus: newAgreement ? "not_prepared" : "fully_executed", profileStatus: "not_started", status: "invited",
@@ -247,36 +280,49 @@ function createUsPartnerOnboarding({
     let committing = false, recoverySaved = false;
     try {
       const savedAccountId = authUser.customClaims?.onboardingStripeAccountId;
-      await admin.auth().setCustomUserClaims(authUser.uid, {...claims, ...(savedAccountId ? {onboardingStripeAccountId: savedAccountId} : {})});
+      if (!existingUid) await admin.auth().setCustomUserClaims(authUser.uid, {...claims, ...(savedAccountId ? {onboardingStripeAccountId: savedAccountId} : {})});
       // Creating the intended recipient is the live-mode readiness check. No
       // partner email is sent when Stripe cannot create this payout account.
       const account = savedAccountId ? await stripe.v2.core.accounts.retrieve(savedAccountId, {include: INCLUDE}) : await createRecipient(invite, stripe, mode);
       verifyAccount(invite, account);
-      await admin.auth().setCustomUserClaims(authUser.uid, {...claims, onboardingStripeAccountId: account.id});
+      if (!existingUid) await admin.auth().setCustomUserClaims(authUser.uid, {...claims, onboardingStripeAccountId: account.id});
       recoverySaved = true;
       await hostedPayoutLink(invite, account, stripe, mode, token);
       invite.payout = {...summarizeAccount(account, mode), accountId: account.id, updatedAt: createdAt};
+      const partnerState = {countryCode: "US", territory: values.territory, commissionPercent: values.commissionPercent, payout: invite.payout,
+        ...(values.commissionTerms ? {commissionTerms:values.commissionTerms} : {}),
+        onboarding: {inviteId: id, flow, status: "invited", agreementStatus: invite.agreementStatus, profileStatus: "not_started", activationStatus: "not_ready"}};
+      const userRef = db.collection('users').doc(authUser.uid);
+      if (existingUid) {
+        committing = true;
+        await db.runTransaction(async tx => {
+          const current = (await tx.get(userRef)).data() || {};
+          if (current.regionalPartner?.onboarding?.inviteId || current.username !== values.username || current.clientId !== values.clientId || clean(current.contact?.email).toLowerCase() !== values.contactEmail || current.active !== true) throw fail('already-exists','The existing partner changed or already has onboarding. Refresh before retrying.');
+          tx.set(ref,invite);
+          tx.set(userRef,{regionalPartner:partnerState,updatedAt:timestamp()},{merge:true});
+        });
+      } else {
       const batch = db.batch();
       batch.set(ref, invite);
-      batch.set(db.collection("users").doc(authUser.uid), {
+      batch.set(userRef, {
         username: values.username, authEmail, clientId: values.clientId, role: "partner", partner: true,
         active: false, countryCode: "US", currency: "USD", contractingEntity: "Ocharge LLC",
         contact: {name: values.contactName, email: values.contactEmail, phone: ""}, commission: String(values.commissionPercent),
         paymentSchedule: "monthly", paymentAdmin: "george", commands: {},
         features: {rentals: true, stationid: true, address: true, status: true, reporting: true, rental_counts: true, rental_revenue: true, rep_commission: true, defaultlanguage: "en"},
-        regionalPartner: {countryCode: "US", territory: values.territory, commissionPercent: values.commissionPercent, payout: invite.payout,
-          onboarding: {inviteId: id, flow, status: "invited", agreementStatus: invite.agreementStatus, profileStatus: "not_started", activationStatus: "not_ready"}},
+        regionalPartner: partnerState,
         createdAt, updatedAt: createdAt,
       });
       committing = true;
       await batch.commit();
+      }
     } catch (error) {
       if (committing) {
         const persisted = await ref.get().catch(() => null);
         if (!persisted || persisted.exists) throw fail("unavailable", "Partner creation could not be confirmed. Refresh the onboarding pipeline before retrying; an existing invitation can be resent.");
       }
       if (recoverySaved) throw fail("unavailable", "The invitation was not sent. Retry the same form to recover the saved setup without creating duplicate accounts.");
-      await admin.auth().deleteUser(authUser.uid).catch(() => {});
+      if (!existingUid) await admin.auth().deleteUser(authUser.uid).catch(() => {});
       throw payoutError(error, true);
     }
     const notificationStatus = input.sendNotification === false ? "not_sent" : await emailInvitation(ref, invite, token, agreement?.buffer);
@@ -357,6 +403,12 @@ function createUsPartnerOnboarding({
   async function sendAccessEmail(ref, invite) {
     let emailStatus = "unknown", emailMessageId = "";
     try {
+      if (invite.existingAccount === true) {
+        emailMessageId = await deliverEmail({to:invite.contactEmail,fromName:'Chargerent',subject:'Your Chargerent partner onboarding is complete',body:`Hi ${invite.contactName},\n\nYour partner agreement, business details and payout setup have been approved. Your existing dashboard login continues to work.\nUsername: ${invite.username}\nDashboard: ${BASE_URL}\n\nChargerent`});
+        emailStatus='sent';
+        await ref.set({activation:{emailStatus,emailMessageId,emailUpdatedAt:now()}},{merge:true});
+        return {ok:true,status:'active',emailStatus};
+      }
       const resetUrl = await admin.auth().generatePasswordResetLink(invite.authEmail, {url: BASE_URL, handleCodeInApp: false});
       const code = new URL(resetUrl).searchParams.get("oobCode");
       if (!code) throw fail("unavailable", "Password setup could not be prepared.");

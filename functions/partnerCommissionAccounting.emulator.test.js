@@ -1,0 +1,31 @@
+const test=require('node:test'),assert=require('node:assert/strict');
+const admin=require('firebase-admin');const {POLICY_VERSION}=require('./partnerCommissionPolicy.mjs');
+const {createPartnerCommissionAccounting}=require('./partnerCommissionAccounting');
+test('real transactions freeze percentages, retain refund corrections, publish partner access and enforce summary scope',{skip:!process.env.FIRESTORE_EMULATOR_HOST},async t=>{
+ assert.match(process.env.FIRESTORE_EMULATOR_HOST,/^(localhost|127\.0\.0\.1):\d+$/);
+ const app=admin.initializeApp({projectId:'demo-commission-accounting'},'commission-accounting-test');t.after(()=>app.delete());const db=app.firestore();
+ class HttpsError extends Error{constructor(code,message){super(message);this.code=code;}}
+ const terms={version:POLICY_VERSION,kind:'gross_less_venue',poolPercent:40,effectiveAt:new Date('2026-12-15T00:00:00Z'),referrals:[{sourcePartnerId:'CYNVOE',sourceName:'CynVoe',percent:20,percentWithVenueShare:10,sourcePartnerPercent:20}]};
+ const marko={clientId:'MARKO',role:'partner',active:true,commission:20,partnerAccessVersion:1,regionalPartner:{commissionPolicy:terms}};
+ await db.collection('users').doc('marko').set(marko);await db.collection('users').doc('cyn').set({clientId:'CYNVOE',role:'partner',active:true,commission:20});await db.collection('users').doc('venue').set({clientId:'VENUE',role:'client',commission:10,regionalPartnerId:'CYNVOE'});
+ await db.collection('systemConfig').doc('partnerCommissions').set({enabled:true});
+ await db.collection('kiosks').doc('k1').set({stationid:'US1',info:{client:'VENUE',rep:'CYNVOE',reppercent:20,accountpercent:10},pricing:{kioskmode:'PURCHASE'}});
+ const service=createPartnerCommissionAccounting({db,admin,HttpsError});await service.synchronizeUser(null,marko);
+ const access=(await db.collection('kioskAccess').doc('US1').get()).data();assert.deepEqual(access.repIds,['CYNVOE','MARKO']);assert.equal(access.partnerShares.find(p=>p.partnerId==='MARKO').percent,10);
+ const rentalRef=db.collection('rentals').doc('r1');await rentalRef.set({rentalStationid:'US1',rentalTime:'2026-12-16T01:00:00Z',totalCharged:100,paymentAmountCents:10000});
+ assert.equal((await service.captureRental('r1')).captured,true);assert.equal((await service.captureRental('r1')).unchanged,true);
+ await db.collection('users').doc('venue').update({commission:34});await rentalRef.update({refundAmount:20,tax:5});await service.captureRental('r1');
+ const saved=(await db.collection('partnerCommissionSnapshots').doc('r1').get()).data();assert.equal(saved.clientPercent,10);assert.equal(saved.qualifyingCents,7500);
+ const data={stationIds:['US1'],start:'2026-12-16T00:00:00Z',end:'2026-12-16T23:59:59Z'};
+ const summary=await service.summary(data,{profile:marko,tokenClaims:{clientId:'MARKO'},isAdmin:false});assert.equal(summary.commission,7.5);assert.deepEqual(summary.partners.map(p=>p.partnerId),['MARKO']);
+ await assert.rejects(service.summary(data,{profile:{...marko,clientId:'OTHER'},tokenClaims:{clientId:'OTHER'},isAdmin:false}),{code:'permission-denied'});
+ await assert.rejects(service.summary(data,{profile:marko,tokenClaims:{clientId:'OTHER'},isAdmin:false}),{code:'permission-denied'});
+ const all=await service.summary(data,{profile:{},isAdmin:true});assert.equal(all.commission,22.5);
+ await db.collection('users').doc('venue').update({commission:0});
+ await db.collection('rentals').doc('no-venue').set({rentalStationid:'US1',rentalTime:'2026-12-16T23:59:59',totalCharged:100});await service.captureRental('no-venue');
+ await db.collection('users').doc('venue').update({commission:10});
+ await db.collection('rentals').doc('with-venue').set({rentalStationid:'US1',rentalTime:'2026-12-16T12:00:00Z',totalCharged:100});await service.captureRental('with-venue');
+ assert.equal((await db.collection('partnerCommissionSnapshots').doc('no-venue').get()).data().shares.find(p=>p.partnerId==='MARKO').percent,20);
+ assert.equal((await db.collection('partnerCommissionSnapshots').doc('with-venue').get()).data().shares.find(p=>p.partnerId==='MARKO').percent,10);
+ assert.equal((await service.summary(data,{profile:marko,tokenClaims:{clientId:'MARKO'},isAdmin:false})).commission,37.5);
+});
