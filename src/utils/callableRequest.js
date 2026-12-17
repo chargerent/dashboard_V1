@@ -83,6 +83,8 @@ const HTTP_FUNCTION_NAME_MAP = {
   stationBinding_moveModule: 'stationBinding_httpMoveModule',
   phoneControl_createEnrollment: 'phoneControl_httpCreateEnrollment',
   phoneControl_assignDevice: 'phoneControl_httpAssignDevice',
+  phoneControl_unassignDevice: 'phoneControl_httpUnassignDevice',
+  phoneControl_deleteDevice: 'phoneControl_httpDeleteDevice',
   phoneControl_listDevices: 'phoneControl_httpListDevices',
   phoneControl_setManualPhoneNumber: 'phoneControl_httpSetManualPhoneNumber',
   phoneControl_listCommands: 'phoneControl_httpListCommands',

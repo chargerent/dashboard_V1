@@ -1442,13 +1442,13 @@ async function setManualPhoneNumber(data, authState, dependencies) {
     );
   }
 
-  await deviceRef.set({
+  await deviceRef.update({
     manualPhoneNumber: phoneNumber,
     manualPhoneNumberUpdatedAt: admin.firestore.FieldValue.serverTimestamp(),
     manualPhoneNumberUpdatedBy: String(authState.uid || authState.profile?.username || "admin")
         .trim().slice(0, 160),
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-  }, {merge: true});
+  });
 
   return {
     ok: true,
@@ -2950,6 +2950,9 @@ async function recordCommandResult(data, req, dependencies) {
       transaction.get(authState.deviceRef),
       transaction.get(commandRef),
     ]);
+    if (!deviceSnapshot.exists || deviceSnapshot.data()?.enrollmentState !== "enrolled") {
+      throw new HttpsError("unauthenticated", "Phone is not enrolled.");
+    }
     // Older Agents persist an update result across reboot. If that command was
     // already removed, acknowledge the authenticated orphan so the Agent can
     // clear its local queue and resume polling. A command belonging to another
@@ -3216,6 +3219,9 @@ async function recordScreenUpdate(data, req, dependencies) {
   const screenUpdate = normalizeScreenUpdate(data?.screen || {});
   await db.runTransaction(async (transaction) => {
     const deviceSnapshot = await transaction.get(authState.deviceRef);
+    if (!deviceSnapshot.exists || deviceSnapshot.data()?.enrollmentState !== "enrolled") {
+      throw new HttpsError("unauthenticated", "Phone is not enrolled.");
+    }
     const currentScreen = deviceSnapshot.data()?.screen;
     const current = currentScreen && typeof currentScreen === "object" ? currentScreen : {};
     const currentSessionId = String(current.sessionId || "");

@@ -110,6 +110,7 @@ const {
 } = require("./kioskOperationalEvents");
 const {syncKioskAccessFromWrite} = require("./kioskAccessScope");
 const {createClientStationWorkspace} = require("./clientStationWorkspace");
+const {unassignPhone, deletePhone} = require("./phoneLifecycle");
 const {
   buildPublicAssetId,
   buildPublicAssetStoragePath,
@@ -13721,6 +13722,18 @@ exports.phoneControl_httpAssignDevice = handleHttpFunction(async (data, req) => 
   STRIPE_FR_LIVE_SECRET_KEY,
   STRIPE_US_LIVE_SECRET_KEY,
 ]});
+
+exports.phoneControl_unassignDevice = functions.https.onCall(async (data, context) =>
+  unassignPhone(data, await assertAdminFromContext(context), {db, admin}));
+
+exports.phoneControl_httpUnassignDevice = handleHttpFunction(async (data, req) =>
+  unassignPhone(data, await assertAdmin(req, data), {db, admin}));
+
+exports.phoneControl_deleteDevice = functions.https.onCall(async (data, context) =>
+  deletePhone(data, await assertAdminFromContext(context), {db, admin}));
+
+exports.phoneControl_httpDeleteDevice = handleHttpFunction(async (data, req) =>
+  deletePhone(data, await assertAdmin(req, data), {db, admin}));
 
 exports.phoneControl_listDevices = functions.https.onCall(async (data, context) => {
   const authState = await getAuthorizedProfileFromContext(context);

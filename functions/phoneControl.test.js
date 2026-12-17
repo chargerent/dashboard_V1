@@ -435,7 +435,7 @@ test("allows only administrators to save a manual phone number", async () => {
   const timestamp = {serverTimestamp: true};
   const deviceRef = {
     get: async () => ({exists: true, data: () => ({})}),
-    set: async (data, options) => writes.push({data, options}),
+    update: async (data) => writes.push({data}),
   };
   const dependencies = {
     db: {
@@ -458,7 +458,7 @@ test("allows only administrators to save a manual phone number", async () => {
   assert.equal(writes.length, 1);
   assert.equal(writes[0].data.manualPhoneNumber, "+13105550123");
   assert.equal(writes[0].data.manualPhoneNumberUpdatedBy, "admin-1");
-  assert.deepEqual(writes[0].options, {merge: true});
+  assert.equal(writes[0].options, undefined);
 
   await assert.rejects(() => setManualPhoneNumber({
     deviceId: "phone-device-1234",

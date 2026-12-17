@@ -31,6 +31,7 @@ import DashboardPageActions from '../components/UI/DashboardPageActions.jsx';
 import LoadingSpinner from '../components/UI/LoadingSpinner.jsx';
 import ModalPortal from '../components/UI/ModalPortal.jsx';
 import IntegratedKioskApps from '../components/media/IntegratedKioskApps.jsx';
+import PhoneAssignmentActions from '../components/phones/PhoneAssignmentActions.jsx';
 import { callFunctionWithAuth } from '../utils/callableRequest.js';
 import { filterStationsForClient } from '../utils/helpers.js';
 import {
@@ -2873,6 +2874,7 @@ export default function PhoneControlPage({
                         {selectedDevice.assignmentTransition && <p role="status" className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">{selectedDevice.assignmentTransition.fromStationId === selectedDevice.assignmentTransition.toStationId ? `Updating settings for ${selectedDevice.assignmentTransition.toStationId}` : `Moving to ${selectedDevice.assignmentTransition.toStationId}`}. Waiting for device confirmation; new rentals are paused.</p>}
                         {selectedDevice.assignmentTransitionOutcome && <p role="status" className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">Waiting for the Android device to finish {selectedDevice.assignmentTransitionOutcome.state === 'rolled_back' ? 'restoring its previous settings' : 'its confirmed settings update'} before another assignment.</p>}
                         {!selectedDevice.assignmentTransition && selectedDevice.assignmentError && <p role="alert" className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">Assignment to {selectedDevice.assignmentError.stationId} failed. {selectedDevice.assignmentError.message}</p>}
+                        <PhoneAssignmentActions device={selectedDevice} isAdmin={isAdmin} onChanged={loadDevices} onStatus={setCommandStatus} />
                       </div>}
                     </div>
 
