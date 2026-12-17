@@ -9,7 +9,7 @@ Chargerent dashboard and cannot prepare or sign a client's agreement.
 The canonical server template is
 `functions/chargeRentClientAgreementTemplate.js`. It preserves the English
 revenue-share agreement content currently used by `src/pages/AgreementPage.jsx`
-and is explicitly versioned as `V.10.07.2026`. The generated first page is
+and is explicitly versioned as `V.12.17.2026-LOSS18`. The generated first page is
 filled from the client profile and the administrator's confirmed agreement
 details:
 
@@ -59,10 +59,13 @@ version.
 
 ## Client payout controls
 
-- ChargeDrops client revenue is frozen per report as gross rental revenue minus
-  completed refunds and sales tax. Processing fees are not deducted.
-- Each report stores gross revenue, refunds, taxes, qualifying revenue, client
-  share, currency, and the calculation version used.
+- ChargeDrops client revenue is frozen per report as gross rental revenue actually captured minus
+  completed refunds, sales tax and USD 18 for each confirmed missing charger.
+  Replacement cost is recovered before the venue, every partner and company
+  split. Processing fees are not deducted. Open authorizations and released
+  holds are excluded from revenue.
+- Each report stores gross revenue, refunds, taxes, missing charger count and cost,
+  cost recovery, any cost carried in or forward, qualifying revenue, client share, currency, and the calculation version used.
 - Every client payout starts as `pending_approval`. Approving it is an explicit
   administrator action and creates one idempotent Stripe Transfer; an email by
   itself never marks the payout as transferred or paid.
@@ -120,3 +123,15 @@ Deploy the functions, Firestore rules, and web application only after the
 agreement wording, template version, consent text, sender identity, retention
 requirements, and permitted signing jurisdictions have been reviewed and
 approved for production use.
+
+### Administrative preparation without email
+
+The existing admin callables accept `prepareOnly: true` when preparing a client for review. `admin_createChargeDropsClient` still validates the originating partner, creates the scoped client account and publishes its Coming Soon venue, while deferring credential emails and partner notifications. `admin_syncChargeDropsVenue` supports the same notification hold. `admin_prepareChargeDropsAgreement` generates the unchanged canonical PDF and records `notificationStatus: not_sent`, while deferring the client-ready email and partner update. No signature, payout eligibility or installation milestone is completed by preparation. Omitting the flag preserves the normal invitation behavior. Send the client login invitation and release the agreement notification only after explicit instructions.
+
+## Missing charger recovery
+
+The versioned server and portal policy is `functions/chargeDropsLossCost.mjs`. The unit cost is USD 18. A confirmed purchased/non-returned charger incurs one replacement cost; an ordinary open rental, failed vend or physically recovered charger does not. Duplicate records for the same charger in a client-period pool do not duplicate its replacement cost. Refunds do not remove the cost of an asset that is still confirmed missing. Costs are recovered from the complete client-period revenue pool before allocation, with frozen transaction percentages and integer-cent reconciliation. Unrecovered cost carries from the latest preceding versioned report; payouts cannot become negative.
+
+The policy applies to unpaid, unapproved ChargeDrops reports, including historical pending reports. Approved, paid, transferred, sent and processing reports, or records with approval/transfer evidence, stay unchanged. Old unapproved calculations are blocked from Stripe approval until regenerated. Recalculation and transfer admission use Firestore transactions so a report cannot change amounts while an older amount is being approved.
+
+Existing executed PDFs remain immutable. Prepare new unsigned documents with the current template. The custom Marko agreement explains the specific ChargeDrops recovery in Article 4.8; percentages and signature-based activation do not change.

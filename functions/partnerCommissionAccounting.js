@@ -1,6 +1,7 @@
 /* eslint-env node */
 const {POLICY_VERSION,milliseconds,originatingPartner,legacyPartnerShares,policyPartnerShares,allocateCommissionRevenue}=require('./partnerCommissionPolicy.mjs');
 const {rentalRevenueBasis}=require('./chargeDropsRevenue');
+const {isChargeDropsClient,isShareableChargeDropsRental,CHARGEDROPS_REVENUE_BASIS_VERSION}=require('./chargeDropsLossCost.mjs');
 const normalize=value=>String(value||'').trim().toUpperCase();
 const SNAPSHOTS='partnerCommissionSnapshots';
 const hasRule=(kiosk,users,at)=>{
@@ -26,32 +27,51 @@ function commissionProjection(kiosk,users,at=new Date()){
 }
 function rentalCommissionInput({kiosk,users,rental,snapshot}){
  const time=rental.rentalTime;
+ const client=users.find(u=>normalize(u.clientId)===normalize(kiosk.info?.client||kiosk.info?.clientId)&&u.role!=='partner'&&u.partner!==true);
+ const chargeDrops=isChargeDropsClient(client);
+ const basis=rentalRevenueBasis(rental,{fallbackCurrency:snapshot?.currency||'usd',deductMissingChargers:chargeDrops});
+ const costs=chargeDrops?{missingChargerCostCents:basis.missingChargerCostCents,missingChargerCount:basis.missingChargerCount,missingChargerKey:String(rental.chargerid||rental.chargerId||rental.id||'')}:{};
  if(snapshot){
   if(normalize(snapshot.stationId)!==normalize(rental.rentalStationid))throw new Error('A commission snapshot does not match its rental station.');
-  const basis=rentalRevenueBasis(rental,{fallbackCurrency:snapshot.currency||'usd'});
-  return {revenue:basis.qualifyingCents/100,clientPercent:snapshot.clientPercent,shares:snapshot.shares,policyApplied:true,version:snapshot.version};
+
+  return {revenue:basis.qualifyingCents/100,clientPercent:snapshot.clientPercent,shares:snapshot.shares,policyApplied:true,version:snapshot.version,...costs};
  }
- if(!hasRule(kiosk,users,time))return {revenue:Number(rental.totalCharged)||0,clientPercent:legacyVenue(kiosk,users),shares:legacyPartnerShares(kiosk,users),policyApplied:false};
+ if(!hasRule(kiosk,users,time))return {revenue:chargeDrops?basis.qualifyingCents/100:Number(rental.totalCharged)||0,clientPercent:legacyVenue(kiosk,users),shares:legacyPartnerShares(kiosk,users),policyApplied:false,...costs};
  const value=policyPartnerShares({kiosk,users,at:time});
- const basis=rentalRevenueBasis(rental);
- return {revenue:basis.qualifyingCents/100,clientPercent:value.clientPercent,shares:value.shares,policyApplied:true,version:POLICY_VERSION};
+ return {revenue:basis.qualifyingCents/100,clientPercent:value.clientPercent,shares:value.shares,policyApplied:true,version:POLICY_VERSION,...costs};
 }
 function addCommissionCohort(map,stationId,input,rentalCount=1){
  if(!map.has(stationId))map.set(stationId,new Map());
- const rows=map.get(stationId),key=JSON.stringify([input.clientPercent,input.shares]);
+ const rows=map.get(stationId);rows.missingChargerKeys ||= new Set();const costKey=input.missingChargerKey;const costAdded=costKey&&rows.missingChargerKeys.has(costKey)?0:(input.missingChargerCostCents||0);if(costAdded&&costKey)rows.missingChargerKeys.add(costKey);const key=JSON.stringify([input.clientPercent,input.shares]);
  const row=rows.get(key)||{clientPercent:input.clientPercent,shares:input.shares,revenueCents:0,rentalCount:0};
- row.revenueCents+=Math.round(input.revenue*100);row.rentalCount+=rentalCount;rows.set(key,row);
+ row.revenueCents+=Math.round(input.revenue*100);row.missingChargerCostCents=(row.missingChargerCostCents||0)+costAdded;row.rentalCount+=rentalCount;rows.set(key,row);return {costAdded,missingChargerCount:costAdded?1:0};
 }
-function allocateCommissionCohorts(cohorts){
+function allocateCommissionCohorts(cohorts,{extraCostCents=0}={}){
+ const rows=[...cohorts.values()];
+ const revenueCents=rows.reduce((n,r)=>n+r.revenueCents,0);
+ const costCents=extraCostCents+rows.reduce((n,r)=>n+(r.missingChargerCostCents||0),0);
+ const distributableCents=Math.max(0,revenueCents-costCents);
+ // Recover costs from the entire client-period pool before applying any rate.
+ // Integer largest-remainder allocation preserves every cent and frozen rates.
+ const pieces=rows.map((row,index)=>{const exact=revenueCents?distributableCents*row.revenueCents/revenueCents:0;return {row,index,cents:Math.floor(exact),fraction:exact-Math.floor(exact)}});
+ let remaining=distributableCents-pieces.reduce((n,p)=>n+p.cents,0);
+ for(const p of [...pieces].sort((a,b)=>b.fraction-a.fraction||a.index-b.index))if(remaining>0){p.cents++;remaining--;}
  let clientShare=0,companyShare=0;const partners=new Map();
- for(const row of cohorts.values()){
-  const amount=allocateCommissionRevenue(row.revenueCents/100,row.clientPercent,row.shares);
+ for(const {row,cents} of pieces){
+  const amount=allocateCommissionRevenue(cents/100,row.clientPercent,row.shares);
   clientShare+=amount.clientShare;companyShare+=amount.companyShare;
-  for(const p of amount.partners){const old=partners.get(p.partnerId)||{partnerId:p.partnerId,percent:p.percent,share:0,revenue:0,rentalCount:0};if(old.percent!==p.percent)old.percent=null;old.share+=p.share;old.revenue+=row.revenueCents/100;old.rentalCount+=row.rentalCount;partners.set(p.partnerId,old);}
+  for(const p of amount.partners){const old=partners.get(p.partnerId)||{partnerId:p.partnerId,percent:p.percent,share:0,revenue:0,rentalCount:0};if(old.percent!==p.percent)old.percent=null;old.share+=p.share;old.revenue+=cents/100;old.rentalCount+=row.rentalCount;partners.set(p.partnerId,old);}
  }
  const money=x=>Math.round(x*100)/100;
- return {clientShare:money(clientShare),companyShare:money(companyShare),partners:[...partners.values()].map(p=>({...p,share:money(p.share),revenue:money(p.revenue)}))};
+ return {clientShare:money(clientShare),companyShare:money(companyShare),distributableRevenue:distributableCents/100,unrecoveredChargerCost:Math.max(0,costCents-revenueCents)/100,partners:[...partners.values()].map(p=>({...p,share:money(p.share),revenue:money(p.revenue)}))};
 }
+async function loadLossCostCarryIn(db,clientUid,start){
+ if(!clientUid)return {cents:0,reportId:''};
+ const snapshot=await db.collection('payoutReports').where('client.uid','==',clientUid).get();
+ const previous=snapshot.docs.map(d=>({id:d.id,...d.data()})).filter(r=>r.model==='chargedrops'&&r.revenueBasis===CHARGEDROPS_REVENUE_BASIS_VERSION&&r.period?.end&&milliseconds(r.period.end)<milliseconds(start)).sort((a,b)=>milliseconds(b.period.end)-milliseconds(a.period.end))[0];
+ return {cents:Math.round(Number(previous?.totals?.unrecoveredChargerCost||0)*100),reportId:previous?.id||''};
+}
+
 async function loadCommissionSnapshots(db,start,end){
  const values=new Map();
  let query=db.collection(SNAPSHOTS).where('rentalTime','>=',start).where('rentalTime','<=',end).orderBy('rentalTime').limit(1000),last;
@@ -77,9 +97,9 @@ function createPartnerCommissionAccounting({db,admin,HttpsError,now=()=>new Date
    if(!existing&&!hasRule(kiosk,list,rental.rentalTime))return {ignored:true};
    const value=rentalCommissionInput({kiosk,users:list,rental,snapshot:existing});
    const basis=rentalRevenueBasis(rental);
-   const next={version:POLICY_VERSION,rentalId,stationId,rentalTime:new Date(milliseconds(rental.rentalTime)).toISOString(),clientPercent:value.clientPercent,shares:value.shares,currency:basis.currency,qualifyingCents:basis.qualifyingCents,updatedAt:now(),...(existing?{}:{capturedAt:now()})};
+   const next={version:POLICY_VERSION,rentalId,stationId,rentalTime:new Date(milliseconds(rental.rentalTime)).toISOString(),clientPercent:value.clientPercent,shares:value.shares,currency:basis.currency,qualifyingCents:Math.round(value.revenue*100),missingChargerCostCents:value.missingChargerCostCents||0,updatedAt:now(),...(existing?{}:{capturedAt:now()})};
    // Rates are frozen; later refunds and tax corrections only change the revenue basis.
-   if(existing&&existing.qualifyingCents===next.qualifyingCents&&existing.currency===next.currency)return {unchanged:true};
+   if(existing&&existing.qualifyingCents===next.qualifyingCents&&existing.currency===next.currency&&existing.missingChargerCostCents===next.missingChargerCostCents)return {unchanged:true};
    tx.set(snapshotRef,next,{merge:true});return {captured:true};
   });
  }
@@ -108,10 +128,12 @@ function createPartnerCommissionAccounting({db,admin,HttpsError,now=()=>new Date
   const snapshots=await loadCommissionSnapshots(db,new Date(start).toISOString(),new Date(end).toISOString());
   const cohorts=new Map();let count=0,cursor;
   const q=db.collection('rentals').where('rentalStationid','in',stationIds).where('rentalTime','>=',new Date(start).toISOString().slice(0,19)).where('rentalTime','<=',new Date(end).toISOString().slice(0,19)+'\uffff').orderBy('rentalTime').limit(1000);
-  do{const page=await(cursor?q.startAfter(cursor):q).get();for(const doc of page.docs){const rental=doc.data(),kiosk=byId.get(normalize(rental.rentalStationid));if(!kiosk||!Number.isFinite(milliseconds(rental.rentalTime))||milliseconds(rental.rentalTime)<start||milliseconds(rental.rentalTime)>end)continue;const input=rentalCommissionInput({kiosk,users:people,rental,snapshot:snapshots.get(doc.id)});if(!Number.isFinite(input.revenue)||input.revenue<0)continue;addCommissionCohort(cohorts,'summary',input);count++;}cursor=page.docs.length===1000?page.docs.at(-1):null;}while(cursor);
-  const total=cohorts.has('summary')?allocateCommissionCohorts(cohorts.get('summary')):{partners:[],clientShare:0,companyShare:0};
+  do{const page=await(cursor?q.startAfter(cursor):q).get();for(const doc of page.docs){const rental=doc.data(),kiosk=byId.get(normalize(rental.rentalStationid));if(!kiosk||!Number.isFinite(milliseconds(rental.rentalTime))||milliseconds(rental.rentalTime)<start||milliseconds(rental.rentalTime)>end)continue;const client=people.find(p=>normalize(p.clientId)===normalize(kiosk.info?.client||kiosk.info?.clientId)&&p.role!=='partner'&&p.partner!==true);if(isChargeDropsClient(client)&&!isShareableChargeDropsRental(rental))continue;const input=rentalCommissionInput({kiosk,users:people,rental,snapshot:snapshots.get(doc.id)});if(!Number.isFinite(input.revenue)||input.revenue<0)continue;addCommissionCohort(cohorts,client?.clientId||normalize(kiosk.info?.client||kiosk.info?.clientId)||'summary',input);count++;}cursor=page.docs.length===1000?page.docs.at(-1):null;}while(cursor);
+  const total={partners:[],clientShare:0,companyShare:0};
+  for(const [clientId,rows]of cohorts){const client=people.find(p=>p.clientId===clientId&&p.role!=='partner'&&p.partner!==true);const carry=isChargeDropsClient(client)?await loadLossCostCarryIn(db,client.uid,data.start):{cents:0};const part=allocateCommissionCohorts(rows,{extraCostCents:carry.cents});total.partners.push(...part.partners);total.clientShare+=part.clientShare;total.companyShare+=part.companyShare;}
+  const mergedPartners=new Map();for(const p of total.partners){const old=mergedPartners.get(p.partnerId);if(!old)mergedPartners.set(p.partnerId,{...p});else{old.share+=p.share;old.revenue+=p.revenue;old.rentalCount+=p.rentalCount;if(old.percent!==p.percent)old.percent=null;}}total.partners=[...mergedPartners.values()].map(p=>({...p,share:Math.round(p.share*100)/100,revenue:Math.round(p.revenue*100)/100}));
   return {ok:true,version:POLICY_VERSION,rentalCount:count,commission:Math.round(total.partners.filter(p=>auth.isAdmin||p.partnerId===normalize(requester.clientId)).reduce((n,p)=>n+p.share,0)*100)/100,partners:auth.isAdmin?total.partners:total.partners.filter(p=>p.partnerId===normalize(requester.clientId)),generatedAt:now().toISOString()};
  }
  return {captureRental,synchronizeUser,summary};
 }
-module.exports={SNAPSHOTS,hasCommissionRule:hasRule,commissionProjection,rentalCommissionInput,addCommissionCohort,allocateCommissionCohorts,loadCommissionSnapshots,createPartnerCommissionAccounting};
+module.exports={loadLossCostCarryIn,SNAPSHOTS,hasCommissionRule:hasRule,commissionProjection,rentalCommissionInput,addCommissionCohort,allocateCommissionCohorts,loadCommissionSnapshots,createPartnerCommissionAccounting};

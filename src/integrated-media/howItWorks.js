@@ -96,7 +96,7 @@ export function howItWorksOfferFromKiosk(kiosk={}){
 // The instruction body can scroll within the selected popup height.
 export function checkoutHowItWorksGeometry(base,width,height,stage){
   if(stage!=='information')return base;
-  if(base.template.recognized===false){
+  if(base.template.recognized===false || base.template.model==='CK24'){
     const expandedHeight=base.requestedHeight;
     return {...base,expandedHeight,contentScale:Math.min(1,expandedHeight/base.referenceHeight)};
   }

@@ -9,9 +9,8 @@ import {
 } from '@heroicons/react/24/outline';
 import {callFunctionWithAuth} from '../utils/callableRequest.js';
 import DashboardPageActions from '../components/UI/DashboardPageActions.jsx';
-import {rentalRevenueBasis} from '../utils/chargeDropsRevenue.js';
-
-const EXCLUDED_RENTAL_STATUSES = new Set(['purchased', 'purchase-pending', 'purchased-pending']);
+import {aggregateChargeDropsRevenue} from '../utils/chargeDropsRevenue.js';
+import {isShareableChargeDropsRental} from '../../functions/chargeDropsLossCost.mjs';
 
 function money(value) {
   return new Intl.NumberFormat('en-US', {
@@ -21,12 +20,8 @@ function money(value) {
   }).format(Number(value) || 0);
 }
 
-function eligibleRental(rental) {
-  if (rental?.excludeFromReporting) return false;
-  const status = String(rental?.reportingStatus || rental?.status || '').toLowerCase();
-  const returnType = String(rental?.reportingReturnType || rental?.returnType || '').toLowerCase();
-  return !EXCLUDED_RENTAL_STATUSES.has(status) && returnType !== 'vend-reset';
-}
+
+const eligibleRental=isShareableChargeDropsRental;
 
 function stationName(station) {
   return station?.info?.place || station?.info?.location || station?.stationid || 'ChargeDrops station';
@@ -75,14 +70,7 @@ export default function ChargeDropsClientPortalPage({clientInfo, stations = [], 
   const city = clientInfo?.chargedrops?.city || {};
   const onboarding = clientInfo?.chargedrops?.onboarding || {};
   const qualifyingRentals = useMemo(() => rentals.filter(eligibleRental), [rentals]);
-  const revenue = useMemo(() => qualifyingRentals.reduce((totals, rental) => {
-    const basis = rentalRevenueBasis(rental);
-    totals.gross += basis.gross;
-    totals.refunds += basis.refunds;
-    totals.taxes += basis.taxes;
-    totals.qualifying += basis.qualifying;
-    return totals;
-  }, {gross: 0, refunds: 0, taxes: 0, qualifying: 0}), [qualifyingRentals]);
+  const revenue = useMemo(() => aggregateChargeDropsRevenue(qualifyingRentals), [qualifyingRentals]);
   const clientShare = revenue.qualifying * (sharePercent / 100);
   const onlineCount = stations.filter(stationIsOnline).length;
   const savedPayout = clientInfo?.chargedrops?.payout || {};
@@ -300,7 +288,7 @@ export default function ChargeDropsClientPortalPage({clientInfo, stations = [], 
           <StatCard icon={BuildingStorefrontIcon} label="Your kiosks" value={stations.length} note={`${onlineCount} currently online`} />
           <StatCard icon={ArrowTrendingUpIcon} label="Gross revenue" value={money(revenue.gross)} note="Before refunds and taxes" accent="emerald" />
           <StatCard icon={ArrowTrendingUpIcon} label="Refunds & taxes" value={money(revenue.refunds + revenue.taxes)} note={`${money(revenue.refunds)} refunds · ${money(revenue.taxes)} taxes`} accent="amber" />
-          <StatCard icon={ArrowTrendingUpIcon} label="Qualifying revenue" value={money(revenue.qualifying)} note="Gross minus refunds and taxes" accent="emerald" />
+          <StatCard icon={ArrowTrendingUpIcon} label="Qualifying revenue" value={money(revenue.qualifying)} note={`After refunds, taxes and ${money(revenue.missingChargerCost)} missing charger costs`} accent="emerald" />
           <StatCard icon={BanknotesIcon} label="Your revenue share" value={money(clientShare)} note={`${sharePercent}% of qualifying revenue`} accent="amber" />
         </section>
 
