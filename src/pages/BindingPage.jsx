@@ -1050,7 +1050,7 @@ export default function BindingPage({
                           <option value="">{moveSourceCountry ? t('select_source_station') : t('select_country_first')}</option>
                           {filteredSourceStations.map((kiosk) => (
                             <option key={kiosk.stationid} value={kiosk.stationid}>
-                              {kiosk.stationid} ({Array.isArray(kiosk.modules) ? kiosk.modules.length : 0} modules)
+                              {kiosk.stationid}{kiosk.stationModel && ` · ${kiosk.stationModel}`} ({Array.isArray(kiosk.modules) ? kiosk.modules.length : 0} modules)
                             </option>
                           ))}
                         </select>
@@ -1143,7 +1143,7 @@ export default function BindingPage({
                           <option value="">{moveDestinationCountry ? t('select_destination_station') : t('select_country_first')}</option>
                           {availableDestinationStations.map((kiosk) => (
                             <option key={kiosk.stationid} value={kiosk.stationid}>
-                              {kiosk.stationid} ({Array.isArray(kiosk.modules) ? kiosk.modules.length : 0} modules)
+                              {kiosk.stationid}{kiosk.stationModel && ` · ${kiosk.stationModel}`} ({Array.isArray(kiosk.modules) ? kiosk.modules.length : 0} modules)
                             </option>
                           ))}
                         </select>

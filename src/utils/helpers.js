@@ -149,6 +149,30 @@ const inferNewSchemaHardwareType = (modules = []) => {
     return totalSlots >= 20 && totalSlots < 48 ? 'CK24' : totalSlots >= 48 ? 'CK48' : 'CT3';
 };
 
+const getStationModel = (hardware, moduleIds, modules) => {
+    const cabinetModel = hardware.model || hardware.type || '';
+    const family = /^(CT|CTS|CTF|CK)(\d+)$/i.exec(String(cabinetModel).trim());
+    if (!family || !Array.isArray(moduleIds)) return cabinetModel;
+
+    // The binding list counts physical modules, while hardware.modules can count controller boards.
+    const boundIds = new Set(moduleIds);
+    if (boundIds.size < 2) return cabinetModel;
+    const modulesById = new Map(modules.map(module => [module.id, module]));
+    let capacity = 0;
+    for (const id of boundIds) {
+        const module = modulesById.get(id);
+        const configuredCapacity = module?.capacity;
+        const reportedSlots = Array.isArray(module?.slots) ? module.slots.length : 0;
+        const slots = Number.isSafeInteger(configuredCapacity) && configuredCapacity > 0
+            ? configuredCapacity
+            : reportedSlots;
+        if (!slots) return cabinetModel;
+        capacity += slots;
+    }
+
+    return capacity > Number(family[2]) ? `${family[1].toUpperCase()}${capacity}` : cabinetModel;
+};
+
 export const isNewSchemaKiosk = (kiosk) => {
     if (!kiosk) return false;
     if (kiosk.isNewSchema === true) return true;
@@ -504,6 +528,7 @@ export const normalizeKioskData = (kiosks) => {
             profileCapabilities: kiosk.profileCapabilities || {},
             provisionid: kiosk.provisionid,
             hardware,
+            stationModel: getStationModel(hardware, kiosk.moduleIds, modulesSource),
             info: {
                 location: kiosk.info?.location || '',
                 place: kiosk.info?.place || '',
