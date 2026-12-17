@@ -3342,6 +3342,7 @@ function assertChargeDropsLocationProfile(profile) {
 }
 
 async function syncChargeDropsVenueImpl(data, authState) {
+  const prepareOnly = data?.prepareOnly === true;
   const uid = String(data?.uid || "").trim();
   if (!uid) {
     throw new functions.https.HttpsError("invalid-argument", "A ChargeDrops client is required.");
@@ -3424,21 +3425,24 @@ async function syncChargeDropsVenueImpl(data, authState) {
         },
       },
     };
-    let partnerNotification = {status: "unknown"};
-    try {
-      partnerNotification = await chargeDropsPartnerNotifications.notify({
-        clientUid: uid,
-        clientProfile: notificationProfile,
-        eventType: "coming_soon_published",
-        eventKey: venueId,
-        actorUid: authState.uid,
-      });
-    } catch (notificationError) {
-      console.error("ChargeDrops map partner notification failed", {
-        uid,
-        venueId,
-        code: notificationError?.code || "unknown",
-      });
+    let partnerNotification = {status: "deferred", reason: "preparation-only"};
+    if (!prepareOnly) {
+      partnerNotification = {status: "unknown"};
+      try {
+        partnerNotification = await chargeDropsPartnerNotifications.notify({
+          clientUid: uid,
+          clientProfile: notificationProfile,
+          eventType: "coming_soon_published",
+          eventKey: venueId,
+          actorUid: authState.uid,
+        });
+      } catch (notificationError) {
+        console.error("ChargeDrops map partner notification failed", {
+          uid,
+          venueId,
+          code: notificationError?.code || "unknown",
+        });
+      }
     }
 
     return {
@@ -3520,6 +3524,7 @@ async function notifyChargeDropsPartnerSafely(notification) {
 }
 
 async function createChargeDropsClientImpl(data, authState) {
+  const prepareOnly = data?.prepareOnly === true;
   const inputProfile = cleanProfile(data?.profile || {});
   if (!isChargeDropsClientProfile(inputProfile)) {
     throw new functions.https.HttpsError(
@@ -3556,32 +3561,34 @@ async function createChargeDropsClientImpl(data, authState) {
   const creation = await createAuthUserAndProfileImpl({
     ...data,
     profile,
-    sendCredentials: true,
+    sendCredentials: !prepareOnly,
     includePartnerKit: false,
   }, authState);
   const clientUid = creation.uid;
   const partnerNotifications = [];
-  partnerNotifications.push(await notifyChargeDropsPartnerSafely({
-    clientUid,
-    clientProfile: profile,
-    eventType: "onboarding_started",
-    eventKey: clientUid,
-    actorUid: authState.uid,
-  }));
-  if (creation.credentialsEmailSent) {
+  if (!prepareOnly) {
     partnerNotifications.push(await notifyChargeDropsPartnerSafely({
       clientUid,
       clientProfile: profile,
-      eventType: "client_invitation_sent",
+      eventType: "onboarding_started",
       eventKey: clientUid,
       actorUid: authState.uid,
     }));
+    if (creation.credentialsEmailSent) {
+      partnerNotifications.push(await notifyChargeDropsPartnerSafely({
+        clientUid,
+        clientProfile: profile,
+        eventType: "client_invitation_sent",
+        eventKey: clientUid,
+        actorUid: authState.uid,
+      }));
+    }
   }
 
   let venueSync = null;
   let venueSyncError = "";
   try {
-    venueSync = await syncChargeDropsVenueImpl({uid: clientUid}, authState);
+    venueSync = await syncChargeDropsVenueImpl({uid: clientUid, prepareOnly}, authState);
     if (venueSync?.partnerNotification) {
       partnerNotifications.push(venueSync.partnerNotification);
     }
@@ -3592,6 +3599,7 @@ async function createChargeDropsClientImpl(data, authState) {
 
   return {
     ...creation,
+    prepareOnly,
     regionalPartnerUid: partner.uid,
     regionalPartnerId: partner.clientId,
     regionalPartnerType: partner.type,
@@ -10196,11 +10204,11 @@ function shouldRunPayoutSchedule(schedule, referenceDate = new Date()) {
   return true;
 }
 
-function isReportablePayoutRental(rental) {
+function isReportablePayoutRental(rental, {includePurchases = false} = {}) {
   if (rental?.excludeFromReporting) return false;
   const status = String(rental?.reportingStatus || rental?.status || "").toLowerCase();
   const returnType = String(rental?.reportingReturnType || rental?.returnType || "").toLowerCase();
-  return !EXCLUDED_PAYOUT_RENTAL_STATUSES.has(status) && !EXCLUDED_PAYOUT_RETURN_TYPES.has(returnType);
+  return (includePurchases && status === "purchased" || !EXCLUDED_PAYOUT_RENTAL_STATUSES.has(status)) && !EXCLUDED_PAYOUT_RETURN_TYPES.has(returnType);
 }
 
 function getPayoutContactEmail(profile) {
@@ -10273,6 +10281,9 @@ function buildAdminApprovalEmail(report) {
       {label: "Gross revenue", value: formatMoney(report.totals.grossRevenue)},
       {label: "Refunds", value: formatMoney(report.totals.refunds)},
       {label: "Taxes", value: formatMoney(report.totals.taxes)},
+      {label: "Missing chargers", value: String(report.totals.missingChargerCount || 0)},
+      {label: "Charger cost deduction", value: formatMoney(report.totals.chargerCostDeduction)},
+      {label: "Unrecovered charger cost carried forward", value: formatMoney(report.totals.unrecoveredChargerCost)},
       {label: "Qualifying revenue", value: formatMoney(report.totals.qualifyingRevenue)},
     ] : [{label: "Total revenue", value: formatMoney(report.totals.totalRevenue)}]),
     {label: "Client share", value: formatMoney(report.totals.clientShare)},
@@ -10298,6 +10309,9 @@ function buildApprovedClientEmail(report) {
       {label: "Gross revenue", value: formatMoney(report.totals.grossRevenue)},
       {label: "Refunds", value: formatMoney(report.totals.refunds)},
       {label: "Taxes", value: formatMoney(report.totals.taxes)},
+      {label: "Missing chargers", value: String(report.totals.missingChargerCount || 0)},
+      {label: "Charger cost deduction", value: formatMoney(report.totals.chargerCostDeduction)},
+      {label: "Unrecovered charger cost carried forward", value: formatMoney(report.totals.unrecoveredChargerCost)},
       {label: "Qualifying revenue", value: formatMoney(report.totals.qualifyingRevenue)},
     ] : [{label: "Total revenue", value: formatMoney(report.totals.totalRevenue)}]),
     {label: "Your share", value: formatMoney(report.totals.clientShare)},
@@ -10357,7 +10371,7 @@ async function streamPayoutRentalsForPeriod(period, onRental) {
 
     stream.on("data", (docSnap) => {
       const rental = {id: docSnap.id, ...docSnap.data()};
-      if (isReportablePayoutRental(rental)) {
+      if (isReportablePayoutRental(rental, {includePurchases:true})) {
         onRental(rental);
       }
     });
@@ -10628,23 +10642,21 @@ async function createPurchaseApprovalReports({users, kiosks, referenceDate, incl
   return reports;
 }
 
+const {isFrozenPayoutReport} = require("./chargeDropsLossCost.mjs");
 async function saveAndNotifyPayoutReport(report, {autoSendLease = true, notifyAdmin = true} = {}) {
   const ref = db.collection(PAYOUT_REPORTS_COLLECTION).doc(report.id);
-  const existingSnap = await ref.get();
-  const existing = existingSnap.exists ? existingSnap.data() || {} : {};
-  if (["sent", "approved", "processing", "transferred", "paid"].includes(
-      existing.status,
-  )) {
-    return {id: report.id, status: existing.status, skipped: true};
-  }
   const now = admin.firestore.FieldValue.serverTimestamp();
-  const next = {
-    ...report,
-    createdAt: existing.createdAt || now,
-    updatedAt: now,
-    generatedAt: now,
-  };
-  await ref.set(next, {merge: true});
+  const saved = await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    const existing = snapshot.exists ? snapshot.data() || {} : {};
+    if (snapshot.exists && isFrozenPayoutReport(existing)) {
+      return {id: report.id, status: existing.status, skipped: true};
+    }
+    transaction.set(ref, {...report, createdAt: existing.createdAt || now,
+      updatedAt: now, generatedAt: now}, {merge: true});
+    return {id: report.id, status: report.status};
+  });
+  if (saved.skipped) return saved;
 
   if (report.type === "lease_partner" && autoSendLease) {
     const message = buildLeasePartnerPayoutEmail(report);

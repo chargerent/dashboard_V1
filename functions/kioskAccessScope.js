@@ -32,14 +32,27 @@ function kioskAccessRecordsEqual(left, right) {
     left.kioskDocId === right.kioskDocId &&
     left.clientId === right.clientId &&
     left.repId === right.repId && JSON.stringify(left.repIds || []) === JSON.stringify(right.repIds || []) &&
-    JSON.stringify(left.partnerShares || null) === JSON.stringify(right.partnerShares || null) &&
+    JSON.stringify(commissionFields(left)) === JSON.stringify(commissionFields(right)) &&
     left.rentalSince === right.rentalSince && left.assignmentVersion === right.assignmentVersion;
+}
+
+function commissionFields(record) {
+  return [record.partnerShares, record.previousPartnerShares, record.commissionEffectiveAt,
+    record.commissionVenuePercent, record.partnerRentalSince, record.commissionPolicyVersion,
+    record.partnerSharesVersion];
 }
 
 async function buildCurrentKioskAccessRecord(transaction, db, kioskDocId, kiosk) {
   const id = createHash('sha256').update(locationScopeKey(kiosk)).digest('hex');
   const config = await transaction.get(db.collection('locationPartnerShares').doc(id));
-  return buildKioskAccessRecord(kioskDocId, applyPartnerAllocation(kiosk, config.data()));
+  const allocated = applyPartnerAllocation(kiosk, config.data());
+  const record = buildKioskAccessRecord(kioskDocId, allocated);
+  if (!record) return null;
+  const people = await transaction.get(db.collection('users'));
+  const users = (people.docs || []).map(d => ({...d.data(), uid: d.id}));
+  if (!users.some(u => u.partnerAccessVersion === 1 || u.regionalPartner?.commissionPolicy)) return record;
+  const {commissionProjection} = require('./partnerCommissionAccounting');
+  return {...record, ...commissionProjection(allocated, users)};
 }
 
 async function syncKioskAccessFromWrite({

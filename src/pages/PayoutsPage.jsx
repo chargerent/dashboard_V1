@@ -261,7 +261,7 @@ export default function PayoutsPage({ onNavigateToDashboard, onNavigateToAdmin, 
                           : report.totals?.totalRevenue || report.totals?.leaseTotal)}
                         {report.model === 'chargedrops' && (
                           <p className="mt-1 text-[11px] font-normal text-gray-400">
-                            Gross {formatMoney(report.totals?.grossRevenue)} · refunds {formatMoney(report.totals?.refunds)} · taxes {formatMoney(report.totals?.taxes)}
+                            Gross {formatMoney(report.totals?.grossRevenue)} · refunds {formatMoney(report.totals?.refunds)} · taxes {formatMoney(report.totals?.taxes)} · charger costs {formatMoney(report.totals?.chargerCostDeduction)}
                           </p>
                         )}
                       </td>

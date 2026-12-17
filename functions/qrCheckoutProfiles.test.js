@@ -258,6 +258,7 @@ test('confirmed rental help carries the public reference and matching proof whil
   const legacy={...paid,state:'rented'};delete legacy.paymentConfirmed;
   assert.equal(new URL(resolveQrRentalHelpUrl(base,'CA8000','en','SDI',legacy)).searchParams.get('ref'),'R0000123');
   assert.equal(new URL(resolveQrRentalHelpUrl(base,'CA8000','en','SDI',{...paid,customerReference:'pi_private'})).searchParams.has('ref'),false);
+  assert.equal(new URL(resolveQrRentalHelpUrl(base,'CA8000','en','SDI',{...paid,supportUrl:'not-a-url'})).searchParams.get('ref'),'R0000123');
   const custom=new URL(resolveQrRentalHelpUrl('https://partner.example/help#contact','CA8000','en','SDI',paid));
   assert.equal(custom.hash,'#contact');assert.equal(custom.searchParams.has('ref'),false);
 });

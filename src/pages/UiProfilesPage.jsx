@@ -1138,7 +1138,7 @@ export default function UiProfilesPage({
                     disabled={busy || !sectionAllowed} />
                   {!appKioskPublishing && <p role="status" className="mt-3 text-sm text-amber-900">Checkout controls and individual kiosk publishing require the updated app profile service.</p>}
                 </div>
-                <StripeProfileEditor value={appProfile.stripeUi} checkout={appProfile.checkout} onCheckoutChange={(checkout) => updateAppProfile({...appProfile, checkout})}
+                <StripeProfileEditor hasAppDraft={Boolean(draftProfile.applicationProfiles?.chargerentMedia)} value={appProfile.stripeUi} checkout={appProfile.checkout} onCheckoutChange={(checkout) => updateAppProfile({...appProfile, checkout})}
                   listPreviewDevices={listPreviewDevices}
                   receiptPage={appProfile.receiptPage} onReceiptPageChange={receiptPage=>updateAppProfile({...appProfile,receiptPage})} receiptBrandName={profileClientId}
                   receiptPageServiceReady={capabilities.receiptPages === 1} receiptLogoFile={receiptLogoFiles[profileClientId] || null} onReceiptLogoFileChange={file=>setReceiptLogoFiles(previous=>({...previous,[profileClientId]:file}))} onReceiptLogoCheckingChange={setReceiptLogoChecking} receiptLogoUploadEnabled={isAdmin && !previewMode && capabilities.receiptPages === 1}

@@ -2,7 +2,9 @@
 
 const HOUSE_REGIONAL_PARTNER_ID = "OCHARGELLC";
 const COMPANY_MANAGED_PARTNER_TYPE = "company_managed";
-const REVENUE_BASIS_VERSION = "gross_minus_refunds_and_taxes_v1";
+const {CHARGEDROPS_REVENUE_BASIS_VERSION, chargeDropsMissingChargerCost} = require("./chargeDropsLossCost.mjs");
+const REVENUE_BASIS_VERSION = CHARGEDROPS_REVENUE_BASIS_VERSION;
+const LEGACY_REVENUE_BASIS_VERSION = "gross_minus_refunds_and_taxes_v1";
 const FULL_REFUND_STATUSES = new Set([
   "refunded",
   "refund-completed",
@@ -74,7 +76,7 @@ function firstMoneyCents(record, keys) {
   return 0;
 }
 
-function rentalRevenueBasis(rental = {}, {fallbackCurrency = "usd"} = {}) {
+function rentalRevenueBasis(rental = {}, {fallbackCurrency = "usd", deductMissingChargers = false} = {}) {
   const totalCents = firstMoneyCents(rental, ["totalCharged", "total", "amountCharged"]);
   const paymentCents = storedCents(rental.paymentAmountCents);
   const subtotalCents = firstMoneyCents(rental, ["subtotal", "subTotal"]);
@@ -108,15 +110,30 @@ function rentalRevenueBasis(rental = {}, {fallbackCurrency = "usd"} = {}) {
     }
   }
 
+  // Completed processor settlement is authoritative. paymentAmountCents can be
+  // the authorization hold, including money released without being collected.
+  const settlement = rental.paymentSettlement;
+  if (settlement?.status === "completed" && Number.isFinite(Number(settlement.finalChargeCents))) {
+    refundCents = storedCents(settlement.refundCents);
+    grossCents = storedCents(settlement.finalChargeCents) + refundCents;
+  }
+  if (deductMissingChargers && settlement && settlement.status !== "completed") {
+    // An open authorization or unresolved settlement is not collected revenue.
+    grossCents = 0;
+    refundCents = 0;
+  }
   refundCents = Math.min(refundCents, grossCents);
   const qualifyingCents = Math.max(0, grossCents - refundCents - taxCents);
-  return {
-    version: REVENUE_BASIS_VERSION,
-    currency: normalizeCurrency(
+  const currency = normalizeCurrency(
         rental.currency || rental.currencyCode || rental.currencyCodeAlpha ||
           rental.currencyCodeNumeric,
         fallbackCurrency,
-    ),
+    );
+  const missingChargerCostCents = deductMissingChargers ? chargeDropsMissingChargerCost(rental, currency) : 0;
+  return {
+    version: deductMissingChargers ? REVENUE_BASIS_VERSION : LEGACY_REVENUE_BASIS_VERSION,
+    currency,
+    ...(deductMissingChargers ? {missingChargerCostCents, missingChargerCount: missingChargerCostCents ? 1 : 0} : {}),
     grossCents,
     refundCents,
     taxCents: Math.min(taxCents, Math.max(0, grossCents - refundCents)),

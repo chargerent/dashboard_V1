@@ -4,7 +4,7 @@ const {PDFDocument, StandardFonts, rgb} = require("pdf-lib");
 const {drawChargeDropsLogo} = require("./chargeDropsPdfBrand");
 
 const TEMPLATE_ID = "chargerent-revenue-share";
-const TEMPLATE_VERSION = "V.10.07.2026";
+const TEMPLATE_VERSION = "V.12.17.2026-LOSS18";
 const STANDARD_PRICING = {
   currency: "USD",
   hourlyRate: 3,
@@ -57,7 +57,13 @@ const ARTICLES = [
         "location. Qualifying Revenue equals all gross rental revenue collected, " +
         "including daily rental fees and additional overages collected from late " +
         "returns and no returns, less completed customer refunds and applicable " +
-        "sales or similar transaction taxes. Credit card processing fees are not " +
+        "sales or similar transaction taxes, and USD 18 per confirmed missing " +
+        "ChargeDrops charger. This replacement cost is recovered before any " +
+        "client, partner or Operator revenue share is calculated, once per " +
+        "missing charger. A physically recovered charger is not charged as " +
+        "missing. Unrecovered replacement costs carry forward before later " +
+        "shares are paid. Approved and paid statements are not changed. " +
+        "Credit card processing fees are not " +
         "deducted.",
     ],
   },
@@ -421,6 +427,7 @@ async function generateChargeRentClientAgreement(input) {
 
   renderer.heading("REVENUE SHARE TERMS");
   renderer.detail("Proprietor percentage", `${details.revenueShare}%`);
+  renderer.detail("Missing charger cost", "USD 18 per confirmed missing charger, before revenue shares");
   renderer.detail("Payment schedule", details.paymentSchedule || "Monthly");
   renderer.paragraph(
       "The legal terms on the following pages form part of this agreement.",

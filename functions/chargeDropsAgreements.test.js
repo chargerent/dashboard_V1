@@ -148,7 +148,7 @@ test("prepares an immutable agreement from the ChargeRent template", async () =>
 
   assert.equal(result.agreement.status, "awaiting_signature");
   assert.match(result.agreement.title, /ChargeRent Revenue Share/);
-  assert.equal(result.agreement.version, "V.10.07.2026");
+  assert.equal(result.agreement.version, "V.12.17.2026-LOSS18");
   assert.match(result.agreement.agreementUrl, /^https:\/\/storage\.example\//);
   assert.equal(bucket.files.size, 1);
   const source = [...bucket.files.values()][0];
@@ -284,4 +284,29 @@ test("client cannot prepare or read another client's agreement", async () => {
 test("masks agreement delivery addresses", () => {
   assert.equal(maskEmail("alex@example.com"), "al**@example.com");
   assert.equal(maskEmail("a@example.com"), "a**@example.com");
+});
+
+test("preparation-only saves the canonical unsigned agreement without sending notifications", async () => {
+  const {bucket, db, emails, notifications, service} = setup();
+  const result = await service.prepareAgreement({
+    authState: {uid: "admin-uid", isAdmin: true},
+    uid: "client-uid",
+    input: {
+      legalBusinessName: "Hudson Hospitality LLC",
+      effectiveDate: "2026-10-15",
+      assetsDeployed: "CT3 (ChargeDrops branded)",
+      prepareOnly: true,
+    },
+  });
+  assert.equal(result.agreement.status, "awaiting_signature");
+  assert.equal(result.agreement.notificationStatus, "not_sent");
+  assert.equal(emails.length, 0);
+  assert.equal(notifications.length, 0);
+  const record = db.records.get(`chargeDropsAgreements/${result.agreement.id}`);
+  assert.equal(record.preparationOnly, true);
+  assert.equal(record.partnerNotifications.agreementReady.status, "deferred");
+  assert.ok(bucket.files.has(record.sourceStoragePath));
+  assert.equal(record.clientSignature, undefined);
+  assert.equal(record.companySignature, undefined);
+  assert.equal(db.records.get("users/client-uid").chargedrops.onboarding.payoutStatus, "not_started");
 });

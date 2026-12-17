@@ -2,7 +2,8 @@
 // Retains the deployed report structure and approval workflow. Only policy locations
 // use the new allocation path; historical periods and other partners keep their basis.
 const {policyPartnerShares}=require('./partnerCommissionPolicy.mjs');
-const {hasCommissionRule,rentalCommissionInput,addCommissionCohort,allocateCommissionCohorts,loadCommissionSnapshots}=require('./partnerCommissionAccounting');
+const {hasCommissionRule,rentalCommissionInput,addCommissionCohort,allocateCommissionCohorts,loadCommissionSnapshots,loadLossCostCarryIn}=require('./partnerCommissionAccounting');
+const {isShareableChargeDropsRental}=require('./chargeDropsLossCost.mjs');
 const {rentalRevenueBasis,centsToMoney,isCompanyManagedChargeDrops,shouldCreatePartnerPayout,REVENUE_BASIS_VERSION}=require('./chargeDropsRevenue');
 function createPartnerCommissionReports(deps) {
 const {db,functions,cents,normalizePayoutSchedule,shouldRunPayoutSchedule,getPayoutPeriod,getPayoutContactEmail,getPayoutContactName,isValidEmail,getPayoutAdminEmail,streamPayoutRentalsForPeriod}=deps;
@@ -108,6 +109,9 @@ async function createPurchaseApprovalReports({users, kiosks, referenceDate, incl
       refunds: 0,
       taxes: 0,
       qualifyingRevenue: 0,
+      missingChargerCost: 0,
+      missingChargerCount: 0,
+      lossCostCarry: {cents:0,reportId:''},
       currencies: new Set(),
       rentalCount: 0,
       revenueByStation: new Map(),
@@ -126,11 +130,15 @@ async function createPurchaseApprovalReports({users, kiosks, referenceDate, incl
   });
 
   for (const group of reportGroups.values()) {
+    for(const seed of group.seeds)if(seed.model==='chargedrops')seed.lossCostCarry=await loadLossCostCarryIn(db,seed.client.uid,group.period.start);
     const snapshots = group.seeds.some(seed => seed.policyStationIds.size) ? await loadCommissionSnapshots(db,group.period.start,group.period.end) : new Map();
     await streamPayoutRentalsForPeriod(group.period, (rental) => {
       const stationid = String(rental.rentalStationid || "").trim();
       const seed = group.stationToSeed.get(stationid);
       if (!seed) return;
+      if(seed.model==='chargedrops'){
+        if(!isShareableChargeDropsRental(rental))return;
+      }else if(['purchased','purchase-pending','purchased-pending'].includes(String(rental.reportingStatus||rental.status||'').toLowerCase()))return;
 
       const revenue = Number(rental.totalCharged) || 0;
       seed.totalRevenue += revenue;
@@ -141,6 +149,7 @@ async function createPurchaseApprovalReports({users, kiosks, referenceDate, incl
         ).toUpperCase();
         const basis = rentalRevenueBasis(rental, {
           fallbackCurrency: country === "CA" ? "cad" : "usd",
+          deductMissingChargers: true,
         });
         const gross = centsToMoney(basis.grossCents);
         const refunds = centsToMoney(basis.refundCents);
@@ -150,6 +159,7 @@ async function createPurchaseApprovalReports({users, kiosks, referenceDate, incl
         seed.refunds += refunds;
         seed.taxes += taxes;
         seed.qualifyingRevenue += qualifying;
+
         if (basis.currency) seed.currencies.add(basis.currency);
         seed.revenueByStation.set(
             stationid,
@@ -172,10 +182,11 @@ async function createPurchaseApprovalReports({users, kiosks, referenceDate, incl
       }
       seed.rentalCount += 1;
       seed.rentalCountByStation.set(stationid, (seed.rentalCountByStation.get(stationid) || 0) + 1);
-      if(seed.policyStationIds.has(stationid)) {
+      if(seed.model==='chargedrops'||seed.policyStationIds.has(stationid)) {
         const kiosk=seed.purchaseKiosks.find(k => String(k.stationid).trim()===stationid);
         const input=rentalCommissionInput({kiosk,users,rental,snapshot:snapshots.get(rental.id)});
-        addCommissionCohort(seed.commissionCohorts,stationid,input);
+        const loss=addCommissionCohort(seed.commissionCohorts,seed.model==='chargedrops'?'client':stationid,input);
+        if(seed.model==='chargedrops'){seed.missingChargerCost+=loss.costAdded/100;seed.missingChargerCount+=loss.missingChargerCount;}
         if(seed.model!=="chargedrops")seed.totalRevenue += input.revenue-revenue;
       }
     });
@@ -185,13 +196,21 @@ async function createPurchaseApprovalReports({users, kiosks, referenceDate, incl
   for (const group of reportGroups.values()) {
     group.seeds.forEach((seed) => {
       const isChargeDrops = seed.model === "chargedrops";
-      const totalRevenue = cents(isChargeDrops ? seed.qualifyingRevenue : seed.totalRevenue);
+      const chargeDropsAllocation=isChargeDrops?allocateCommissionCohorts(seed.commissionCohorts.get('client')||new Map(),{extraCostCents:seed.lossCostCarry.cents}):null;
+      const totalRevenue = cents(isChargeDrops ? chargeDropsAllocation.distributableRevenue : seed.totalRevenue);
       if (totalRevenue <= 0 && seed.rentalCount === 0) return;
 
       const profileClientPercent = Number(seed.client.revShare ?? seed.client.commission) || 0;
       let clientShare = 0;
       const stationClientPercents = [];
       const partnerMap = new Map();
+      if(chargeDropsAllocation){
+        clientShare=chargeDropsAllocation.clientShare;
+        for(const part of chargeDropsAllocation.partners){
+          if(!shouldCreatePartnerPayout(seed.client,part.partnerId))continue;
+          partnerMap.set(part.partnerId,{clientId:part.partnerId,name:getPayoutContactName(byClientId.get(part.partnerId))||part.partnerId,email:getPayoutContactEmail(byClientId.get(part.partnerId)),revenue:part.revenue,share:part.share,rentalCount:part.rentalCount,percent:part.percent});
+        }
+      }
       seed.purchaseKiosks.forEach((kiosk) => {
         const stationid = String(kiosk.stationid || "").trim();
         const stationRevenue = Number(seed.revenueByStation.get(stationid) || 0);
@@ -199,6 +218,7 @@ async function createPurchaseApprovalReports({users, kiosks, referenceDate, incl
           profileClientPercent :
           (Number(kiosk?.info?.accountpercent) || 0);
         stationClientPercents.push(stationClientPercent);
+        if(isChargeDrops)return;
         const cohorts=seed.commissionCohorts.get(stationid);
         if(cohorts) {
           const allocation=allocateCommissionCohorts(cohorts);
@@ -266,7 +286,12 @@ async function createPurchaseApprovalReports({users, kiosks, referenceDate, incl
             grossRevenue: cents(seed.grossRevenue),
             refunds: cents(seed.refunds),
             taxes: cents(seed.taxes),
-            qualifyingRevenue: cents(seed.qualifyingRevenue),
+            qualifyingRevenue: totalRevenue,
+            missingChargerCount: seed.missingChargerCount,
+            missingChargerCost: cents(seed.missingChargerCost),
+            chargerCostCarryIn: seed.lossCostCarry.cents/100,
+            chargerCostDeduction: cents(Math.min(seed.qualifyingRevenue,seed.missingChargerCost+seed.lossCostCarry.cents/100)),
+            unrecoveredChargerCost: chargeDropsAllocation.unrecoveredChargerCost,
           } : {}),
           clientShare: cents(clientShare),
           ...(companyManaged ? {
@@ -277,6 +302,7 @@ async function createPurchaseApprovalReports({users, kiosks, referenceDate, incl
         stationids: Array.from(seed.stationIds),
         ...(isChargeDrops ? {
           revenueBasis: REVENUE_BASIS_VERSION,
+          chargerLossCostPolicy: {unitCostCents:1800,currency:'usd',carryFromReportId:seed.lossCostCarry.reportId},
           currency: seed.currencies.size === 1 ? [...seed.currencies][0] :
             seed.currencies.size === 0 ? "" : "mixed",
         } : {}),

@@ -68,7 +68,7 @@ try {
         await page.screenshot({path:output+'/captures/'+file,type:'jpeg',quality:52,fullPage:true});
         screens[language][side][phase]={file,text:(await page.locator(side==='current'?'.page.active':'body').innerText()).slice(0,5000),bytes:(await stat(output+'/captures/'+file)).size};
         if(side==='replacement'&&phase==='return'){
-          await page.getByRole('button',{name:language==='fr'?'Commencer une nouvelle location':'Start a new rental',exact:true}).click();
+          await page.getByRole('button',{name:language==='fr'?'Démarrer une nouvelle location':'Start a new rental',exact:true}).click();
           await expect(page.getByRole('contentinfo').getByRole('link')).not.toHaveAttribute('href',/[?&]ref=/);
         }
         await page.close();

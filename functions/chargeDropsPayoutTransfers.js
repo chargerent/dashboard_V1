@@ -1,5 +1,6 @@
 /* eslint-env node */
 
+const {REVENUE_BASIS_VERSION} = require("./chargeDropsRevenue");
 const STRIPE_ACCOUNT_RE = /^acct_[A-Za-z0-9]{8,}$/;
 const STRIPE_TRANSFER_RE = /^tr_[A-Za-z0-9]{8,}$/;
 
@@ -97,7 +98,7 @@ function createChargeDropsPayoutTransfers({
     if (!["pending_approval", "processing"].includes(report.status)) {
       throw failure("failed-precondition", "Only pending ChargeDrops payouts can be approved.");
     }
-    if (report.revenueBasis !== "gross_minus_refunds_and_taxes_v1") {
+    if (report.revenueBasis !== REVENUE_BASIS_VERSION && !report.approvalStartedAt && !report.approvedAt) {
       throw failure(
           "failed-precondition",
           "Regenerate this payout report with the current revenue calculation before approving it.",
@@ -149,12 +150,21 @@ function createChargeDropsPayoutTransfers({
         );
       }
 
-      await ref.set({
-        status: "processing",
-        approvalStartedAt: timestamp(),
-        approvalStartedByUid: text(authState.uid, 160),
-        updatedAt: timestamp(),
-      }, {merge: true});
+      const admission = await db.runTransaction(async (transaction) => {
+        const current = (await transaction.get(ref)).data() || {};
+        if (["transferred", "paid"].includes(current.status) && STRIPE_TRANSFER_RE.test(text(current.transfer?.id))) {
+          return {duplicate:true, transfer:current.transfer};
+        }
+        if (!["pending_approval", "processing"].includes(current.status) ||
+            current.revenueBasis !== report.revenueBasis ||
+            amountToCents(current.totals?.clientShare) !== amount) {
+          throw failure("failed-precondition", "The payout changed during review. Refresh and approve the current report.");
+        }
+        transaction.set(ref, {status:"processing",approvalStartedAt:timestamp(),
+          approvalStartedByUid:text(authState.uid,160),updatedAt:timestamp()}, {merge:true});
+        return {duplicate:false};
+      });
+      if (admission.duplicate) return {ok:true,reportId:normalizedId,...admission};
       processingStarted = true;
 
       const transfer = await stripe.transfers.create({

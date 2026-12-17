@@ -1,6 +1,6 @@
 /* eslint-env node */
 const crypto = require("node:crypto");
-const {generateUsPartnerAgreement, appendUsAgreementSignature, VERSION, TITLE} = require("./usPartnerAgreementTemplate");
+const {generateUsPartnerAgreement, appendUsAgreementSignature, VERSION, TITLE, LOSS_COST_VERSION} = require("./usPartnerAgreementTemplate");
 const {normalizeCommissionTerms, POLICY_VERSION} = require('./partnerCommissionPolicy.mjs');
 const NEW_FLOW = "us_new_agreement_v1";
 const clean = (v, max = 300) => typeof v === "string" ? v.trim().slice(0, max) : "";
@@ -37,7 +37,7 @@ function createUsPartnerAgreementFlow({db, bucket, load, userFor, adminTarget, p
     const user = await userFor(invite);
     const buffer = await generateUsPartnerAgreement({profile, invite});
     const file = await savePdf(invite, buffer);
-    const agreement = {...file, sourceHash: file.sha256, sourceStoragePath: file.storagePath, legalName: profile.legalName, version: invite.commissionTerms?POLICY_VERSION:VERSION, title: TITLE, preparedAt: now(), companySigned: false, partnerSigned: false};
+    const agreement = {...file, sourceHash: file.sha256, sourceStoragePath: file.storagePath, legalName: profile.legalName, version: invite.commissionTerms?LOSS_COST_VERSION:VERSION, title: TITLE, preparedAt: now(), companySigned: false, partnerSigned: false};
     await db.runTransaction(async (tx) => {
       const current = (await tx.get(ref)).data() || {};
       const currentUser = (await tx.get(user.ref)).data() || {};

@@ -18,7 +18,7 @@ function setup({agreementStatus = "fully_executed", balance = 5000, mode = "live
     model: "chargedrops",
     status: "pending_approval",
     currency: "usd",
-    revenueBasis: "gross_minus_refunds_and_taxes_v1",
+    revenueBasis: "gross_minus_refunds_taxes_and_missing_chargers_v2",
     period: {label: "September 2026"},
     client: {uid: "client-uid", clientId: "HUDSON"},
     totals: {grossRevenue: 100, refunds: 10, taxes: 5, qualifyingRevenue: 85, clientShare: 17},
@@ -40,6 +40,7 @@ function setup({agreementStatus = "fully_executed", balance = 5000, mode = "live
   ]);
   const writes = [];
   const db = {
+    async runTransaction(callback) { return callback({get: (ref) => ref.get(), set: (ref, value, options) => ref.set(value, options)}); },
     collection(name) {
       return {
         doc(id) {
@@ -141,4 +142,19 @@ test("test-mode credentials cannot move a real client payout", async () => {
       }),
       (error) => error.code === "failed-precondition" && /live Ocharge/i.test(error.message),
   );
+});
+
+test("an old unapproved report cannot pay until it is regenerated with charger costs", async () => {
+  const {service,records,calls}=setup();
+  records.get('payoutReports/report-1').revenueBasis='gross_minus_refunds_and_taxes_v1';
+  await assert.rejects(service.approve({reportId:'report-1',authState:{uid:'admin',isAdmin:true}}),/Regenerate/);
+  assert.equal(calls.length,0);
+});
+
+test("a concurrent report recalculation cannot pay the previously loaded amount", async () => {
+  const {service,records,calls}=setup();
+  const report=records.get('payoutReports/report-1');
+  let reads=0;Object.defineProperty(report.totals,'clientShare',{enumerable:true,get(){reads++;return reads===1?17:12;}});
+  await assert.rejects(service.approve({reportId:'report-1',authState:{uid:'admin',isAdmin:true}}),/changed during review/);
+  assert.equal(calls.some(c=>c.operation==='transfers.create'),false);
 });

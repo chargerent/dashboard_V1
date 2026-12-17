@@ -88,11 +88,11 @@ function MediaPreviewZone({zone, assets, width, height}) {
 }
 
 function previewGeometry(manifest,stage,offer={},screen) {
-  const {width:screenWidth,height:screenHeight,reported,template,fontScale,templateMismatch} = previewScreenTemplate(screen,manifest?.orientation,manifest?.kioskModel);
+  const {width:screenWidth,height:screenHeight,reported,template,fontScale,templateMismatch,rendererMismatch} = previewScreenTemplate(screen,manifest?.orientation,manifest?.kioskModel);
   const fraction = previewPaymentHeight(manifest?.checkout);
   const base=checkoutHowItWorksGeometry(floatingCheckoutGeometry(screenWidth,screenHeight,fraction,fontScale,template),screenWidth,screenHeight,stage);
   const {expandedHeight:paymentHeight,idleWidth,idleHeight,bottom:margin,expandedWidth}=directTapCheckoutGeometry(base,screenWidth,screenHeight,stage,offer.touch===false && offer.paymentRequired!==false);
-  return {screenWidth,screenHeight,reported,template,fontScale,templateMismatch,fraction,paymentHeight,idleWidth:Math.round(idleWidth),idleHeight:Math.round(idleHeight),margin:Math.round(margin),expandedWidth:Math.round(expandedWidth),detailHeight:Math.round(Math.max(paymentHeight,idleHeight)+2*margin)};
+  return {screenWidth,screenHeight,reported,template,fontScale,templateMismatch,rendererMismatch,fraction,paymentHeight,idleWidth:Math.round(idleWidth),idleHeight:Math.round(idleHeight),margin:Math.round(margin),expandedWidth:Math.round(expandedWidth),detailHeight:Math.round(Math.max(paymentHeight,idleHeight)+2*margin)};
 }
 
 function ScaledDevicePreview({profile, language, selectedPage, group, manifest, previewStationId, previewScreen, previewStage, previewOffer=PREVIEW_OFFER, paymentOnly=false, previewStageChange, previewLanguageChange, onCardMetrics}) {
@@ -120,10 +120,10 @@ function ScaledDevicePreview({profile, language, selectedPage, group, manifest, 
   </div>;
 }
 
-function DraftPreview({profile, language, selectedPage, group, manifest, previewScreen, previewScreenLoading, previewStage, previewPopupType, previewOffer, previewStageChange, previewLanguageChange, previewStations, previewStationId, onPreviewStationChange, previewOrientation, onPreviewOrientationChange, previewMode, onPreviewModeChange, kioskTouch, manifestError, onCardMetrics}) {
+function DraftPreview({profile, language, selectedPage, group, manifest, previewScreen, previewScreenLoading, previewStage, previewPopupType, previewOffer, previewStageChange, previewLanguageChange, previewStations, previewStationId, onPreviewStationChange, previewOrientation, onPreviewOrientationChange, previewMode, onPreviewModeChange, kioskTouch, manifestError, onCardMetrics, usingCampaignProfile}) {
   const popup=useFloatingCardPopup();
   const stage=selectedPage?'page':editorPreviewStage(previewStage || previewStageFor(group),previewOffer);
-  const {screenWidth:width,screenHeight:height,reported,template,templateMismatch,fraction,paymentHeight,idleWidth,idleHeight,expandedWidth,margin} = previewGeometry(manifest,stage==='ready' && previewOffer.touch===false?'touch_ready':stage,previewOffer,previewScreen);
+  const {screenWidth:width,screenHeight:height,reported,template,templateMismatch,rendererMismatch,fraction,paymentHeight,idleWidth,idleHeight,expandedWidth,margin} = previewGeometry(manifest,stage==='ready' && previewOffer.touch===false?'touch_ready':stage,previewOffer,previewScreen);
   const idle = !selectedPage && ['start','loading'].includes(stage);
   const cardSize = `${idle?idleWidth:expandedWidth} × ${idle?idleHeight:paymentHeight}`;
   const previewProps = {profile,language,selectedPage,group,manifest,previewStationId,previewScreen,previewStage,previewPopupType,previewOffer,previewStageChange,previewLanguageChange};
@@ -142,6 +142,7 @@ function DraftPreview({profile, language, selectedPage, group, manifest, preview
     {previewMode!=='auto' && <p className="mb-2 text-xs text-slate-500">Preview setting. The kiosk’s Touch setting is unchanged.</p>}
     {previewOffer.previewExample && <p className="mb-2 text-xs text-amber-800">Example amounts for this rate tab. The selected kiosk uses a different pricing mode.</p>}
     {previewOrientation !== 'auto' && <p className="mb-2 text-xs text-slate-500">Preview-only display setting; the kiosk campaign is unchanged.</p>}
+    {usingCampaignProfile && <p className="mb-2 text-xs text-slate-600">Showing this kiosk’s published campaign settings. Profile edits open the draft preview.</p>}
     {manifestError && <p role="status" className="mb-2 text-xs text-amber-700">{manifestError}</p>}
     <p className="mb-3 mt-1 text-xs text-slate-500">{STRIPE_LANGUAGES.find(item => item.key === language)?.label} · {selectedPage?.name || sectionLabel(group)}</p>
     <>
@@ -150,7 +151,7 @@ function DraftPreview({profile, language, selectedPage, group, manifest, preview
       <p className="mt-1 text-xs text-slate-500" data-testid="preview-screen-source">{reported?`Screen size reported by ${previewStationId}.`:previewScreenLoading?'Loading the station’s screen size…':'Station screen size unavailable. Using an example canvas.'}</p>
       <p className="mt-1 text-xs font-semibold text-slate-700" data-testid="preview-screen-template">{template.label} · v{template.revision}</p>
       {!template.recognized && <p className="mt-1 text-xs text-amber-800">This kiosk model needs its own template. Showing the adaptive fallback.</p>}
-      {templateMismatch && <p className="mt-1 text-xs text-amber-800">The station reports a different template version. Update the app to match this preview.</p>}
+      {(templateMismatch || rendererMismatch) && <p className="mt-1 text-xs text-amber-800">{rendererMismatch?"This station uses an older or different card renderer. Install app build 157 or newer before comparing it with this preview.":"The station reports a different screen template version. Update the app to match this preview."}</p>}
       {fraction > 0 && <p className="mt-1 text-xs leading-5 text-slate-600">{idle?'Start':'Expanded checkout'} card: {cardSize} px · {margin} px from the bottom.</p>}
       {fraction > 0 ? <button type="button" onClick={popup.open} className={`${buttonClass} mt-3 w-full`}><Icon name="display" size={16}/>Enlarge floating card</button> : <p className="mt-3 text-xs leading-5 text-slate-500">The checkout card is disabled in the published media layout.</p>}
     </>
@@ -172,7 +173,7 @@ function DraftPreview({profile, language, selectedPage, group, manifest, preview
   </aside>;
 }
 
-export default function StripeProfileEditor({value, checkout, onCheckoutChange, onChange, receiptPage, onReceiptPageChange, receiptPageServiceReady = true, receiptLogoFile, onReceiptLogoFileChange, onReceiptLogoCheckingChange, receiptLogoUploadEnabled, receiptBrandName, disabled = false, manifest: providedManifest, previewStations = [], previewKiosks = [], previewOffer, listPreviewDevices}) {
+export default function StripeProfileEditor({value, checkout, onCheckoutChange, onChange, receiptPage, onReceiptPageChange, receiptPageServiceReady = true, receiptLogoFile, onReceiptLogoFileChange, onReceiptLogoCheckingChange, receiptLogoUploadEnabled, receiptBrandName, disabled = false, manifest: providedManifest, previewStations = [], previewKiosks = [], previewOffer, listPreviewDevices, hasAppDraft=true}) {
   const draft = useMemo(() => {
     try { return normalizeStripeUi(value || createStripeUi()); }
     catch { return value || createStripeUi(); }
@@ -200,7 +201,13 @@ export default function StripeProfileEditor({value, checkout, onCheckoutChange, 
   const directTap=currentPreviewOffer.touch===false && currentPreviewOffer.paymentRequired!==false;
   const currentPlan=currentPreviewOffer.planCode;
   const [previewOrientation, setPreviewOrientation] = useState('auto');
-  const [stationManifest, setStationManifest] = useState(null);
+  const [manifestResponse, setManifestResponse] = useState(null);
+  const stationManifest = stationIds.includes(previewStationId) && manifestResponse?.stationId === previewStationId ? manifestResponse.manifest : null;
+  const campaignProfile = useMemo(()=>{
+    if(hasAppDraft || !stationManifest?.stripeUi || stationManifest.clientProfile) return null;
+    try { return normalizeStripeUi(stationManifest.stripeUi); }
+    catch { return null; }
+  },[hasAppDraft,stationManifest]);
   const [manifestError, setManifestError] = useState('');
   useEffect(() => {
     if (!stationIds.includes(previewStationId)) setPreviewStationId(stationIds[0] || '');
@@ -208,13 +215,14 @@ export default function StripeProfileEditor({value, checkout, onCheckoutChange, 
   useEffect(() => {
     if (providedManifest || !previewStationId) return;
     const controller = new AbortController();
-    setStationManifest(null); setManifestError('');
+    setManifestResponse(null); setManifestError('');
     mediaFetch(`/api/stations/${previewStationId}/manifest`, {signal: controller.signal})
       .then(async response => {
         if (!response.ok) throw new Error(`Kiosk preview unavailable (${response.status}).`);
         const value = await response.json();
         if (!value.manifest || !['portrait','landscape'].includes(value.manifest.orientation)) throw new Error('Kiosk preview layout is unavailable.');
-        setStationManifest(value.manifest);
+        if (value.manifest.stationId && value.manifest.stationId !== previewStationId) throw new Error('Kiosk preview belongs to another station.');
+        if (!controller.signal.aborted) setManifestResponse({stationId:previewStationId,manifest:value.manifest});
       })
       .catch(error => {if (!controller.signal.aborted) setManifestError(error.message);});
     return () => controller.abort();
@@ -237,7 +245,7 @@ export default function StripeProfileEditor({value, checkout, onCheckoutChange, 
     background: '#000000',
     assets: [],
     zones: [],
-  }), ...(selectedKiosk ? {stationBrand: selectedKiosk.stationBrand || 'chargerent',kioskModel: selectedKiosk.hardware?.type || selectedKiosk.model || (providedManifest || stationManifest)?.kioskModel || ''} : {}), ...(previewOrientation === 'auto' ? (previewScreen?{orientation:previewScreen.height>previewScreen.width?'portrait':'landscape'}:{}) : {orientation: previewOrientation}), checkout: {...(providedManifest || stationManifest)?.checkout, ...checkout, enabled: true}}), [checkout, providedManifest, stationManifest, previewOrientation, selectedKiosk?.stationBrand, selectedKiosk?.hardware?.type, selectedKiosk?.model, previewScreen]);
+  }), ...(selectedKiosk ? {stationBrand: selectedKiosk.stationBrand || 'chargerent',kioskModel: selectedKiosk.hardware?.type || selectedKiosk.model || (providedManifest || stationManifest)?.kioskModel || ''} : {}), ...(previewOrientation === 'auto' ? (previewScreen?{orientation:previewScreen.height>previewScreen.width?'portrait':'landscape'}:{}) : {orientation: previewOrientation}), checkout: campaignProfile ? stationManifest.checkout : {...(providedManifest || stationManifest)?.checkout, ...checkout, enabled: true}}), [checkout, providedManifest, stationManifest, campaignProfile, previewOrientation, selectedKiosk?.stationBrand, selectedKiosk?.hardware?.type, selectedKiosk?.model, previewScreen]);
   const [tab, setTab] = useState('Text');
   const [language, setLanguage] = useState('en');
   const [group, setGroup] = useState('start');
@@ -421,7 +429,7 @@ export default function StripeProfileEditor({value, checkout, onCheckoutChange, 
         </>}
         {tab === 'Colors' && <><h3 className="font-bold text-slate-900">Brand colors</h3><p className="mb-5 mt-1 text-sm text-slate-500">Apply your colors to the payment section and added pages.</p><div className="grid gap-4 sm:grid-cols-2">{STRIPE_THEME_FIELDS.map(({key,label}) => <div key={key} className="rounded-2xl border border-slate-200 p-4"><div className="mb-3 flex items-center justify-between gap-3"><label htmlFor={`stripe-color-${key}`} className="text-sm font-semibold text-slate-800">{label}</label><input type="color" aria-label={`Stripe ${label} color picker`} value={/^#[0-9a-f]{6}$/i.test(draft.theme[key]) ? draft.theme[key] : '#000000'} onChange={event => update({theme:{...draft.theme,[key]:event.target.value.toUpperCase()}})} className="h-10 w-10 cursor-pointer rounded-lg border border-slate-200 bg-white p-1"/></div><input id={`stripe-color-${key}`} aria-label={`Stripe ${label} color`} value={draft.theme[key]} maxLength={7} onChange={event => update({theme:{...draft.theme,[key]:event.target.value.toUpperCase()}})} className={inputClass}/></div>)}</div></>}
       </fieldset>
-      {tab==='Receipt page'?<ReceiptPagePreview value={receiptPage} language={language} logoFile={receiptLogoFile} brandName={receiptBrandName}/>:<DraftPreview profile={draft} language={language} selectedPage={tab === 'Pages' && !directTap ? page : null} group={group} manifest={manifest} previewScreen={previewScreen} previewScreenLoading={previewScreenLoading} previewStage={group === 'popups' ? previewPopupType === 'rental_complete' ? 'succeeded' : previewPopupType === 'charger_returned' ? 'returned' : 'failed' : previewStageFor(group)} previewPopupType={previewPopupType} previewOffer={currentPreviewOffer} previewStageChange={changePreviewStage} previewLanguageChange={setLanguage} previewStations={stationIds} previewStationId={previewStationId} onPreviewStationChange={id=>{setPreviewStationId(id);setPreviewPlan('auto');setPreviewMode('auto');}} previewMode={previewMode} onPreviewModeChange={setPreviewMode} kioskTouch={kioskOffer.touch!==false || kioskOffer.paymentRequired===false} previewOrientation={previewOrientation} onPreviewOrientationChange={changePreviewOrientation} manifestError={manifestError} onCardMetrics={reportCardMetrics}/>}
+      {tab==='Receipt page'?<ReceiptPagePreview value={receiptPage} language={language} logoFile={receiptLogoFile} brandName={receiptBrandName}/>:<DraftPreview profile={campaignProfile || draft} usingCampaignProfile={!!campaignProfile} language={language} selectedPage={tab === 'Pages' && !directTap ? page : null} group={group} manifest={manifest} previewScreen={previewScreen} previewScreenLoading={previewScreenLoading} previewStage={group === 'popups' ? previewPopupType === 'rental_complete' ? 'succeeded' : previewPopupType === 'charger_returned' ? 'returned' : 'failed' : previewStageFor(group)} previewPopupType={previewPopupType} previewOffer={currentPreviewOffer} previewStageChange={changePreviewStage} previewLanguageChange={setLanguage} previewStations={stationIds} previewStationId={previewStationId} onPreviewStationChange={id=>{setPreviewStationId(id);setPreviewPlan('auto');setPreviewMode('auto');}} previewMode={previewMode} onPreviewModeChange={setPreviewMode} kioskTouch={kioskOffer.touch!==false || kioskOffer.paymentRequired===false} previewOrientation={previewOrientation} onPreviewOrientationChange={changePreviewOrientation} manifestError={manifestError} onCardMetrics={reportCardMetrics}/>}
     </div>
   </div>;
 }

@@ -153,12 +153,14 @@ export function resolveQrRentalHelpUrl(template, stationId, language = 'en', cli
   if (url.origin !== 'https://chargerentstations.com' || url.pathname !== '/help/chargerent') return url.href;
   if (!confirmed) {url.searchParams.delete('ref'); url.hash = ''; return url.href;}
   if (rental?.supportUrl && url.origin === 'https://chargerentstations.com' && url.pathname === '/help/chargerent') {
+    try {
     const supplied = new URL(rental.supportUrl);
     if (supplied.origin === url.origin && supplied.pathname === url.pathname &&
         (!supplied.searchParams.get('stationid') || supplied.searchParams.get('stationid') === stationId) &&
         (!supplied.searchParams.get('ref') || !rental.customerReference || supplied.searchParams.get('ref') === rental.customerReference)) {
       url = new URL(resolveQrHelpUrl(supplied.href, stationId, language, supplied.searchParams.get('client') || clientId));
     }
+    } catch { /* An optional support link must not interrupt rental status. */ }
   }
   const reference = rental?.customerReference || url.searchParams.get('ref');
   if (/^R\d{7}$/.test(reference || '')) url.searchParams.set('ref', reference);

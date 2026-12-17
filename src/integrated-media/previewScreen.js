@@ -1,3 +1,4 @@
+import {CHECKOUT_RENDERING_HASH,CHECKOUT_RENDERING} from './checkoutRendering.generated.js';
 import {selectScreenTemplate,normalizeKioskModel} from './screenTemplates.js';
 const stationId = value => String(value || '').trim().toUpperCase();
 const dimensions = value => {
@@ -26,7 +27,7 @@ export function reportedPreviewScreen(devices, selectedStationId) {
     const fontScale = Number(report.fontScale);
     return {...viewport,source:'template',fontScale:fontScale>=.5 && fontScale<=3?fontScale:1,
       ...(physical?{physicalWidth:physical.width,physicalHeight:physical.height}:{}),
-      kioskModel:normalizeKioskModel(report.kioskModel),templateId:typeof report.templateId==='string'?report.templateId:null,templateRevision:Number(report.templateRevision) || null};
+      renderingContract:report.renderingContract || null,appVersionCode:device.inventory?.agentVersionCode || null,kioskModel:normalizeKioskModel(report.kioskModel),templateId:typeof report.templateId==='string'?report.templateId:null,templateRevision:Number(report.templateRevision) || null};
   }
   const screen = dimensions(device.screen);
   if (screen) return {...screen, source: 'screen'};
@@ -58,7 +59,9 @@ export function previewScreenTemplate(screen,orientation,kioskModel) {
   const template=selectScreenTemplate(size.width,size.height,{kioskModel:model});
   const sameOrientation=screen && (screen.height>screen.width)===(size.height>size.width);
   const compatibleTemplateId=screen?.templateId===template.id || template.legacyTemplateIds?.includes(screen?.templateId);
-  return {...size,template,fontScale:screen?.fontScale || 1,
+  const rendererMismatch=screen?.renderingContract?screen.renderingContract!==CHECKOUT_RENDERING_HASH:
+    Number.isInteger(screen?.appVersionCode) && screen.appVersionCode<CHECKOUT_RENDERING.minimumAppVersion;
+  return {...size,template,fontScale:screen?.fontScale || 1,rendererMismatch,
     templateMismatch:!!(sameOrientation && screen.templateId &&
       (!compatibleTemplateId || screen.templateRevision!==template.revision))};
 }

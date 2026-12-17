@@ -456,6 +456,7 @@ function createChargeDropsAgreementService({
   }
 
   async function prepareAgreement({authState, uid, input}) {
+    const prepareOnly = input?.prepareOnly === true;
     const target = await loadTarget(authState, uid, true);
     const title = "ChargeRent Revenue Share Agreement";
     let generated;
@@ -533,7 +534,8 @@ function createChargeDropsAgreementService({
       status: "awaiting_signature",
       preparedAt,
       preparedBy: authState.uid,
-      notificationStatus: "pending",
+      notificationStatus: prepareOnly ? "not_sent" : "pending",
+      preparationOnly: prepareOnly,
     };
     await agreementRef.set(agreement);
     await addEvent(agreementRef, "prepared", authState, {
@@ -543,27 +545,31 @@ function createChargeDropsAgreementService({
     });
     await updateProfileAgreement(target, agreement, "awaiting_signature");
 
-    let notificationStatus = "sent";
-    try {
-      await sendPreparedEmail(target, agreement);
-    } catch (error) {
-      notificationStatus = "unknown";
-      logger.error("ChargeDrops agreement ready email failed", {
-        code: text(error?.code, 80) || "unknown",
-        agreementId,
-        clientUid: target.uid,
-      });
+    let notificationStatus = "not_sent";
+    if (!prepareOnly) {
+      notificationStatus = "sent";
+      try {
+        await sendPreparedEmail(target, agreement);
+      } catch (error) {
+        notificationStatus = "unknown";
+        logger.error("ChargeDrops agreement ready email failed", {
+          code: text(error?.code, 80) || "unknown",
+          agreementId,
+          clientUid: target.uid,
+        });
+      }
     }
     await agreementRef.set({
       notificationStatus,
       notificationUpdatedAt: serverTimestamp(),
     }, {merge: true});
-    const partnerNotification = await notifyPartnerSafely(
-        target,
-        "agreement_ready",
-        agreementId,
-        authState.uid,
-    );
+    const partnerNotification = prepareOnly ?
+      {status: "deferred"} : await notifyPartnerSafely(
+          target,
+          "agreement_ready",
+          agreementId,
+          authState.uid,
+      );
     await agreementRef.set({
       partnerNotifications: {
         agreementReady: {
