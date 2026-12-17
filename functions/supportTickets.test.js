@@ -203,6 +203,23 @@ test("public customer-service submission keeps only the last four card digits", 
   assert.equal(normalized.ticket.replyAddress, "support@charge.rent");
 });
 
+test("IAAPA leads accept a valid optional phone while preserving email preference", () => {
+  const submission = (preferredContactMethod, email, phone) => normalizePublicSubmission({
+    quoteId: "IAAPA-44d57e11-f7bb-41c3-97bb-ae41d0e1dd30",
+    lead: {requestType: "iaapa", preferredContactMethod, email, phone},
+  }).ticket;
+
+  const lead = submission("email", "USER@example.test", "+12025550127");
+  assert.equal(lead.category, "sales");
+  assert.equal(lead.customer.email, "user@example.test");
+  assert.equal(lead.customer.phone, "+12025550127");
+  assert.equal(lead.details.preferredContactMethod, "email");
+  assert.equal(submission("email", "user@example.test", "").customer.email, "user@example.test");
+  assert.equal(submission("phone", "", "+12025550127").customer.phone, "+12025550127");
+  assert.throws(() => submission("email", "user@example.test", "invalid"), /selected contact detail/);
+  assert.throws(() => submission("phone", "user@example.test", "+12025550127"), /selected contact detail/);
+});
+
 test("support ticket display numbers are short, stable, and category-specific", () => {
   assert.equal(
       supportTicketDisplayNumber("Q-da162054-9e41-4cec-a306-9b7dc11380fd", "customer_support"),
