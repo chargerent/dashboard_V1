@@ -14018,6 +14018,19 @@ exports.kiosks_recordOperationalEvents = onDocumentWritten(
     },
 );
 
+// Previously injected only into per-function deployment bundles.
+const commissionAccounting = require('./partnerCommissionAccounting').createPartnerCommissionAccounting({
+  db, admin, HttpsError: functions.https.HttpsError,
+});
+exports.users_syncPartnerCommissions = onDocumentWritten('users/{uid}', event =>
+  commissionAccounting.synchronizeUser(event.data.before.exists ? event.data.before.data() : null,
+      event.data.after.exists ? event.data.after.data() : null));
+exports.rentals_capturePartnerCommission = onDocumentWritten('rentals/{rentalId}', event =>
+  commissionAccounting.captureRental(event.params.rentalId));
+exports.partnerCommission_summary = functions.runWith({timeoutSeconds: 120, memory: '512MiB'})
+    .https.onCall(async (data, context) =>
+      commissionAccounting.summary(data, await getAuthorizedProfileFromContext(context)));
+
 exports.kiosks_syncAccessScope = onDocumentWritten(
     "kiosks/{provisionId}",
     async (event) => {

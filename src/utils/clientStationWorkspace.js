@@ -33,7 +33,11 @@ export function stationRentalScopes(stationIds, stations, user, minimum = '') {
   const byId = new Map(stations.map(station => [station.stationid, station]));
   const grouped = new Map();
   for (const id of stationIds) {
-    const since = user?.isAdmin || user?.partner === true || user?.role === 'partner' ? '' : byId.get(id)?.clientAssignment?.assignedAt || '';
+    const partner = user?.partner === true || user?.role === 'partner';
+    if (!user?.isAdmin && partner && user?.partnerAccessVersion === 1 && !byId.has(id)) continue;
+    const since = user?.isAdmin ? '' : partner
+      ? byId.get(id)?.info?.partnerRentalSince?.[String(user.clientId).toUpperCase()] || ''
+      : byId.get(id)?.clientAssignment?.assignedAt || '';
     const from = since > minimum ? since : minimum;
     const ids = grouped.get(from) || [];
     ids.push(id); grouped.set(from, ids);

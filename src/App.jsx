@@ -753,6 +753,7 @@ function buildClientInfoFromProfile(profile, uid) {
     product: String(profile.product || '').toLowerCase(),
     products: profile.products || {},
     portalBrand: String(profile.portalBrand || '').toLowerCase(),
+    partnerAccessVersion: Number(profile.partnerAccessVersion || 0),
     regionalPartnerId: String(profile.regionalPartnerId || '').trim().toUpperCase(),
     chargedrops: profile.chargedrops || null,
     isAdmin,
@@ -985,7 +986,7 @@ function App() {
     clientInfo?.features?.rep_commission === true
   );
   const hasTransferredClientStations = !clientInfo?.isAdmin && !isPartnerClient(clientInfo) && Object.keys(rentalScope.sinceByStationId || {}).length > 0;
-  const useRentalDashboardSummaries = canViewRentalSummaries && rentalDashboardMetaReady && !hasTransferredClientStations;
+  const useRentalDashboardSummaries = canViewRentalSummaries && rentalDashboardMetaReady && !hasTransferredClientStations && clientInfo?.partnerAccessVersion !== 1;
   const shouldLoadRawRentals = canViewRentalDetails && RAW_RENTAL_PAGES.has(page) || hasTransferredClientStations && canViewRentalSummaries && ['dashboard', 'reporting'].includes(page);
 
   useEffect(() => {
@@ -1722,7 +1723,9 @@ function App() {
           ready: !listenerIsAdmin,
           scopeType: kioskScope.scopeType,
           stationIds: nextRentalStationIds,
-          sinceByStationId: listenerIsPartner ? {} : Object.fromEntries(querySnapshot.docs
+          sinceByStationId: listenerIsPartner ? Object.fromEntries(querySnapshot.docs
+            .map(doc => [getFirestoreKioskStationId(doc), doc.get('info.partnerRentalSince')?.[String(listenerClientId).toUpperCase()]])
+            .filter(([, since]) => since)) : Object.fromEntries(querySnapshot.docs
             .filter(doc => doc.get('clientAssignment.assignedAt'))
             .map(doc => [getFirestoreKioskStationId(doc), doc.get('clientAssignment.assignedAt')])),
         };

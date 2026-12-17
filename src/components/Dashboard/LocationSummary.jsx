@@ -62,7 +62,10 @@ const CommissionStats = ({ clientInfo, accountMTD, accountYTD, repMTD, repYTD, s
     );
 };
 
+import {useCommissionTotals} from '../../utils/useCommissionTotals.js';
+
 function LocationSummary({ location, kiosks, _chargerThreshold, clientInfo, rentalData, rentalDashboardStatsByStationId, useRentalDashboardSummaries = false, referenceTime, t, onNavigateToRentals, onCommand }) {
+    const totals = useCommissionTotals(kiosks, clientInfo, referenceTime);
     const clientRevShare = useMemo(() => {
         const value = Number(clientInfo?.revShare ?? clientInfo?.commission);
         return Number.isFinite(value) ? value : 0;
@@ -229,7 +232,7 @@ function LocationSummary({ location, kiosks, _chargerThreshold, clientInfo, rent
     const showAccountCommission = clientInfo.isAdmin
         ? kiosks.some(k => Number(k.info.accountpercent) > 0)
         : clientInfo.role !== 'partner' && clientInfo.features.client_commission && clientRevShare > 0;
-    const showRepCommission = (clientInfo.features.rep_commission || clientInfo.isAdmin) && kiosks.some(k => visiblePartnerPercent(k.info, clientInfo) > 0);
+    const showRepCommission = (clientInfo.features.rep_commission || clientInfo.isAdmin) && (totals.active || kiosks.some(k => visiblePartnerPercent(k.info, clientInfo) > 0));
 
     return (
         <div className="bg-white p-6 rounded-lg shadow-md mb-8">
@@ -302,16 +305,16 @@ function LocationSummary({ location, kiosks, _chargerThreshold, clientInfo, rent
                     </div>
                     {(showAccountCommission || showRepCommission) && (
                         <div className="md:col-span-1">
-                            <CommissionStats
+                            {totals.active && !totals.ready ? <p role="status">{totals.message}</p> : <CommissionStats
                                 accountMTD={summary.accountCommissionMTD}
                                 accountYTD={summary.accountCommissionYTD}
-                                repMTD={summary.repCommissionMTD}
-                                repYTD={summary.repCommissionYTD}
+                                repMTD={totals.active ? totals.month : summary.repCommissionMTD}
+                                repYTD={totals.active ? totals.year : summary.repCommissionYTD}
                                 showAccount={showAccountCommission}
                                 showRep={showRepCommission}
                                 clientInfo={clientInfo}
                                 t={t}
-                            />
+                            />}
                         </div>
                     )}
                 </div>

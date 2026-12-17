@@ -548,6 +548,11 @@ export const normalizeKioskData = (kiosks) => {
                 accountpercent: kiosk.info?.accountpercent || 0,
                 rep: kiosk.info?.rep || '',
                 reppercent: kiosk.info?.reppercent || 0,
+                previousPartnerShares: kiosk.info?.previousPartnerShares,
+                commissionEffectiveAt: kiosk.info?.commissionEffectiveAt,
+                commissionPolicyVersion: kiosk.info?.commissionPolicyVersion,
+                commissionVenuePercent: kiosk.info?.commissionVenuePercent,
+                partnerRentalSince: kiosk.info?.partnerRentalSince,
                 ...(Array.isArray(kiosk.info?.partnerShares) ? {partnerShares: kiosk.info.partnerShares, partnerIds: kiosk.info.partnerIds} : {})
             },
             wifi: {

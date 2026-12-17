@@ -14,7 +14,14 @@ export function subscribeKiosksWithPartnerAccess(db, scopeQuery, user, next, err
       const allocation = access.get(String(source.data().stationid || id).toUpperCase());
       const prior = previous.get(id);
       if (prior?.source === source && prior?.allocation === allocation) {current.set(id, prior); continue;}
-      const value = applyPartnerAccess(source.data(), allocation);
+      let value = applyPartnerAccess(source.data(), allocation);
+      if (allocation?.commissionPolicyVersion || allocation?.partnerRentalSince) {
+        const info = {...value.info};
+        for (const field of ['previousPartnerShares', 'commissionEffectiveAt', 'commissionPolicyVersion', 'commissionVenuePercent', 'partnerRentalSince']) {
+          if (allocation[field] !== undefined) info[field] = allocation[field];
+        }
+        value = {...value, info};
+      }
       const wrapped = {id, ref: source.ref, data: () => value, get: path => path.split('.').reduce((v, key) => v?.[key], value)};
       current.set(id, {source, allocation, wrapped}); changes.push({type: prior ? 'modified' : 'added', doc: wrapped});
     }

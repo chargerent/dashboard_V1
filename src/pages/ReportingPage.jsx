@@ -14,6 +14,7 @@ import { collection, query, where, getDocs } from 'firebase/firestore';
 import { isNewSchemaKiosk } from '../utils/helpers';
 import { isRentalIncludedInReport } from '../utils/reportingRentalEligibility';
 import { stationRentalScopes } from '../utils/clientStationWorkspace';
+import {useCommissionTotals} from '../utils/useCommissionTotals.js';
 import DashboardPageActions from '../components/UI/DashboardPageActions.jsx';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, PointElement, LineElement, Title, Tooltip, Legend, ArcElement, ChartDataLabels);
@@ -127,6 +128,8 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
         allStationsData,
         clientInfo?.isAdmin,
         clientInfo?.partner,
+        clientInfo?.clientId,
+        clientInfo?.partnerAccessVersion,
         clientInfo?.role,
     ]);
     // Authorization reads kioskAccess for each station; keep every query within
@@ -451,6 +454,9 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
     }, [filteredRentals]);
 
     const partnerMode = clientInfo.role === 'partner' || clientInfo.partner === true;
+    const totals = useCommissionTotals(reportReady && !uploadedRentalData && partnerMode
+        ? clientKiosks.filter(k => selectedKioskIds.has(k.stationid)) : [], clientInfo, undefined,
+        {start: new Date(new Date(startDate).setHours(0,0,0,0)), end: new Date(new Date(endDate).setHours(23,59,59,999))});
     const stationInfoById = new Map(clientKiosks.map(kiosk => [kiosk.stationid, kiosk.info]));
     const userRevenue = partnerMode ? filteredRentals.reduce((sum, rental) => sum + (Number(rental.totalCharged) || 0) * partnerPercent(stationInfoById.get(rental.rentalStationid), clientInfo.clientId, commission) / 100, 0) : totalRevenue * (commission / 100);
 
@@ -932,7 +938,7 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
                                     </div>
                                     <div className="p-1">
                                         <p className="text-sm text-gray-500">Your Share {partnerMode ? '(location rates)' : `(${commission}%)`}</p>
-                                        <p className={`font-bold text-green-700 ${isExporting ? 'text-2xl' : 'text-3xl'}`}>{currencySymbol}{userRevenue.toFixed(2)}</p>
+                                        <p className={`font-bold text-green-700 ${isExporting ? 'text-2xl' : 'text-3xl'}`}>{totals.active && !totals.ready ? totals.message : currencySymbol + (totals.active ? totals.month : userRevenue).toFixed(2)}</p>
                                     </div>
                                 </>
                             )}

@@ -4,7 +4,7 @@ const helpers=require('./locationPartnerShares.mjs'),revenue=require('./chargeDr
 const source=fs.readFileSync(require.resolve('./index.js'),'utf8');
 const extract=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
 const leaseSource=extract('function createPartnerLeaseReports(', '\nasync function createPurchaseApprovalReports(');
-const purchaseSource=extract('async function createPurchaseApprovalReports(', '\nasync function saveAndNotifyPayoutReport(');
+const purchaseSource=extract('async function createPurchaseApprovalReports(', '\nconst {isFrozenPayoutReport}');
 const mapSource=extract('function getProfileMaps(', '\nfunction createPartnerLeaseReports(');
 const cents=n=>Math.round((Number(n)||0)*100)/100;
 function functions(rentals=[]) {

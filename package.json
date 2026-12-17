@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "postbuild": "node scripts/verify-portal-continuity.mjs",
     "lint": "eslint . --ext js,jsx --max-warnings 0",
     "test:firestore-station-id": "node --test scripts/firestore-station-id.test.mjs",
     "test:dashboard-station-visibility": "node --test scripts/dashboard-station-visibility.test.mjs",
