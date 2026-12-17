@@ -288,7 +288,7 @@ export default function ChargeDropsClientPortalPage({clientInfo, stations = [], 
           <StatCard icon={BuildingStorefrontIcon} label="Your kiosks" value={stations.length} note={`${onlineCount} currently online`} />
           <StatCard icon={ArrowTrendingUpIcon} label="Gross revenue" value={money(revenue.gross)} note="Before refunds and taxes" accent="emerald" />
           <StatCard icon={ArrowTrendingUpIcon} label="Refunds & taxes" value={money(revenue.refunds + revenue.taxes)} note={`${money(revenue.refunds)} refunds · ${money(revenue.taxes)} taxes`} accent="amber" />
-          <StatCard icon={ArrowTrendingUpIcon} label="Qualifying revenue" value={money(revenue.qualifying)} note={`After refunds, taxes and ${money(revenue.missingChargerCost)} missing charger costs`} accent="emerald" />
+          <StatCard icon={ArrowTrendingUpIcon} label="Qualifying revenue" value={money(revenue.qualifying)} note="After refunds, taxes and $18 per confirmed missing charger" accent="emerald" />
           <StatCard icon={BanknotesIcon} label="Your revenue share" value={money(clientShare)} note={`${sharePercent}% of qualifying revenue`} accent="amber" />
         </section>
 
