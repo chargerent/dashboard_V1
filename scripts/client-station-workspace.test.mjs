@@ -103,7 +103,7 @@ test('transfer preserves pricing, hardware, terminal ownership, device bindings 
   assert.deepEqual(result.kiosk.ui.colors, before.ui.colors);
   assert.equal(result.kiosk.clientAssignment.history, undefined, 'former client details are server-only');
   assert.equal(h.rows.get('kioskClientAssignments/provision-a').history[0].info.client, 'FIRST');
-  assert.deepEqual(h.rows.get('kioskAccess/US8012'), {stationId: 'US8012', kioskDocId: 'provision-a', clientId: 'SECOND', repId: 'PARTNER', rentalSince: '2026-10-22T01:00:00.000Z', assignmentVersion: 1});
+  assert.deepEqual(h.rows.get('kioskAccess/US8012'), {stationId: 'US8012', kioskDocId: 'provision-a', clientId: 'SECOND', repId: 'PARTNER', repIds: ['PARTNER'], rentalSince: '2026-10-22T01:00:00.000Z', assignmentVersion: 1});
   assert.deepEqual(h.writes.sort(), ['kioskAccess/US8012', 'kioskClientAssignments/provision-a', 'kiosks/provision-a']);
 });
 

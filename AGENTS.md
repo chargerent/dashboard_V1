@@ -12,11 +12,13 @@ Never print private keys, Firebase service account JSON, Node-RED credentials, p
 
 ## Backend Node-RED
 
-Use direct SSH to the Google Cloud VM `kiosk-monitoring` in project `node-red-alerts`, zone `us-central1-a`:
+Use Google IAP SSH to the Google Cloud VM `kiosk-monitoring` in project `node-red-alerts`, zone `us-central1-a`:
 
 ```bash
-ssh -o BatchMode=yes -i /Users/georgegazelian/.ssh/google_compute_engine george@34.56.244.66
+ssh -o BatchMode=yes chargerent-monitoring-iap
 ```
+
+The local alias uses Google IAP with the existing admin key. Direct public TCP 22 on this VM is blocked as of 2026-11-20; private VPC access is retained. See the global access runbook for IAP setup. Kiosk emergency SSH still passes through `chargerent-relay` as documented below.
 
 - Node-RED editor: `http://34.56.244.66:1880/`
 - PM2 process: `node-red`

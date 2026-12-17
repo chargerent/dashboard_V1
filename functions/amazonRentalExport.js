@@ -44,8 +44,8 @@ function number(value, name, minimum = 0) {
 
 function prepareExport({rental, rentalId, interaction, config, now = new Date()}) {
   // Normal V2 checkout already created the Amazon rental before its sole vend.
-  if (["amazon_v2", "local_station_v1"].includes(rental?.billingOwner) ||
-    ["amazon_v2", "local_station_v1"].includes(interaction?.billingOwner)) return null;
+  if (["amazon_v2", "local_station_v1", "mobile_checkout_v1"].includes(rental?.billingOwner) ||
+    ["amazon_v2", "local_station_v1", "mobile_checkout_v1"].includes(interaction?.billingOwner)) return null;
   const stationId = text(rental.rentalStationid).toUpperCase();
   if (!enabledStation(config, stationId) ||
       text(rental.gateway).toUpperCase() !== "STRIPE") return null;
@@ -190,7 +190,7 @@ function createAmazonExportService({db, getTransport, now = () => new Date()}) {
   const configRef = db.doc(CONFIG_PATH);
   const outbox = db.collection(OUTBOX_PATH);
   async function enqueue(rental, rentalId) {
-    if (["amazon_v2", "local_station_v1"].includes(rental?.billingOwner)) return null;
+    if (["amazon_v2", "local_station_v1", "mobile_checkout_v1"].includes(rental?.billingOwner)) return null;
     if (text(rental.gateway).toUpperCase() !== "STRIPE") return null;
     const config = (await configRef.get()).data();
     if (!enabledStation(config, rental.rentalStationid) ||

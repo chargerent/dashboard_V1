@@ -25,7 +25,7 @@ export function renderReceiptPage({transactionId, apiUrl, receipt = null, initia
 <section class="section"><h2 id="rental-heading">${text('rentalHeading')}</h2><dl id="rental-details"></dl></section>
 <section class="section"><h2 id="payment-heading">${text('paymentHeading')}</h2><dl id="payment-details"></dl><p class="payment-note" id="payment-note"></p><ul class="pricing" id="pricing"></ul></section>
 <section class="section"><h2 id="transaction-heading">${text('transactionHeading')}</h2><div class="transaction" id="transaction"></div></section>
-<footer class="footer"><div class="actions"><button type="button" id="save">${text('saveButton')}</button></div><p class="receipt-foot" id="footer-message">${text('footer')}</p><div class="updates"><span id="updated">${text('checkingStatus')}</span><button type="button" id="refresh">${text('refreshButton')}</button></div><p id="notice" class="notice" role="status" aria-live="polite"></p></footer>
+<footer class="footer"><a id="support-help" target="_blank" rel="noopener noreferrer" hidden>Help</a><div class="actions"><button type="button" id="save">${text('saveButton')}</button></div><p class="receipt-foot" id="footer-message">${text('footer')}</p><div class="updates"><span id="updated">${text('checkingStatus')}</span><button type="button" id="refresh">${text('refreshButton')}</button></div><p id="notice" class="notice" role="status" aria-live="polite"></p></footer>
 </main><script>(${receiptBoot.toString()})(${config});</script></body></html>`;
 }
 
@@ -58,15 +58,19 @@ function receiptBoot(config) {
     if (!value || value.transactionId!==config.transactionId) throw new Error('This receipt does not match the transaction.');
     applyPage(value.page || config.page);
     current=value;
+    const help=el('support-help');help.hidden=true;
+    try{const url=new URL(value.supportUrl);if(url.origin==='https://chargerentstations.com'&&url.pathname==='/help/chargerent'){url.searchParams.set('lang',locale);help.href=url.href;help.textContent=({en:'Help',es:'Ayuda',fr:'Aide'})[locale]||'Help';help.hidden=false;}}catch{/* No validated help link yet. */}
     el('save').disabled=value.status==='syncing';
     if(value.status==='syncing'){
       el('heading').textContent=t('loadingTitle');el('summary').textContent=t('loadingSummary');el('status').textContent=t('loadingStatus');
       el('rental-details').replaceChildren();el('payment-details').replaceChildren();el('pricing').replaceChildren();el('payment-note').textContent='';
       el('transaction').textContent=value.customerReference;el('updated').textContent=t('checkingStatus');el('notice').textContent='';return;
     }
-    const returned=value.status==='returned',purchased=value.status==='purchased',payment=value.payment||{},currency=value.currency||'';
+    const returned=value.status==='returned',purchased=value.status==='purchased',closed=value.status==='closed',payment=value.payment||{},currency=value.currency||'';
+    const closedCopy=({en:['Rental closed','Your rental has ended','Rental billing has ended. Your charger has not been recorded as returned.','Rental ended at','Your final payment is being confirmed.'],fr:['Location terminée','Votre location est terminée','La facturation est terminée. Le retour de la batterie n’est pas encore enregistré.','Fin de location','Le paiement final est en cours de confirmation.'],es:['Alquiler cerrado','Tu alquiler ha finalizado','El cobro ha terminado. La devolución del cargador aún no está registrada.','Fin del alquiler','Se está confirmando el pago final.']})[locale];
     const state=returned?'returned':purchased?'purchased':'renting';
     el('status').textContent=t(state+'Status');el('heading').textContent=t(state+'Title');el('summary').textContent=t(state+'Summary');
+    if(closed){el('status').textContent=closedCopy[0];el('heading').textContent=closedCopy[1];el('summary').textContent=closedCopy[2];}
     el('brand').textContent=value.brand?.name||'Chargerent';
     const page=value.page || config.page;
     const logo=safeLogo(config.previewLogoUrl || (Object.hasOwn(page,'logo')?page.logo?.url:value.brand?.logoUrl));
@@ -74,12 +78,14 @@ function receiptBoot(config) {
     if(logo){el('logo').src=logo;el('logo').alt=(value.brand?.name||'Client')+' logo';}else el('logo').removeAttribute('src');
     el('rental-details').replaceChildren();row(el('rental-details'),t('rentalStationLabel'),location(value.station));row(el('rental-details'),t('rentedAtLabel'),date(value.rentedAt));
     if(returned){row(el('rental-details'),t('returnedAtLabel'),date(value.returnedAt));row(el('rental-details'),t('returnStationLabel'),location(value.returnStation));}
+    if(closed)row(el('rental-details'),closedCopy[3],date(value.closedAt));
     el('payment-details').replaceChildren();
     row(el('payment-details'),t(['pending','declined'].includes(payment.state)?'initialAmountLabel':payment.upfrontKind==='hold'||payment.state==='authorized'?'cardHoldLabel':payment.upfrontKind==='deposit'?'depositLabel':'initialPaymentLabel'),money(payment.upfrontCents,currency),true,!returned&&!purchased&&payment.state==='captured');
-    if(returned||purchased)row(el('payment-details'),t('finalChargeLabel'),money(payment.finalChargeCents,currency),true,true);
+    if(returned||purchased||closed)row(el('payment-details'),t('finalChargeLabel'),money(payment.finalChargeCents,currency),true,true);
     if(Number.isSafeInteger(payment.refundedCents)&&payment.refundedCents>0)row(el('payment-details'),t('refundLabel'),money(payment.refundedCents,currency),true);
     if(Number.isSafeInteger(payment.releasedCents)&&payment.releasedCents>0)row(el('payment-details'),t('holdReleasedLabel'),money(payment.releasedCents,currency),true);
     el('payment-note').textContent=t(payment.state==='declined'?'offlineDeclinedNote':payment.state==='pending'&&payment.collectedOffline===true&&!returned&&!purchased?'offlinePendingNote':payment.refundedCents>0?'refundNote':payment.releasedCents>0?'holdReleasedNote':returned&&payment.state!=='settled'?'settlementPendingNote':payment.state==='authorized'?'authorizationNote':returned?'settledNote':'activeNote');
+    if(closed)el('payment-note').textContent=payment.state==='settled'?t('settledNote'):closedCopy[4];
     el('pricing').replaceChildren();for(const line of value.pricingLines||[]){if(typeof line!=='string')continue;const item=document.createElement('li');item.textContent=line;el('pricing').append(item);}
     el('transaction').textContent=(value.customerReference || value.localTransactionId || value.transactionId).slice(-10).toUpperCase();el('updated').textContent=t('lastUpdated').replaceAll('{updatedAt}',date(value.updatedAt));el('notice').textContent='';
   }

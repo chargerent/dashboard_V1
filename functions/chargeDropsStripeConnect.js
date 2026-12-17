@@ -140,6 +140,7 @@ function createChargeDropsStripeConnect({
   dashboardBaseUrl = "https://chargerentstations.com/portal/",
   expectedPlatformAccountId = "",
   notifyPartner = async () => ({status: "skipped"}),
+  syncRegionalPartnerAccount = async () => ({ignored: true}),
   logger = console,
 }) {
   if (!db || !admin || typeof getStripeClient !== "function") {
@@ -480,6 +481,7 @@ function createChargeDropsStripeConnect({
   }
 
   async function syncAccountUpdate(account) {
+    if (["us_existing_agreement_v1", "us_new_agreement_v1"].includes(account?.metadata?.chargerent_flow)) return syncRegionalPartnerAccount(account);
     const uid = text(account?.metadata?.chargerent_uid);
     const clientId = text(
         account?.metadata?.chargerent_client_id,

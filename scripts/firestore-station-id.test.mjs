@@ -6,7 +6,8 @@ import { getFirestoreKioskStationId } from '../src/utils/firestoreStationId.js';
 function kioskDoc(id, data) {
   return {
     id,
-    data: () => data,
+    get: (field) => data[field],
+    data: () => { throw new Error('Full kiosk decoding is not needed to resolve its station ID'); },
   };
 }
 

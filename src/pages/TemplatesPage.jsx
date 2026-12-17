@@ -99,12 +99,13 @@ function createRepeatingModule(id, count, options = {}) {
 }
 
 function createTemplateKiosk(type) {
-  const isNewSchema = ['CT3', 'CT4', 'CT8', 'CT12', 'CK24', 'CK40', 'CK48'].includes(type);
+  const isNewSchema = ['CT3', 'CT4', 'CT8', 'CT12', 'CTS12', 'CK24', 'CK40', 'CK48'].includes(type);
   const hardwareDefaultsByType = {
     CT3: { modules: 1 },
     CT4: { modules: 1 },
     CT8: { modules: 2, screen: '16IN' },
-    CT12: { modules: 1 },
+    CT12: { modules: 3 },
+    CTS12: { modules: 1 },
     CK24: { modules: 6, screen: '24IN' },
     CK40: { modules: 10 },
     CK48: { modules: 12 },
@@ -168,7 +169,16 @@ function createTemplateKiosk(type) {
       return {
         ...base,
         modules: [
-          createModule('ct12-m1', 1, 12, { emptyPositions: [2, 7, 12] }),
+          createRepeatingModule('ct12-m1', 4, { moduleIndex: 0, emptyPositions: [2] }),
+          createRepeatingModule('ct12-m2', 4, { moduleIndex: 1, emptyPositions: [3] }),
+          createRepeatingModule('ct12-m3', 4, { moduleIndex: 2, emptyPositions: [4] }),
+        ],
+      };
+    case 'CTS12':
+      return {
+        ...base,
+        modules: [
+          createModule('cts12-m1', 1, 12, { emptyPositions: [2, 7, 12] }),
         ],
       };
     case 'CK20':
@@ -258,6 +268,7 @@ const templateOptions = [
   { id: 'CT8', label: 'CT8' },
   { id: 'CT10', label: 'CT10' },
   { id: 'CT12', label: 'CT12' },
+  { id: 'CTS12', label: 'CTS12' },
   { id: 'CK20', label: 'CK20' },
   { id: 'CK30', label: 'CK30' },
   { id: 'CK24', label: 'CK24' },

@@ -39,3 +39,11 @@ test('client lists exclude unknown, empty, conflicting and mixed-client legacy a
   assert.deepEqual(campaignsForClient([{id:'explicit',clientId:'gartner',stationIds:[]}],'GARTNER',kiosks).map(item=>item.id),['explicit']);
   assert.deepEqual(campaignsForClient(campaigns,'',kiosks),[]);
 });
+
+test('static bottom saves one image and paired rotations publish a shared scene plan',()=>{
+ const assetIds=['en-top','fr-top','en-bottom','fr-bottom'];const library=assetIds.map(id=>({id,mimeType:'image/png'}));
+ const layout={id:'stack',zones:[{id:'top',x:0,y:0,width:1,height:.6},{id:'bottom',x:0,y:.6,width:1,height:.4}]};
+ const input={clientId:'SDI',name:'YYZ',layout,mediaType:'image',checkoutEnabled:false,stationIds:['CA8000'],zoneMedia:{top:assetIds.slice(0,2),bottom:assetIds.slice(2)},library,popup:base.popup};
+ const paired=buildCampaignDraft({...input,bottomMode:'synchronized',sceneDurations:[11000,13000]});assert.equal(paired.playback.sceneCount,2);assert.deepEqual(paired.playback.durationsMs,[11000,13000]);assert.deepEqual(paired.playback.rotatingZoneIds,['top','bottom']);
+ const fixed=buildCampaignDraft({...input,bottomMode:'static'});assert.equal(fixed.zones[1].items.length,1);assert.deepEqual(fixed.playback.staticZoneIds,['bottom']);assert.equal(campaignEditorValues({draft:fixed}).bottomMode,'static');
+});

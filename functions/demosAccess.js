@@ -12,7 +12,7 @@ function buildDemoAccess(uid, profile, users, assignments = []) {
   const partner = profile.role === "partner" || profile.partner === true;
   const partnerId = normalizeId(profile.clientId);
   const assigned = new Set(assignments
-      .filter(item => partnerId && normalizeId(item.repId) === partnerId)
+      .filter(item => partnerId && (item.repIds || [item.repId]).some(id => normalizeId(id) === partnerId))
       .map(item => normalizeId(item.clientId)).filter(Boolean));
   const clients = users.filter(user => {
     if (user.uid === uid) return true;
@@ -53,7 +53,7 @@ function createDemosAccessHandler({auth, db}) {
       if (isAdmin || partner) {
         const [accounts, stations] = await Promise.all([
           db.collection("users").select("username", "clientId", "role", "companyName", "name", "regionalPartnerUid", "regionalPartnerId").get(),
-          partner && !isAdmin && normalizeId(profile.clientId) ? db.collection("kioskAccess").where("repId", "==", normalizeId(profile.clientId)).get() : null,
+          partner && !isAdmin && normalizeId(profile.clientId) ? db.collection("kioskAccess").where("repIds", "array-contains", normalizeId(profile.clientId)).get() : null,
         ]);
         users = accounts.docs.map(doc => ({...doc.data(), uid: doc.id}));
         assignments = stations?.docs.map(doc => doc.data()) || [];

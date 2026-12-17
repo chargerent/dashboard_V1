@@ -1,9 +1,10 @@
+import {hasPartner} from '../../functions/locationPartnerShares.mjs';
 // src/utils/helpers.js
 
 import { isCtf7Module } from './ctf7.js';
 import { stationBrand } from './stationBrand.js';
 
-const NEW_KIOSK_TYPES = new Set(['CT3', 'CT4', 'CT8', 'CT12', 'CK24', 'CK48', 'CTF7']);
+const NEW_KIOSK_TYPES = new Set(['CT3', 'CT4', 'CT8', 'CT12', 'CTS12', 'CK24', 'CK48', 'CTF7']);
 const ONLINE_WINDOW_MS = 10 * 60 * 1000;
 const LEGACY_TIMESTAMP_PATTERN = /(\d{2})\/(\d{2})\/(\d{4}) (\d{2}):(\d{2}):(\d{2})/;
 const HAS_TIMEZONE_PATTERN = /(Z|[+-]\d{2}:?\d{2})$/i;
@@ -521,7 +522,8 @@ export const normalizeKioskData = (kiosks) => {
                 account: kiosk.info?.account || '',
                 accountpercent: kiosk.info?.accountpercent || 0,
                 rep: kiosk.info?.rep || '',
-                reppercent: kiosk.info?.reppercent || 0
+                reppercent: kiosk.info?.reppercent || 0,
+                ...(Array.isArray(kiosk.info?.partnerShares) ? {partnerShares: kiosk.info.partnerShares, partnerIds: kiosk.info.partnerIds} : {})
             },
             wifi: {
                 name: kiosk.wifi?.name || defaultWifi.name,
@@ -598,7 +600,7 @@ export const filterStationsForClient = (stations, clientInfo) => {
 
     if (isPartner) {
         const partnerId = clientInfo.clientId?.toLowerCase();
-        return stationList.filter((station) => String(station.info.rep || '').trim().toLowerCase() === partnerId);
+        return stationList.filter((station) => hasPartner(station.info, partnerId));
     }
 
     return stationList.filter((station) => String(station.info.client || '').trim().toLowerCase() === clientId);

@@ -100,7 +100,7 @@ export default function RentalDetailView({ kiosk, period, rentalData, onClose, t
                                                 <span className="font-mono text-gray-800" title={t(guestIdentity.labelKey)}>{guestIdentity.value}</span>
                                                 {!guestIdentity.isPhone && <CardBrandIcon rental={rental} />}
                                             </div>
-                                            <div className="text-gray-500 text-[10px]">{rental.sn}</div>
+                                            <div className="text-gray-500 text-[10px]">{rental.sn || rental.chargerid}</div>
                                         </td>
                                         <td className="px-2 py-2 whitespace-nowrap">
                                             <div className="text-gray-800">{formatDateTime(rental.rentalTime)}</div>

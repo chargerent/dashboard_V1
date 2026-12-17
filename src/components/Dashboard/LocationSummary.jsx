@@ -4,6 +4,7 @@ import { memo, useCallback, useMemo } from 'react';
 import { getKioskInfoAddress, getKioskPowerThreshold, isKioskOnline } from '../../utils/helpers';
 import { aggregateRentalDashboardStats } from '../../utils/rentalDashboardStats';
 import RentalStats from './RentalStats';
+import {visiblePartnerPercent} from '../../../functions/locationPartnerShares.mjs';
 
 // Helper component for progress bars
 const RectangularProgress = memo(function RectangularProgress({ percentage, color, value, label, subLabel }) {
@@ -99,7 +100,6 @@ function LocationSummary({ location, kiosks, _chargerThreshold, clientInfo, rent
         const nowMillis = now.getTime();
         const monthStartMillis = monthStart.getTime();
         const yearStartMillis = yearStart.getTime();
-        const accountClientId = String(clientInfo.clientId || '').toLowerCase();
         const locationRentals = [];
         const mtdRevenueByStation = new Map();
         const ytdRevenueByStation = new Map();
@@ -110,7 +110,7 @@ function LocationSummary({ location, kiosks, _chargerThreshold, clientInfo, rent
             if (!stationIdsInLocation.has(rental.rentalStationid)) return;
             if (!clientInfo.isAdmin) {
                 const belongsToClient = clientInfo.role === 'partner'
-                    ? String(rental.repId || '').toLowerCase() === accountClientId
+                    ? stationIdsInLocation.has(rental.rentalStationid)
                     : rental.clientId === clientInfo.clientId;
                 if (!belongsToClient) return;
             }
@@ -166,18 +166,19 @@ function LocationSummary({ location, kiosks, _chargerThreshold, clientInfo, rent
                 accountCommissionYTD += kioskYtdRevenue * (accountPercent / 100);
             }
 
-            if (kiosk.info.reppercent) {
+            const repPercent = visiblePartnerPercent(kiosk.info, clientInfo);
+            if (repPercent) {
                 if (isLeaseKiosk) {
                     // For lease kiosks, rep commission is based on lease amount, not rental revenue.
-                    const leaseCommission = (Number(kiosk.pricing?.leaseamount) || 0) * (Number(kiosk.info.reppercent) / 100);
+                    const leaseCommission = (Number(kiosk.pricing?.leaseamount) || 0) * (repPercent / 100);
                     // MTD is the monthly lease commission.
                     repCommissionMTD += leaseCommission;
                     // YTD is the monthly commission multiplied by the number of months passed this year.
                     repCommissionYTD += leaseCommission * (now.getMonth() + 1);
                 } else {
                     // For non-lease kiosks, commission is based on rental revenue.
-                    repCommissionMTD += kioskMtdRevenue * (kiosk.info.reppercent / 100);
-                    repCommissionYTD += kioskYtdRevenue * (kiosk.info.reppercent / 100);
+                    repCommissionMTD += kioskMtdRevenue * (repPercent / 100);
+                    repCommissionYTD += kioskYtdRevenue * (repPercent / 100);
                 }
             }
         });
@@ -186,10 +187,7 @@ function LocationSummary({ location, kiosks, _chargerThreshold, clientInfo, rent
 
         // Calculate rep commission specifically from lease revenue
         const repLeaseCommission = leaseKiosks.reduce((sum, k) => {
-            if (clientInfo.isAdmin || clientInfo.username === k.info.rep) {
-                return sum + ((Number(k.pricing?.leaseamount) || 0) * (Number(k.info.reppercent) || 0) / 100);
-            }
-            return sum;
+            return sum + ((Number(k.pricing?.leaseamount) || 0) * visiblePartnerPercent(k.info, clientInfo) / 100);
         }, 0);
 
         return { onlineKiosks, totalChargers, fullChargers, rentedChargers, missingChargers, addressInfo, locationRentals, rentalDashboardTotals: locationRentalDashboardTotals, accountCommissionMTD, repCommissionMTD, accountCommissionYTD, repCommissionYTD, totalLeaseRevenue, currencySymbol, repLeaseCommission };
@@ -231,13 +229,13 @@ function LocationSummary({ location, kiosks, _chargerThreshold, clientInfo, rent
     const showAccountCommission = clientInfo.isAdmin
         ? kiosks.some(k => Number(k.info.accountpercent) > 0)
         : clientInfo.role !== 'partner' && clientInfo.features.client_commission && clientRevShare > 0;
-    const showRepCommission = (clientInfo.features.rep_commission || clientInfo.isAdmin) && kiosks.some(k => k.info.reppercent > 0);
+    const showRepCommission = (clientInfo.features.rep_commission || clientInfo.isAdmin) && kiosks.some(k => visiblePartnerPercent(k.info, clientInfo) > 0);
 
     return (
         <div className="bg-white p-6 rounded-lg shadow-md mb-8">
             <div className="flex items-start justify-between mb-4">
                 <div>
-                    <h2 className="text-2xl font-bold text-gray-800">{location}</h2>
+                    {clientInfo.features.location !== false && <h2 className="text-2xl font-bold text-gray-800">{location}</h2>}
                     {clientInfo.features.address && <p className="text-sm text-gray-500 mt-1">{summary.addressInfo}</p>}
                 </div>
                 <button

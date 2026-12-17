@@ -1,0 +1,13 @@
+import {useState} from 'react';
+
+export default function AccountingInvoiceEmailStatus({invoice, busy, run}) {
+  const delivery = invoice.emailDelivery;
+  const [retrying, setRetrying] = useState(false);
+  const [to, setTo] = useState(delivery?.to || invoice.customerEmail);
+  const [cc, setCc] = useState(delivery?.cc || '');
+  const [confirmed, setConfirmed] = useState(false);
+  if (!delivery) return null;
+  const label = {queued: 'Email queued', retry: 'Email retry scheduled', sent: 'Invoice emailed', failed: 'Email delivery failed', delivery_unknown: 'Email delivery needs review', cancelled: 'Email cancelled'}[delivery.status] || delivery.status;
+  const uncertain = delivery.status === 'delivery_unknown';
+  return <div className="mt-4 rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm"><p className="font-semibold">{label}</p><p className="mt-1 text-gray-600">To: {delivery.to}{delivery.cc ? ` · CC: ${delivery.cc}` : ''}</p>{delivery.sentAt && <p className="mt-1 text-gray-500">Sent {new Date(delivery.sentAt).toLocaleString('en-US', {timeZone: 'America/Phoenix'})} Arizona time</p>}{delivery.lastError && <p className="mt-2 text-red-700">{delivery.lastError}</p>}{['failed', 'delivery_unknown'].includes(delivery.status) && invoice.status !== 'void' && <><button type="button" className="mt-3 rounded-md bg-gray-200 px-3 py-2 font-semibold text-gray-700" disabled={busy} onClick={() => setRetrying(!retrying)}>Review email retry</button>{retrying && <form className="mt-3 space-y-3" onSubmit={async (event) => { event.preventDefault(); if (await run('recurring.retryDelivery', {emailId: invoice.id, to, cc, confirmedNotSent: confirmed})) setRetrying(false); }}><label className="block font-semibold">Billing recipients<input className="mt-1 block w-full rounded-md border px-3 py-2" required value={to} onChange={(e) => setTo(e.target.value)} /></label><label className="block font-semibold">CC recipients<input className="mt-1 block w-full rounded-md border px-3 py-2" value={cc} onChange={(e) => setCc(e.target.value)} /></label>{uncertain && <label className="flex items-start gap-2"><input className="mt-1" type="checkbox" required checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />I checked the solutions@charge.rent sender mailbox and confirmed this invoice was not sent to the selected recipients.</label>}<p className="text-gray-500">The retry uses the existing invoice. Paused leases wait until resumed.</p><button className="rounded-md bg-blue-600 px-4 py-2 font-semibold text-white disabled:opacity-40" disabled={busy || uncertain && !confirmed}>Queue email retry</button></form>}</>}</div>;
+}

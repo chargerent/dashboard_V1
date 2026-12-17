@@ -31,11 +31,7 @@ service cloud.firestore {
 
     function canReadKioskData(data) {
       return isAdmin() || (hasClientScope() && data.info is map && (
-        (isPartner() && data.info.rep in [
-          request.auth.token.clientId,
-          request.auth.token.clientId.lower(),
-          request.auth.token.clientId.upper()
-        ]) ||
+        (isPartner() && canReadKioskAccess(get(/databases/$(database)/documents/kioskAccess/$(data.stationid.upper())).data)) ||
         (!isPartner() && data.info.client in [
           request.auth.token.clientId,
           request.auth.token.clientId.lower(),
@@ -46,11 +42,11 @@ service cloud.firestore {
 
     function canReadKioskAccess(data) {
       return isAdmin() || (hasClientScope() && data is map && (
-        (isPartner() && data.repId in [
+        (isPartner() && data.get('repIds', [data.get('repId', '')]).hasAny([
           request.auth.token.clientId,
           request.auth.token.clientId.lower(),
           request.auth.token.clientId.upper()
-        ]) ||
+        ])) ||
         (!isPartner() && data.clientId in [
           request.auth.token.clientId,
           request.auth.token.clientId.lower(),
@@ -176,10 +172,15 @@ service cloud.firestore {
     // assuming that a kiosk document ID is the same as its station ID.
     match /kioskClientAssignments/{docId} { allow read, write: if false; }
     match /clientStationSettings/{clientId} { allow read, write: if false; }
+    // QR presentation settings are read/saved only through the Chargerent-only
+    // API. The guest API projects presentation and pricing, never these records.
+    match /qrCheckoutProfiles/{profileId} { allow read, write: if false; }
 
     match /kioskAccess/{stationId} {
-      allow read, write: if false;
+      allow read: if request.auth != null && canReadKioskAccess(resource.data);
+      allow write: if false;
     }
+    match /locationPartnerShares/{locationId} { allow read, write: if false; }
 
     match /rentals/{docId} {
       allow read: if request.auth != null && (
@@ -327,6 +328,8 @@ service cloud.firestore {
         collection != 'dashboardMfaPrivate' &&
         collection != 'kioskClientAssignments' &&
         collection != 'clientStationSettings' &&
+        collection != 'locationPartnerShares' &&
+        collection != 'qrCheckoutProfiles' &&
         collection != 'chargeDropsAgreements' &&
         collection != 'chargeDropsAgreementChallenges' &&
         collection != 'chargeDropsPartnerNotifications' &&

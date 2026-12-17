@@ -158,6 +158,7 @@ function LoginPage({ onLogin, mfa, onCancel }) {
               {loading ? t("signing_in") : t("sign_in")}
             </button>
           </div>
+          <a href="/portal/partner-password.html" className="block text-center text-sm font-medium text-blue-700 hover:underline">Forgot password or need a new setup link?</a>
         </form>}
       </div>
     </div>

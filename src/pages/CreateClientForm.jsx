@@ -53,6 +53,8 @@ const CreateClientForm = ({ clients, onCreate, onCancel, t, featuresList, comman
     contact: { name: '', email: '' },
     features: {
       ...Object.fromEntries(featuresList.map(k => [k, false])),
+      location: true,
+      place: true,
       defaultlanguage: 'en',
       lease_revenue: false,
       rental_counts: false,

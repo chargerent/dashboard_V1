@@ -383,3 +383,17 @@ test("payout onboarding remains locked until Ocharge countersigns", async () => 
   );
   assert.equal(calls.length, 0);
 });
+
+test("both US agreement flows route verified Stripe updates to the regional partner service", async () => {
+  const routed = [];
+  const service = createChargeDropsStripeConnect({
+    db: fakeDb(), admin: fakeAdmin(), getStripeClient: () => ({stripe: {}, mode: "test"}),
+    syncRegionalPartnerAccount: async (account) => {routed.push(account); return {ready: true};},
+  });
+  for (const flow of ["us_existing_agreement_v1", "us_new_agreement_v1"]) {
+    const account = {id: "acct_regional123", metadata: {chargerent_flow: flow, chargerent_uid: "regional-uid", chargerent_client_id: "MSC"}};
+    assert.deepEqual(await service.syncAccountUpdate(account), {ready: true});
+    assert.equal(routed.at(-1), account);
+  }
+  assert.equal(routed.length, 2);
+});

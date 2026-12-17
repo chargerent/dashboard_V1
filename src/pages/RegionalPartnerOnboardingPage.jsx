@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useMemo, useState} from 'react';
 import {ArrowTopRightOnSquareIcon, CheckCircleIcon, LockClosedIcon} from '@heroicons/react/24/outline';
 import {callFunctionPublic} from '../utils/callableRequest.js';
+import UsPartnerOnboardingPage from './UsPartnerOnboardingPage.jsx';
 
 const EMPTY_PROFILE = {
   legalName: '', businessAddress: '', city: '', postalCode: '', telephone: '',
@@ -134,6 +135,7 @@ export default function RegionalPartnerOnboardingPage({token, previewMode = fals
   };
 
   if (loading) return <div className="flex min-h-screen items-center justify-center bg-slate-100 text-slate-600">Opening your secure invitation…</div>;
+  if (['us_existing_agreement_v1', 'us_new_agreement_v1'].includes(status?.flow)) return <UsPartnerOnboardingPage token={token} initialStatus={status} />;
 
   return (
     <div className="min-h-screen bg-slate-100">

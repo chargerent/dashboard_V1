@@ -5,6 +5,14 @@ import {pricingStructureExample} from '../src/utils/kioskPricingExamples.js';
 import {calculateRateArray} from '../src/utils/kioskPricing.js';
 const {returnCharge} = createRequire(import.meta.url)('../functions/ctf7Rental.js');
 const pricing = {authamount: 2, dailyprice: 5, buyprice: 30, leaseamount: 100, initialperiod: 3, overdue: 4, taxrate: 7, symbol: '$', currency: 'US'};
+test('hourly dashboard examples and billing use the same tiers and explain the independent mobile hold',()=>{
+ const p={...pricing,text:'PURCHASE - HOURLY',hourlyprice:3,buyprice:35,authamount:1,taxrate:0};
+ const example=pricingStructureExample(p,p.text,{gatewayoptions:'FULLPRICE'},{authorizationSource:'dashboard_authamount'});
+ assert.deepEqual(example.returns.map(r=>r.total),[3,6,35]);
+ assert.match(example.paymentHelp,/\$1\.00 temporary card hold/);
+ const snapshot={...p,rate:calculateRateArray(p)};
+ for(const r of example.returns)assert.equal(r.total,returnCharge(snapshot,r.hours*3600000).totalCharged);
+});
 const expected = {
   'PURCHASE - SIMPLE DAILY': [5.35, 10.7, 16.05],
   'PURCHASE - MIXED DAILY': [2.14, 5.35, 10.7],

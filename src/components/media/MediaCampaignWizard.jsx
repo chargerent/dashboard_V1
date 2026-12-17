@@ -1,3 +1,6 @@
+import {useMediaAssetUrl} from '../../integrated-media/mediaAssetUrl.js';
+import SynchronizedMediaPreview from '../../integrated-media/SynchronizedMediaPreview.jsx';
+import {mediaSequence} from '../../integrated-media/mediaSequence.js';
 import StationBrandBackground from '../../integrated-media/StationBrandBackground.jsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -18,7 +21,6 @@ import {
   isIntegratedKiosk,
   normalizePhoneDevice,
 } from '../../utils/phoneControl.js';
-import { useMediaAssetUrl } from '../../integrated-media/mediaAssetUrl.js';
 import { mediaAccessProblem, mediaFetch, mediaHeaders, mediaUrl } from '../../integrated-media/mediaApi.js';
 import './media-campaign-wizard.css';
 import {buildCampaignDraft, campaignClientId, campaignEditorValues, campaignReplacementAssignments} from '../../utils/mediaCampaign.js';
@@ -44,6 +46,10 @@ const LAYOUTS = [
     { id: 'bottom', label: 'Instructions · 1080 × 384', x: 0, y: 0.8, width: 1, height: 0.2 },
   ] },
 ];
+
+function campaignFingerprint(value, zones) {
+  return JSON.stringify({name:value.name,layout:value.layout,mediaType:value.mediaType,checkoutEnabled:value.checkoutEnabled,stationIds:value.stationIds,zoneMedia:value.zoneMedia,bottomMode:value.bottomMode,sceneDurations:value.sceneDurations,geometry:zones.map(({id,type,x,y,width,height})=>({id,type:type||'playlist',x,y,width,height}))});
+}
 
 function isVideo(asset) {
   return String(asset?.mimeType || '').startsWith('video/');
@@ -83,6 +89,7 @@ function MediaThumb({ asset, className = '' }) {
 
 function PreviewZone({
   zone,
+  content,
   assets,
   mediaType,
   editing,
@@ -92,13 +99,14 @@ function PreviewZone({
   onRemove,
 }) {
   const first = assets[0];
-  const previewUrl = useMediaAssetUrl(first);
+  const previewUrl=useMediaAssetUrl(first);
+
   const [dragging, setDragging] = useState(false);
   const style = {
-    left: `${zone.x * 100}%`,
-    top: `${zone.y * 100}%`,
-    width: `${zone.width * 100}%`,
-    height: `${zone.height * 100}%`,
+    left: 0,
+    top: 0,
+    width: '100%',
+    height: '100%',
   };
 
   const acceptDrop = (event) => {
@@ -119,9 +127,7 @@ function PreviewZone({
       onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false); }}
       onDrop={(event) => editing && acceptDrop(event)}
     >
-      {first && previewUrl && (isVideo(first)
-        ? <video src={previewUrl} muted autoPlay loop playsInline />
-        : <img src={previewUrl} alt={first.name} />)}
+      {content || (first&&previewUrl&&(isVideo(first)?<video src={previewUrl} muted playsInline preload="metadata"/>:<img src={previewUrl} alt={first.name}/>))}
       {zone.type === 'text' && <div className="cmw-preview-text" style={{background:zone.background,whiteSpace:'pre-wrap'}}>{zone.text}</div>}
       {!first && zone.type !== 'text' && (
         <div className="cmw-preview-empty">
@@ -143,8 +149,13 @@ function PreviewZone({
   );
 }
 
-function CampaignPreview({ campaignName, layout, orientation, mediaType, ownerBrand, zoneMedia, library, editing, upload, onDropAsset, onUpload, onRemove }) {
+function CampaignPreview({ campaignName, layout, orientation, mediaType, ownerBrand, zoneMedia, library, sceneDurations, bottomMode, editing, upload, onDropAsset, onUpload, onRemove }) {
   const assets = useMemo(() => Object.fromEntries(library.map((asset) => [asset.id, asset])), [library]);
+  const previewZones=useMemo(()=>layout.zones.map(z=>({...z,type:z.type||'playlist',items:(z.id==='bottom'&&bottomMode==='static'?(zoneMedia[z.id]||[]).slice(0,1):(zoneMedia[z.id]||[])).map((assetId,i)=>({assetId,durationMs:sceneDurations?.[i]||10000,rotation:0,fit:'cover'}))})),[layout,zoneMedia,bottomMode,sceneDurations]);
+  let complete=previewZones.every(z=>z.type==='text'||z.items.length);
+  try {mediaSequence(previewZones,assets);} catch {complete=false;}
+  if(bottomMode==='synchronized'&&layout.zones.some(z=>z.id==='bottom')&&zoneMedia.top?.length!==zoneMedia.bottom?.length)complete=false;
+  const renderZone=(zone,content)=><PreviewZone zone={zone} content={content} assets={(zone.id==='bottom'&&bottomMode==='static'?(zoneMedia[zone.id]||[]).slice(0,1):(zoneMedia[zone.id]||[])).map(id=>assets[id]).filter(Boolean)} mediaType={mediaType} editing={editing} uploading={upload?.zoneId===zone.id?upload:null} onDropAsset={onDropAsset} onUpload={onUpload} onRemove={onRemove}/>;
   return (
     <aside className="cmw-preview-panel" aria-label="Live campaign preview">
       <div className="cmw-preview-heading">
@@ -156,19 +167,7 @@ function CampaignPreview({ campaignName, layout, orientation, mediaType, ownerBr
       </div>
       <div className="cmw-screen-shell">
         <div className="cmw-screen" data-campaign-preview="true" style={{aspectRatio: orientation === 'landscape' ? '16 / 9' : '9 / 16'}}>
-          {mediaType === 'brand' ? <StationBrandBackground brand={ownerBrand}/> : layout.zones.map((zone) => (
-            <PreviewZone
-              key={zone.id}
-              zone={zone}
-              assets={(zoneMedia[zone.id] || []).map((id) => assets[id]).filter(Boolean)}
-              mediaType={mediaType}
-              editing={editing}
-              uploading={upload?.zoneId === zone.id ? upload : null}
-              onDropAsset={onDropAsset}
-              onUpload={onUpload}
-              onRemove={onRemove}
-            />
-          ))}
+          {mediaType === 'brand' ? <StationBrandBackground brand={ownerBrand}/> : complete?<SynchronizedMediaPreview zones={previewZones} assets={assets} renderZone={renderZone}/>:layout.zones.map(zone=><div key={zone.id} style={{position:'absolute',left:`${zone.x*100}%`,top:`${zone.y*100}%`,width:`${zone.width*100}%`,height:`${zone.height*100}%`}}>{renderZone(zone,null)}</div>)}
         </div>
         <div className="cmw-screen-base"><i /><i /><i /></div>
       </div>
@@ -188,7 +187,7 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
   const [editingId, setEditingId] = useState(initialCampaign?.id || '');
   const [editVersion, setEditVersion] = useState(initialCampaign?.editVersion || 0);
   const [layoutOverride, setLayoutOverride] = useState(() => baseDraft.zones?.length && baseDraft.stationBrandBackground !== true ? {id: initial.layout, label: 'Existing layout', zones: baseDraft.zones} : null);
-  const [savedFingerprint, setSavedFingerprint] = useState(() => JSON.stringify(initial));
+  const [savedFingerprint, setSavedFingerprint] = useState(() => campaignFingerprint(initial,baseDraft.zones?.length&&baseDraft.stationBrandBackground!==true?baseDraft.zones:(LAYOUTS.find(l=>l.id===initial.layout)||LAYOUTS[0]).zones));
   const [reviewing, setReviewing] = useState(false);
   const [now] = useState(() => Number(referenceTime || Date.now()));
   const [step, setStep] = useState(0);
@@ -197,6 +196,8 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
   const checkoutEnabled = initial.checkoutEnabled;
   const [mediaType, setMediaType] = useState(initial.mediaType);
   const [zoneMedia, setZoneMedia] = useState(initial.zoneMedia);
+  const [bottomMode,setBottomMode]=useState(initial.bottomMode);
+  const [sceneDurations,setSceneDurations]=useState(initial.sceneDurations);
   const [library, setLibrary] = useState([]);
   const [devices, setDevices] = useState([]);
   const [selectedKiosks, setSelectedKiosks] = useState(initial.stationIds);
@@ -211,7 +212,7 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
   const fileInput = useRef(null);
   const uploadZone = useRef('main');
   const layout = useMemo(() => layoutOverride || LAYOUTS.find((item) => item.id === layoutId) || LAYOUTS[0], [layoutId, layoutOverride]);
-  const fingerprint = JSON.stringify({name:campaignName,layout:layoutId,mediaType,checkoutEnabled,stationIds:selectedKiosks,zoneMedia});
+  const fingerprint = campaignFingerprint({name:campaignName,layout:layoutId,mediaType,checkoutEnabled,stationIds:selectedKiosks,zoneMedia,bottomMode,sceneDurations},layout.zones);
   const dirty = fingerprint !== savedFingerprint;
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => {
@@ -250,7 +251,7 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
     setPublished(null);
     setDeliveryByStation({});
     setDeliveryError('');
-  }, [campaignName, layoutId, checkoutEnabled, mediaType, zoneMedia, selectedKiosks]);
+  }, [campaignName, layoutId, checkoutEnabled, mediaType, zoneMedia, selectedKiosks,bottomMode,sceneDurations]);
 
   useEffect(() => {
     if (!published?.id) return undefined;
@@ -280,16 +281,21 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
       .sort((left, right) => left.stationId.localeCompare(right.stationId));
   }, [clientId, devices, kiosks]);
   const filteredLibrary = useMemo(() => library.filter((asset) => (
-    (mediaType === 'video') === isVideo(asset)
+    (mediaType === 'video' || !isVideo(asset))
     && (!query.trim() || asset.name.toLowerCase().includes(query.trim().toLowerCase()))
   )), [library, mediaType, query]);
   const missingZones = useMemo(() => mediaType === 'brand' ? [] : layout.zones.filter((zone) => zone.type !== 'text' && !(zoneMedia[zone.id] || []).length), [layout, zoneMedia, mediaType]);
+  const sceneCount=Math.max(1,...Object.values(zoneMedia).map(ids=>ids.length));
+  let sequenceError='';
+  try {const zones=layout.zones.map(z=>({...z,type:z.type||'playlist',items:(z.id==='bottom'&&bottomMode==='static'?(zoneMedia[z.id]||[]).slice(0,1):(zoneMedia[z.id]||[])).map(assetId=>({assetId}))}));mediaSequence(zones,library);if(bottomMode==='synchronized'&&layout.zones.some(z=>z.id==='bottom')&&(zoneMedia.bottom?.length||0)!==(zoneMedia.top?.length||0))sequenceError='Add one bottom image for each top slide, in the same order.';}catch(error){sequenceError=error.message;}
+  const needsSynchronizedApp=layout.zones.filter(z=>!(z.id==='bottom'&&bottomMode==='static')&&(zoneMedia[z.id]||[]).length>1).length>1;
+  const synchronizedAppsReady=!needsSynchronizedApp||kioskDetails.filter(d=>selectedKiosks.includes(d.stationId)).every(d=>d.inventory?.media?.supportsSynchronizedMedia===true);
   const canContinue = [
     campaignName.trim().length >= 2,
     Boolean(layoutId),
     Boolean(mediaType),
-    missingZones.length === 0,
-    selectedKiosks.length > 0 && selectedKiosks.every(id => kioskDetails.some(device => device.stationId === id)) && (mediaType !== 'brand' || kioskDetails.filter(device=>selectedKiosks.includes(device.stationId)).every(device=>device.inventory?.media?.supportsStationBackground === true)),
+    missingZones.length === 0 && !sequenceError,
+    synchronizedAppsReady && selectedKiosks.length > 0 && selectedKiosks.every(id => kioskDetails.some(device => device.stationId === id)) && (mediaType !== 'brand' || kioskDetails.filter(device=>selectedKiosks.includes(device.stationId)).every(device=>device.inventory?.media?.supportsStationBackground === true)),
   ][step];
   const deliverySummary = useMemo(() => {
     const values = Object.values(deliveryByStation);
@@ -298,12 +304,12 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
 
   const addAsset = useCallback((zoneId, assetId) => {
     const asset = library.find((item) => item.id === assetId);
-    if (!asset || (mediaType === 'video') !== isVideo(asset)) return;
+    if (!asset || (mediaType !== 'video' && isVideo(asset)) || (zoneId==='bottom'&&bottomMode==='static'&&isVideo(asset))) return;
     setZoneMedia((current) => ({
       ...current,
-      [zoneId]: [...new Set([...(current[zoneId] || []), assetId])],
+      [zoneId]: zoneId==='bottom'&&bottomMode==='static'?[assetId]:[...new Set([...(current[zoneId] || []), assetId])],
     }));
-  }, [library, mediaType]);
+  }, [library, mediaType,bottomMode]);
 
   const removeAsset = useCallback((zoneId, assetId) => {
     setZoneMedia((current) => ({
@@ -326,7 +332,7 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
 
   const uploadOne = async (zoneId, file) => {
     const video = file.type.startsWith('video/') || /\.(mp4|mov)$/i.test(file.name);
-    if ((mediaType === 'video') !== video) throw new Error(`This campaign accepts ${mediaType === 'video' ? 'videos' : 'images'} only.`);
+    if (video&&(mediaType!=='video'||zoneId==='bottom'&&bottomMode==='static')) throw new Error('Use an image for a static bottom section.');
     const inferred = video ? (file.type === 'video/quicktime' || /\.mov$/i.test(file.name) ? 'video/quicktime' : 'video/mp4') : file.type;
     const limit = video ? 2 * 1024 ** 3 : 100 * 1024 ** 2;
     if (!file.size || file.size > limit) throw new Error(`${file.name} exceeds the ${video ? '2 GB' : '100 MB'} limit.`);
@@ -351,13 +357,14 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
     const asset = video ? await waitForVideo(result.job?.id) : result.asset;
     if (!asset?.id) throw new Error('The media service did not return the uploaded file.');
     setLibrary((current) => [asset, ...current.filter((item) => item.id !== asset.id)]);
-    setZoneMedia((current) => ({ ...current, [zoneId]: [...new Set([...(current[zoneId] || []), asset.id])] }));
+    setZoneMedia((current) => ({ ...current, [zoneId]: zoneId==='bottom'&&bottomMode==='static'?[asset.id]:[...new Set([...(current[zoneId] || []), asset.id])] }));
   };
 
   const uploadFiles = async (zoneId, files) => {
     const items = [...(files || [])];
     if (!items.length) {
       uploadZone.current = zoneId;
+      if(fileInput.current)fileInput.current.accept=mediaType==='video'&&!(zoneId==='bottom'&&bottomMode==='static')?'image/jpeg,image/png,image/webp,video/mp4,video/quicktime,.mp4,.mov,.jpg,.jpeg,.png,.webp':'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp';
       fileInput.current?.click();
       return;
     }
@@ -373,10 +380,10 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
   };
 
   const replacements = campaignReplacementAssignments(campaigns, selectedKiosks, editingId);
-  const canSaveDraft = campaignName.trim().length >= 2 && missingZones.length === 0 && !upload;
+  const canSaveDraft = campaignName.trim().length >= 2 && missingZones.length === 0 && !sequenceError && !upload;
   const persist = async (publishNow = false) => {
     if (publishing || !canSaveDraft || (publishNow && (!canContinue || previewMode))) return;
-    const draft = buildCampaignDraft({clientId,id:editingId,expectedVersion:editVersion,name:campaignName,layout,mediaType,checkoutEnabled,stationIds:selectedKiosks,zoneMedia,library,baseDraft,popup:DEFAULT_POPUP});
+    const draft = buildCampaignDraft({clientId,id:editingId,expectedVersion:editVersion,name:campaignName,layout,mediaType,checkoutEnabled,stationIds:selectedKiosks,zoneMedia,library,baseDraft,popup:DEFAULT_POPUP,bottomMode,sceneDurations});
     setPublishing(true);
     try {
       const result = await api(publishNow ? '/campaigns/publish' : '/campaigns/draft', {
@@ -408,7 +415,7 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
     <div className="cmw-step-body" key="layout">
       <span className="cmw-kicker">STEP 2 OF 5</span>
       <h3>Choose the screen layout</h3>
-      <p>Use the full page, or reserve the lower 20% for clear customer instructions.</p>
+      <p>Use the full page, or split artwork and instructions into two sections.</p>
       <p className="rounded-xl bg-cyan-50 p-3 text-sm text-cyan-900">Checkout visibility and Touch / no touch are managed in Client profiles → Chargerent app.</p>
       <div className="cmw-layout-grid">
         {LAYOUTS.map(({ id, label, description, icon: LayoutIcon }) => (
@@ -424,6 +431,7 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
           </button>
         ))}
       </div>
+      {layoutId==='stack'&&layout.zones.length===2&&<label className="block text-sm font-semibold">Top section height · {Math.round(layout.zones[0].height*100)}%<input aria-label="Top section height percent" type="range" min={20} max={80} step={1} value={Math.round(layout.zones[0].height*100)} onChange={e=>{const height=Number(e.target.value)/100;setLayoutOverride({...layout,zones:layout.zones.map(z=>z.id==='top'?{...z,height}:{...z,y:height,height:1-height})});}}/><span className="block text-xs text-slate-500">YYZ artwork uses 60% top and 40% bottom.</span></label>}
     </div>,
     <div className="cmw-step-body" key="type">
       <span className="cmw-kicker">STEP 3 OF 5</span>
@@ -448,7 +456,10 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
     <div className="cmw-step-body cmw-media-step" key="media">
       <span className="cmw-kicker">STEP 4 OF 5</span>
       <h3>Add media to every section</h3>
-      <p>Drag a file from the library onto the preview. Drop more than one file into a section to create a playlist.</p>
+      <p>All rotating sections switch together. Add artwork in matching slide order.</p>
+      {layout.zones.some(z=>z.id==='bottom')&&<label className="block text-sm font-semibold">Bottom artwork<select aria-label="Bottom artwork behavior" value={bottomMode} onChange={e=>setBottomMode(e.target.value)}><option value="synchronized">Rotate with the top · matching slides</option><option value="static">Keep one image static</option></select></label>}
+      {sequenceError&&<p role="alert" className="cmw-inline-note">{sequenceError}</p>}
+      <div aria-label="Synchronized slide order">{Array.from({length:sceneCount},(_,i)=><div key={i} className="cmw-sequence-row"><strong>Slide {i+1}</strong>{layout.zones.filter(z=>z.type!=='text').map(z=><span key={z.id}>{z.label||z.id}: {library.find(a=>a.id===zoneMedia[z.id]?.[z.id==='bottom'&&bottomMode==='static'?0:i])?.name||'Add artwork'}</span>)}<label>Seconds (image slides)<input aria-label={`Slide ${i+1} duration seconds`} type="number" min={1} max={3600} value={(sceneDurations[i]||10000)/1000} onChange={e=>setSceneDurations(previous=>{const next=[...previous];next[i]=Math.max(1000,Math.min(3600000,Number(e.target.value)*1000));return next;})}/></label><button type="button" disabled={i===0||Boolean(sequenceError)} onClick={()=>{setZoneMedia(previous=>Object.fromEntries(Object.entries(previous).map(([id,items])=>{if(items.length===1)return [id,items];const next=[...items];[next[i-1],next[i]]=[next[i],next[i-1]];return [id,next];})));setSceneDurations(previous=>{const next=Array.from({length:sceneCount},(_,n)=>previous[n]||10000);[next[i-1],next[i]]=[next[i],next[i-1]];return next;});}}>Move pair up</button></div>)}</div>
       <input className="cmw-library-search" aria-label="Search media library" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={`Search ${mediaType === 'video' ? 'videos' : 'images'}…`} />
       <div className="cmw-library-list">
         {filteredLibrary.map((asset) => (
@@ -471,6 +482,7 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
       {missingZones.length > 0 && <p className="cmw-inline-note">Fill {missingZones.length} remaining section{missingZones.length === 1 ? '' : 's'} in the preview to continue.</p>}
     </div>,
     <div className="cmw-step-body" key="kiosks">
+      {!synchronizedAppsReady&&<p role="alert" className="cmw-inline-note">Update the selected kiosk apps before publishing synchronized rotating sections.</p>}
       {mediaType === 'brand' && selectedKiosks.some(id=>kioskDetails.find(device=>device.stationId===id)?.inventory?.media?.supportsStationBackground !== true) && <p role="status" className="cmw-inline-note">Update the selected station apps to enable automatic owner backgrounds before publishing.</p>}
       <span className="cmw-kicker">STEP 5 OF 5</span>
       <h3>Pick the kiosks</h3>
@@ -562,6 +574,8 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
           ownerBrand={kioskDetails.find(device=>selectedKiosks.includes(device.stationId))?.kiosk?.stationBrand || 'chargerent'}
           zoneMedia={zoneMedia}
           library={library}
+          sceneDurations={sceneDurations}
+          bottomMode={bottomMode}
           editing={step === 3}
           upload={upload}
           onDropAsset={addAsset}

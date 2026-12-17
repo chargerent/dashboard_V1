@@ -115,7 +115,12 @@ function createFakeInboundEmailStore() {
   let pendingTransaction = Promise.resolve();
   const db = {
     collection(name) {
-      if (name === "supportInboundEmailReceipts") return {doc: (id) => reference("receipt", id)};
+      if (name === "supportInboundEmailReceipts") {
+        return {doc: (id) => {
+          const ref = reference("receipt", id);
+          return {...ref, get: async () => read(ref)};
+        }};
+      }
       assert.equal(name, "supportTickets");
       return {
         doc(ticketId) {
@@ -263,9 +268,12 @@ test("email intake distinguishes refunds, sales, partnerships, and promotions in
     ["New vending operator", "I’m starting a power bank rental business and need an eight-slot station.", "partnership"],
     ["Venue sales for your business", "We run an outreach system and can do lead generation for you on a commission-only basis.", null],
     ["Call for sponsors", "Sponsor our next conference.", null],
-    ["Contact request", "Please let me know who I should talk to.", "general"],
+    ["Invitation to Visit Our Team at IAAPA Expo – Booth W2277", "Visit us at our booth to see our new charging stations.", null],
+    ["Contact request", "Please let me know who I should talk to.", null, "no-qualifying-inquiry"],
+    ["Car rental refund", "My car rental was returned and I still haven't received my deposit.", null, "no-qualifying-inquiry"],
+    ["Hello Chargerent", "We offer event services and can share our brochure.", null, "no-qualifying-inquiry"],
   ];
-  for (const [index, [subject, body, expected]] of examples.entries()) {
+  for (const [index, [subject, body, expected, reason = "unsolicited-promotion"]] of examples.entries()) {
     const result = await service.importInboundEmail({
       messageId: `gmail-example-${index}`,
       inboundMailbox: "solutions@charge.rent",
@@ -273,9 +281,9 @@ test("email intake distinguishes refunds, sales, partnerships, and promotions in
       from: "customer@example.com", subject, body,
     });
     if (expected) assert.equal(store.tickets.get(result.ticketId).category, expected);
-    else assert.equal(result.reason, "unsolicited-promotion");
+    else assert.equal(result.reason, reason);
   }
-  assert.equal(store.tickets.size, 5);
+  assert.equal(store.tickets.size, 4);
 });
 
 test("two mailbox copies of the same original email write one ticket and message", async () => {
@@ -312,6 +320,13 @@ test("a fresh inquiry does not reopen a same-sender case, and a referenced reply
   assert.equal((await service.importInboundEmail(reply)).ticketId, "web-case");
   assert.equal((await service.importInboundEmail({...reply, messageId: "gmail-reply-copy", threadId: "other-thread"})).duplicate, true);
   assert.equal(store.tickets.get("web-case").source, "website");
+  assert.equal(store.messages.size, 1);
+
+  const unmatched = await service.importInboundEmail({
+    ...reply, rfcMessageId: "<other@example.com>", messageId: "gmail-unrelated-reply", threadId: "different-thread",
+    subject: "Re: Our conference", body: "Would you come to our conference?",
+  });
+  assert.equal(unmatched.reason, "no-qualifying-inquiry");
   assert.equal(store.messages.size, 1);
 
   const result = await service.importInboundEmail({
@@ -546,9 +561,11 @@ test("ticket updates accept only supported workflow fields", () => {
     status: "in_progress",
     priority: "high",
     assignedTo: "george",
+    assignedToUid: "",
     unread: false,
   });
   assert.throws(() => normalizeTicketChanges({status: "deleted"}), /Unsupported ticket status/);
+  assert.throws(() => normalizeTicketChanges({category: "general"}), /Unsupported ticket category/);
   assert.throws(() => normalizeTicketChanges({customer: {email: "changed@example.com"}}), /No supported ticket changes/);
 });
 

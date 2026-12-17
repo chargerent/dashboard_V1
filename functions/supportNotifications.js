@@ -1,6 +1,8 @@
 /* eslint-env node */
 
 const crypto = require("node:crypto");
+const {createSupportCaseAttention, caseEvent, needsAttention, isOwner, validTicketId} = require("./supportCaseAttention");
+const {createSupportCaseEscalation} = require("./supportCaseEscalation");
 const {
   memberCanReceiveSupportNumber,
   normalizeE164,
@@ -76,12 +78,16 @@ function createSupportNotificationService({
   db,
   admin,
   listRoutingStaff,
+  sendEscalation = createSupportCaseEscalation({admin}),
   clock = () => new Date(),
 }) {
   if (!db || !admin || typeof listRoutingStaff !== "function") {
     throw new Error("Support notification dependencies are required.");
   }
   const serverTimestamp = () => admin.firestore.FieldValue.serverTimestamp();
+  const attention = createSupportCaseAttention({db, admin, listRoutingStaff,
+    eligibleRecipients: eligibleNotificationRecipients, clock, sendEscalation,
+    sendAlert: deliver, sendBadge});
 
   async function registerDevice(data = {}, authState = {}) {
     const userUid = cleanText(authState.uid, 160);
@@ -117,7 +123,7 @@ function createSupportNotificationService({
     return ticketCallSupportNumbers(snapshot.data() || {})[0] || "";
   }
 
-  async function updateUnreadState(userUid, type, resourceId, markUnread) {
+  async function updateUnreadState(userUid, type, resourceId, markUnread, ticketId = resourceId) {
     const notificationId = hashedDocumentId(userUid, type, resourceId);
     const notificationRef = db.collection(NOTIFICATION_COLLECTION).doc(notificationId);
     const stateRef = db.collection(STATE_COLLECTION).doc(userUid);
@@ -136,6 +142,7 @@ function createSupportNotificationService({
         userUid,
         type,
         resourceId,
+        ticketId,
         unread: markUnread,
         updatedAt: serverTimestamp(),
         updatedAtIso: nowIso,
@@ -181,8 +188,11 @@ function createSupportNotificationService({
         ticketId: event.ticketId,
       },
       apns: {
-        headers: {"apns-priority": "10", "apns-push-type": "alert"},
-        payload: {aps: {badge: unreadCount, sound: "default", category: "SUPPORT_ATTENTION"}},
+        headers: {"apns-priority": "10", "apns-push-type": "alert",
+          "apns-collapse-id": hashedDocumentId(event.ticketId)},
+        payload: {aps: {badge: unreadCount, sound: "default", category: "SUPPORT_ATTENTION",
+          "thread-id": event.ticketId,
+          "interruption-level": event.type === "case" ? "active" : "time-sensitive"}},
       },
     });
     const invalidDeviceIds = [];
@@ -201,6 +211,26 @@ function createSupportNotificationService({
     return {sent: response.successCount, failed: response.failureCount};
   }
 
+  async function deliver(event, recipients) {
+    const devices = await enabledDevicesFor(recipients.map(member => member.userUid));
+    const deliveries = await Promise.all(recipients.map(async member => {
+      const counts = await attention.counts(member);
+      return sendToUserDevices(member.userUid, devices, event, counts.total);
+    }));
+    return {sent: deliveries.reduce((n, row) => n + row.sent, 0),
+      failed: deliveries.reduce((n, row) => n + row.failed, 0)};
+  }
+
+  async function sendBadge(member, counts) {
+    const devices = await enabledDevicesFor([member.userUid]);
+    if (!devices.length) return;
+    await admin.messaging().sendEachForMulticast({tokens: devices.map(device => device.token),
+      data: {badgeOnly: "true"},
+      apns: {headers: {"apns-priority": "5", "apns-push-type": "alert"},
+        payload: {aps: {badge: counts.total}}},
+    }).catch(() => console.error("Unable to update support badges"));
+  }
+
   async function notify(data = {}) {
     const type = normalizeNotificationType(data.type);
     const resourceId = cleanText(data.resourceId, 200);
@@ -208,7 +238,14 @@ function createSupportNotificationService({
     if (!resourceId || resourceId.includes("/")) throw new Error("The notification resource is invalid.");
     const supportNumber = await supportNumberFor(ticketId, data.supportNumber);
     const staff = await listRoutingStaff();
-    const recipients = eligibleNotificationRecipients(
+    const ticketSnapshot = await db.collection("supportTickets").doc(validTicketId(ticketId)).get();
+    const ticket = ticketSnapshot.exists ? ticketSnapshot.data() : null;
+    if (!ticket || !["new", "in_progress"].includes(ticket.status) ||
+        !needsAttention(ticket) && ticket.status !== "new") return {ok: true, recipients: 0, sent: 0, failed: 0};
+    await attention.sync(ticketId);
+    const recipients = attention.recipientsFor(ticket, staff);
+    /* Notification scope also follows the stored case, so an event cannot broaden access. */
+    const eventRecipients = eligibleNotificationRecipients(
         staff,
         supportNumber,
         safeSupportNumber(data.fallbackNumber),
@@ -221,35 +258,73 @@ function createSupportNotificationService({
       title: cleanText(data.title, 120) || "Chargerent Support",
       body: cleanText(data.body, 300) || "New support activity is waiting.",
     };
-    const states = await Promise.all(recipients.map(async (member) => ({
+    const states = await Promise.all(recipients.filter(member => eventRecipients.some(row => row.userUid === member.userUid)).map(async (member) => ({
       userUid: member.userUid,
-      ...(await updateUnreadState(member.userUid, type, resourceId, true)),
+      ...(await updateUnreadState(member.userUid, type, resourceId, true, ticketId)),
     })));
     const changedStates = states.filter((state) => state.changed);
-    const devices = await enabledDevicesFor(changedStates.map((state) => state.userUid));
-    const deliveries = await Promise.all(changedStates.map((state) =>
-      sendToUserDevices(state.userUid, devices, event, state.unreadCount),
-    ));
+    const delivery = await deliver(event, recipients.filter(member => changedStates.some(state => state.userUid === member.userUid)));
     return {
       ok: true,
       duplicate: states.length > 0 && changedStates.length === 0,
       recipients: recipients.length,
-      sent: deliveries.reduce((total, result) => total + result.sent, 0),
-      failed: deliveries.reduce((total, result) => total + result.failed, 0),
+      ...delivery,
     };
   }
 
   async function acknowledge(data = {}, authState = {}) {
     const userUid = cleanText(authState.uid, 160);
     if (!userUid) throw new Error("A signed-in staff account is required.");
+    if (data.action === "status") return attention.status(authState);
+    if (data.action === "case") return attention.caseDetails(data.ticketId, authState);
+    if (data.action === "claim") {
+      const ticketId = validTicketId(data.ticketId);
+      const result = await attention.claim(ticketId, authState);
+      await clearCaseUnread(ticketId);
+      return result;
+    }
     const type = normalizeNotificationType(data.type);
     const resourceId = cleanText(data.resourceId, 200);
     if (!resourceId || resourceId.includes("/")) throw new Error("The notification resource is invalid.");
     const state = await updateUnreadState(userUid, type, resourceId, false);
-    return {ok: true, unreadCount: state.unreadCount};
+    const ticketId = validTicketId(resourceId);
+    const staff = await listRoutingStaff();
+    const member = staff.find(row => row.userUid === userUid && row.enabled !== false);
+    const ref = db.collection("supportTickets").doc(ticketId);
+    await db.runTransaction(async tx => {
+      const snapshot = await tx.get(ref);
+      const ticket = snapshot.exists ? snapshot.data() : null;
+      if (ticket && (!member || !eligibleNotificationRecipients([member],
+          ticketCallSupportNumbers(ticket)[0] || "", "+19179939355").length)) {
+        throw new Error("This case is not assigned to your support numbers.");
+      }
+      if (ticket && member && isOwner(ticket, member)) tx.update(ref, {unread: false});
+    });
+    await attention.sync(ticketId);
+    return {ok: true, unreadCount: state.unreadCount, ...(await attention.status(authState))};
   }
 
-  return {acknowledge, notify, registerDevice};
+  async function clearCaseUnread(ticketId) {
+    const rows = await db.collection(NOTIFICATION_COLLECTION).where("ticketId", "==", ticketId).get();
+    await Promise.all(rows.docs.filter(doc => doc.data().unread).map(doc => {
+      const row = doc.data();
+      return updateUnreadState(row.userUid, row.type, row.resourceId, false, ticketId);
+    }));
+  }
+
+  async function synchronizeCase(ticketId) {
+    const {ticket, pending} = await attention.sync(ticketId);
+    if (!pending || ticket?.unread === false) await clearCaseUnread(ticketId);
+    // Phone calls use CallKit while ringing. Their missed-call webhook supplies the first alert.
+    if ((pending || ticket?.status === "new") && ticket.unread !== false && ticket.source !== "phone") {
+      await notify(caseEvent(ticketId, ticket));
+    }
+    await attention.refreshBadges();
+    return {ok: true};
+  }
+
+  return {acknowledge, notify, registerDevice, synchronizeCase,
+    processReminders: attention.processReminders};
 }
 
 module.exports = {

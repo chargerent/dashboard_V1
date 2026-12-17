@@ -7,7 +7,7 @@
     "test:phone-control": "node --test phoneControl.test.js",
     "test:chargedrops-agreements": "node --test chargeDropsAgreements.test.js chargeRentClientAgreementTemplate.test.js chargeDropsPartnerNotifications.test.js chargeDropsRevenue.test.js",
     "test:chargedrops-stripe": "node --test chargeDropsStripeConnect.test.js chargeDropsPayoutTransfers.test.js",
-    "test:accounting": "node --test accounting.test.js",
+    "test:accounting": "node --test accounting.test.js accountingWorkspace.test.js accountingProducts.test.js accountingAccess.test.js accountingCompanies.test.js accountingRecurring.test.js accountingInvoiceMailer.test.js accountingQuotes.test.js accountingBankFeed.test.js accountingStripeBank.test.js accountingStripeClient.test.js",
     "test:support-telephony": "node --test supportTelephony.test.js",
     "backfill:rental-dashboard-stats": "node scripts/backfill-rental-dashboard-stats.js",
     "backfill:kiosk-access": "node scripts/backfill-kiosk-access.js",

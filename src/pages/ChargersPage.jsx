@@ -1,3 +1,4 @@
+import {hasPartner} from '../../functions/locationPartnerShares.mjs';
 // src/pages/ChargersPage.jsx
 
 import { useMemo, useState, useEffect } from 'react';
@@ -471,7 +472,7 @@ export default function ChargersPage({ onNavigateToDashboard, onNavigateToAdmin,
         // 1. Create a map of all chargers currently in any kiosk for quick lookup.
         const kioskChargerLocations = new Map();
         const clientKiosks = clientInfo.role === 'partner'
-            ? (kioskData || []).filter(k => textEquals(k.info.rep, clientInfo.clientId))
+            ? (kioskData || []).filter(k => hasPartner(k.info, clientInfo.clientId))
             : (kioskData || []).filter(k => textEquals(k.info.client, clientInfo.clientId));
 
         const kiosksToProcess = (clientInfo.isAdmin ? kioskData : clientKiosks)
@@ -508,7 +509,7 @@ export default function ChargersPage({ onNavigateToDashboard, onNavigateToAdmin,
             // Filter rentals based on client permissions, similar to RentalsPage
             if (!clientInfo.isAdmin) {
                 if (clientInfo.role === 'partner') {
-                    clientRentals = rentalData.filter(r => textEquals(r.repId, clientInfo.clientId));
+                    clientRentals = rentalData.filter(r => hasPartner((kioskData || []).find(station => station.stationid === r.rentalStationid)?.info, clientInfo.clientId));
                 } else {
                     clientRentals = rentalData.filter(r => textEquals(r.clientId, clientInfo.clientId));
                 }

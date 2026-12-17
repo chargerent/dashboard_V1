@@ -9,6 +9,9 @@ const {onDocumentCreated, onDocumentWritten} = require("firebase-functions/v2/fi
 const {onMessagePublished} = require("firebase-functions/v2/pubsub");
 const {defineSecret} = require("firebase-functions/params");
 const crypto = require("node:crypto");
+const {supportClientAddress} = require("./supportCallContext");
+const {createEventChargingAffiliate} = require("./eventChargingAffiliate");
+const {createQrCheckoutProfiles, createPublicQrPageHandler} = require("./qrCheckoutProfiles");
 const {setStationBrand} = require("./stationBranding");
 const {createCustomerHelpHandler} = require("./customerHelp");
 const admin = require("firebase-admin");
@@ -27,6 +30,7 @@ const {createWorkspaceProvisioning} = require("./workspaceProvisioning");
 const {createWorkspaceNotification, isValidWorkspaceContactEmail} = require("./workspaceNotification");
 const {createSupportTicketService, secretsMatch} = require("./supportTickets");
 const {notifySalesBySms} = require("./supportSalesSms");
+const {notifyNewTicketByEmail} = require("./supportTicketEmailAlert");
 const {
   createSupportTelephonyService,
   memberCanReceiveSupportNumber,
@@ -45,7 +49,14 @@ const {
   unansweredCallChoice,
   voicePromptStoragePath,
 } = require("./supportVoicePrompts");
+const {getAccountingCompany, resolveAccountingCompany} = require("./accountingCompanies");
 const {createAccountingService} = require("./accounting");
+const {createAccountingWorkspace} = require("./accountingWorkspace");
+const {createAccountingRecurring} = require("./accountingRecurring");
+const {createAccountingBankFeed} = require("./accountingBankFeed");
+const {createStripeBankProvider} = require("./accountingStripeBank");
+const {createAccountingStripeClient} = require("./accountingStripeClient");
+const {createInvoiceMailer} = require("./accountingInvoiceMailer");
 const {preparePartnerKit} = require("./partnerKit");
 const {createChargeDropsAgreementService} = require("./chargeDropsAgreements");
 const {createChargeDropsStripeConnect} = require("./chargeDropsStripeConnect");
@@ -132,6 +143,11 @@ const kioskSetupDirectory = require("./config/kioskSetupInstallers.json");
 
 admin.initializeApp();
 const db = admin.firestore();
+const {createLocationPartners, locationPartnerDocumentId} = require('./locationPartners');
+const {partnerRevenueShares, hasPartner, partnerPercent, applyPartnerAllocation, allocateLocationRevenue} = require('./locationPartnerShares.mjs');
+const locationPartners = createLocationPartners({db, HttpsError: functions.https.HttpsError});
+exports.kiosk_getLocationPartners = functions.https.onCall(async (data, context) => locationPartners.read(data, await assertAdminFromContext(context)));
+exports.kiosk_saveLocationPartners = functions.runWith({timeoutSeconds: 120}).https.onCall(async (data, context) => locationPartners.save(data, await assertAdminFromContext(context)));
 exports.demosAccess = onRequest({cors: ["https://chargerentstations.com"], invoker: "public"}, require("./demosAccess").createDemosAccessHandler({auth: admin.auth(), db}));
 const gmailApiSender = createGmailApiSender({admin});
 const workspaceProvisioning = createWorkspaceProvisioning({admin, db});
@@ -153,6 +169,15 @@ const supportNotifications = createSupportNotificationService({
   admin,
   listRoutingStaff: () => supportTelephony.listRoutingStaff(),
 });
+const {createSupportChatService, createPublicChatHandler, eventStream} = require("./supportChat");
+const {createSupportHelpLinks} = require("./supportHelpLinks");
+const {matchWaitingReferenceCases} = require("./supportReferenceCases");
+const {createSupportRentalClose} = require("./supportRentalClose");
+const supportRentalClose = createSupportRentalClose({db, admin,
+  getCpsKey: mode => mode === "test" ? SUPPORT_CPS_TEST_API_KEY.value() : SUPPORT_CPS_LIVE_API_KEY.value()});
+const supportChat = createSupportChatService({db, admin,
+  helpLinks: createSupportHelpLinks({signingKey: () => RENTAL_RECEIPT_SIGNING_KEY.value()}),
+  notify: (data) => supportNotifications.notify(data)});
 const gmailSupportInbox = createGmailSupportInbox({admin, db, ticketService: supportTickets});
 const gmailSalesInbox = createGmailSupportInbox({
   admin,
@@ -164,10 +189,20 @@ const gmailSalesInbox = createGmailSupportInbox({
 });
 const gmailInboxes = Object.freeze([gmailSupportInbox, gmailSalesInbox]);
 const accounting = createAccountingService({db, admin});
+const accountingWorkspace = createAccountingWorkspace({db, admin});
 const ELEVENLABS_API_KEY = defineSecret("ELEVENLABS_API_KEY");
 const EVENT_INTAKE_SECRET = defineSecret("EVENT_INTAKE_SECRET");
 const SLASH_GOLF_RAPIDAPI_KEY = defineSecret("SLASH_GOLF_RAPIDAPI_KEY");
 const GMAIL_APP_PASSWORD = defineSecret("GMAIL_APP_PASSWORD");
+const accountingInvoiceMailer = createInvoiceMailer({
+  getPassword: () => GMAIL_APP_PASSWORD.value(),
+  createTransport: (options) => require("nodemailer").createTransport(options),
+  createPdf: (invoice) => {
+    const {createAccountingInvoicePdf} = require("./accountingInvoicePdf.cjs");
+    return Buffer.from(createAccountingInvoicePdf(invoice, {legalName: "Ocharge LLC"}).output("arraybuffer"));
+  },
+});
+const accountingRecurring = createAccountingRecurring({db, admin, mailer: accountingInvoiceMailer});
 const CONTACT_FORM_WEBHOOK_TOKEN = defineSecret("CONTACT_FORM_WEBHOOK_TOKEN");
 const SUPPORT_COMMUNICATIONS_WEBHOOK_TOKEN = defineSecret("SUPPORT_COMMUNICATIONS_WEBHOOK_TOKEN");
 const CHATBOT_SUPPORT_WEBHOOK_TOKEN = defineSecret("CHATBOT_SUPPORT_WEBHOOK_TOKEN");
@@ -175,6 +210,7 @@ const TWILIO_ACCOUNT_SID = defineSecret("TWILIO_ACCOUNT_SID");
 const TWILIO_AUTH_TOKEN = defineSecret("TWILIO_AUTH_TOKEN");
 const TWILIO_SUPPORT_NUMBER = defineSecret("TWILIO_SUPPORT_NUMBER");
 const SUPPORT_SALES_SMS_RECIPIENTS = defineSecret("SUPPORT_SALES_SMS_RECIPIENTS");
+const SUPPORT_TICKET_EMAIL_RECIPIENTS = defineSecret("SUPPORT_TICKET_EMAIL_RECIPIENTS");
 const TWILIO_API_KEY_SID = defineSecret("TWILIO_API_KEY_SID");
 const TWILIO_API_KEY_SECRET = defineSecret("TWILIO_API_KEY_SECRET");
 const TWILIO_TWIML_APP_SID = defineSecret("TWILIO_TWIML_APP_SID");
@@ -185,6 +221,7 @@ const STRIPE_TEST_SECRET_KEY = defineSecret("STRIPE_TEST_SECRET_KEY");
 const STRIPE_FR_LIVE_SECRET_KEY = defineSecret("STRIPE_FR_LIVE_SECRET_KEY");
 const STRIPE_US_LIVE_SECRET_KEY = defineSecret("STRIPE_US_LIVE_SECRET_KEY");
 const STRIPE_CONNECT_SECRET_KEY = defineSecret("STRIPE_CONNECT_SECRET_KEY");
+const STRIPE_ACCOUNTING_BANK_SECRET_KEY = defineSecret("STRIPE_ACCOUNTING_BANK_SECRET_KEY");
 const STRIPE_CONNECT_WEBHOOK_SECRET = defineSecret(
     "STRIPE_CONNECT_WEBHOOK_SECRET",
 );
@@ -195,6 +232,8 @@ const BESITER_MQTT_CREDENTIALS = defineSecret("BESITER_MQTT_CREDENTIALS");
 const AMAZON_RENTAL_MQTT_CREDENTIALS = defineSecret("AMAZON_RENTAL_MQTT_CREDENTIALS");
 const RENTAL_RECEIPT_SIGNING_KEY = defineSecret("RENTAL_RECEIPT_SIGNING_KEY");
 const PAYTER_CPS_API_KEY = defineSecret("PAYTER_CPS_API_KEY");
+const SUPPORT_CPS_LIVE_API_KEY = defineSecret("SUPPORT_CPS_LIVE_API_KEY");
+const SUPPORT_CPS_TEST_API_KEY = defineSecret("SUPPORT_CPS_TEST_API_KEY");
 const STORAGE_BUCKET = "node-red-alerts.firebasestorage.app";
 const STORAGE_BUCKET_CANDIDATES = Array.from(new Set([
   STORAGE_BUCKET,
@@ -209,6 +248,40 @@ const CHARGEDROPS_ONBOARDING_SERVICE_ACCOUNT =
   "chargedrops-onboarding@node-red-alerts.iam.gserviceaccount.com";
 const DEFAULT_DASHBOARD_LOGIN_URL = "https://chargerentstations.com/portal/";
 const CHARGEDROPS_STRIPE_PLATFORM_ACCOUNT_ID = "acct_1BGtrxCUzeellHd0";
+const ACCOUNTING_STRIPE_ACCOUNT_ID = "acct_1UEdKlFSE6OZbgkE";
+const getAccountingStripeClient = createAccountingStripeClient({
+  Stripe, readSecret: () => STRIPE_ACCOUNTING_BANK_SECRET_KEY.value(),
+});
+const accountingBankFeed = createAccountingBankFeed({
+  db, admin, provider: createStripeBankProvider({db, getStripeClient: getAccountingStripeClient, expectedPlatformAccountId: ACCOUNTING_STRIPE_ACCOUNT_ID}),
+});
+// Reuse every accounting feature with independent company roots and bank customers.
+const canadianCompany = getAccountingCompany("chargerent-inc");
+const canadianInvoiceMailer = createInvoiceMailer({
+  company: canadianCompany,
+  getPassword: () => GMAIL_APP_PASSWORD.value(),
+  createTransport: (options) => require("nodemailer").createTransport(options),
+  createPdf: (invoice) => {
+    const {createAccountingInvoicePdf} = require("./accountingInvoicePdf.cjs");
+    return Buffer.from(createAccountingInvoicePdf(invoice, canadianCompany).output("arraybuffer"));
+  },
+});
+const canadianAccountingOptions = {db, admin, companyId: canadianCompany.id};
+const accountingCompanies = {
+  chargerent: {accounting, workspace: accountingWorkspace, recurring: accountingRecurring, bank: accountingBankFeed},
+  "chargerent-inc": {
+    accounting: createAccountingService(canadianAccountingOptions),
+    workspace: createAccountingWorkspace(canadianAccountingOptions),
+    recurring: createAccountingRecurring({...canadianAccountingOptions, mailer: canadianInvoiceMailer}),
+    bank: createAccountingBankFeed({...canadianAccountingOptions, provider: createStripeBankProvider({
+      ...canadianAccountingOptions, getStripeClient: getAccountingStripeClient, expectedPlatformAccountId: ACCOUNTING_STRIPE_ACCOUNT_ID,
+    })}),
+  },
+};
+function accountingFor(data, authState) {
+  try { return accountingCompanies[resolveAccountingCompany(data, authState).id]; }
+  catch (error) { throw accountingHttpsError(error); }
+}
 const TWILIO_SMS_WEBHOOK_URL =
   "https://us-central1-node-red-alerts.cloudfunctions.net/support_twilioSms";
 const TWILIO_VOICE_WEBHOOK_URL =
@@ -233,6 +306,7 @@ const chargeDropsStripeConnect = createChargeDropsStripeConnect({
   getStripeClient: getStripeConnectClient,
   dashboardBaseUrl: DEFAULT_DASHBOARD_LOGIN_URL,
   expectedPlatformAccountId: CHARGEDROPS_STRIPE_PLATFORM_ACCOUNT_ID,
+  syncRegionalPartnerAccount: (account) => usPartnerOnboarding.syncAccountUpdate(account),
   notifyPartner: (notification) =>
     chargeDropsPartnerNotifications.notify(notification),
 });
@@ -241,6 +315,7 @@ const chargeDropsPayoutTransfers = createChargeDropsPayoutTransfers({
   admin,
   getStripeClient: getStripeConnectClient,
   expectedPlatformAccountId: CHARGEDROPS_STRIPE_PLATFORM_ACCOUNT_ID,
+  getOtpSecret: () => CHARGEDROPS_AGREEMENT_OTP_SECRET.value(),
 });
 const chargeDropsAgreements = createChargeDropsAgreementService({
   db,
@@ -264,6 +339,12 @@ const regionalPartnerOnboarding = createRegionalPartnerOnboarding({
   // Production invitations were approved for this release. Test invitations
   // remain separately identified and do not activate a production account.
   isAgreementApproved: () => true,
+});
+const usPartnerOnboarding = require("./usPartnerOnboarding").createUsPartnerOnboarding({
+  db, admin, bucket: getStorageBucket(), sendEmail: sendLoginInviteEmail,
+  getStripeClient: getStripeConnectClient,
+  expectedPlatformAccountId: CHARGEDROPS_STRIPE_PLATFORM_ACCOUNT_ID,
+  getOtpSecret: () => CHARGEDROPS_AGREEMENT_OTP_SECRET.value(),
 });
 const LOGIN_INVITE_CC_ADMINS = {
   arthur: "arthur@charge.rent",
@@ -2372,6 +2453,8 @@ function cleanProfile(input) {
   delete clean.token;
   // Login policy and its session version are managed by the dedicated MFA endpoint.
   delete clean.loginMfa;
+  // Affiliate rates use a dedicated administrator endpoint with revision checks.
+  delete clean.eventChargingAffiliate;
   // Mailbox state is maintained by the provisioning service, never profile input.
   delete clean.workspaceMailbox;
   return clean;
@@ -9421,7 +9504,7 @@ function chargeDropsStripeHttpsError(error) {
 }
 
 function accountingHttpsError(error) {
-  const code = error?.code === "invalid-argument" ? "invalid-argument" : "internal";
+  const code = ["invalid-argument", "permission-denied", "failed-precondition", "resource-exhausted", "unavailable"].includes(error?.code) ? error.code : "internal";
   const message = error?.safe === true ? error.message : "Accounting is temporarily unavailable.";
   return new functions.https.HttpsError(code, message);
 }
@@ -10254,12 +10337,14 @@ function buildApprovedPartnerEmail(report, partnerLine) {
 }
 
 async function fetchPayoutUsersAndKiosks() {
-  const [usersSnap, kiosksSnap] = await Promise.all([
+  const [usersSnap, kiosksSnap, locationsSnap] = await Promise.all([
     db.collection("users").get(),
     db.collection("kiosks").get(),
+    db.collection('locationPartnerShares').get(),
   ]);
   const users = usersSnap.docs.map((docSnap) => ({uid: docSnap.id, ...docSnap.data()}));
-  const kiosks = kiosksSnap.docs.map((docSnap) => ({id: docSnap.id, ...docSnap.data()}));
+  const allocations = new Map(locationsSnap.docs.map(doc => [doc.id, doc.data()]));
+  const kiosks = kiosksSnap.docs.map(doc => applyPartnerAllocation({id: doc.id, ...doc.data()}, allocations.get(locationPartnerDocumentId(doc.data()))));
   return {users, kiosks};
 }
 
@@ -10299,13 +10384,13 @@ function createPartnerLeaseReports({users, kiosks, referenceDate, includeAllSche
     const partnerId = String(partner.clientId || "").trim().toUpperCase();
     if (!partnerId) return;
     const partnerKiosks = kiosks.filter((kiosk) => (
-      String(kiosk?.info?.rep || "").trim().toUpperCase() === partnerId &&
+      hasPartner(kiosk.info, partnerId) &&
       String(kiosk?.pricing?.kioskmode || "").trim().toUpperCase() === "LEASE"
     ));
     if (!partnerKiosks.length) return;
     const rows = partnerKiosks.map((kiosk) => {
       const leaseAmount = Number(kiosk?.pricing?.leaseamount) || 0;
-      const percent = Number(kiosk?.info?.reppercent) || Number(partner.commission) || 0;
+      const percent = partnerPercent(kiosk.info, partnerId, partner.commission);
       return {
         stationid: kiosk.stationid || "",
         location: kiosk?.info?.location || kiosk?.info?.place || "",
@@ -10464,12 +10549,16 @@ async function createPurchaseApprovalReports({users, kiosks, referenceDate, incl
           profileClientPercent :
           (Number(kiosk?.info?.accountpercent) || 0);
         stationClientPercents.push(stationClientPercent);
-        clientShare += stationRevenue * (stationClientPercent / 100);
+        let allocation;
+        if (Array.isArray(kiosk.info?.partnerShares)) {
+          try {allocation = allocateLocationRevenue(stationRevenue, stationClientPercent, kiosk.info.partnerShares);} catch (error) {
+            throw new functions.https.HttpsError('failed-precondition', `${stationid}: ${error.message}`);
+          }
+        }
+        clientShare += allocation ? allocation.clientShare : stationRevenue * (stationClientPercent / 100);
 
-        const repId = String(kiosk?.info?.rep || "").trim().toUpperCase();
-        if (!repId) return;
+        (allocation?.partners || partnerRevenueShares(kiosk.info, stationRevenue, byClientId)).forEach(({partnerId: repId, percent, share}) => {
         if (!shouldCreatePartnerPayout(seed.client, repId)) return;
-        const percent = Number(kiosk?.info?.reppercent) || Number(byClientId.get(repId)?.commission) || 0;
         const existing = partnerMap.get(repId) || {
           clientId: repId,
           name: getPayoutContactName(byClientId.get(repId)) || repId,
@@ -10480,9 +10569,11 @@ async function createPurchaseApprovalReports({users, kiosks, referenceDate, incl
           percent,
         };
         existing.revenue = cents(existing.revenue + stationRevenue);
-        existing.share = cents(existing.share + (stationRevenue * (percent / 100)));
+        existing.share = cents(existing.share + share);
+        if (existing.percent !== percent) existing.percent = null;
         existing.rentalCount += Number(seed.rentalCountByStation.get(stationid) || 0);
         partnerMap.set(repId, existing);
+        });
       });
       const uniqueClientPercents = [...new Set(stationClientPercents.map((percent) => cents(percent)))];
       const displayClientPercent = uniqueClientPercents.length === 1 ? uniqueClientPercents[0] : cents(profileClientPercent);
@@ -10518,8 +10609,9 @@ async function createPurchaseApprovalReports({users, kiosks, referenceDate, incl
             qualifyingRevenue: cents(seed.qualifyingRevenue),
           } : {}),
           clientShare: cents(clientShare),
+          partnerShare: cents([...partnerMap.values()].reduce((sum, partner) => sum + partner.share, 0)),
           ...(companyManaged ? {
-            companyRetained: cents(totalRevenue - clientShare),
+            companyRetained: cents(totalRevenue - clientShare - [...partnerMap.values()].reduce((sum, partner) => sum + partner.share, 0)),
           } : {}),
         },
         partnerBreakdown: Array.from(partnerMap.values()).filter((partner) => partner.share > 0),
@@ -12068,7 +12160,9 @@ async function startSupportRoutingGroup(req, {callSid, group}) {
     try {
       const agentCall = await getTwilioClient().calls.create({
         to: route.routingMode === "app" ?
-          `client:${member.twilioIdentity}` : member.phoneE164,
+          supportClientAddress(member.twilioIdentity, {
+            supportNumber, customerPhone: route.customerPhone, ticketId: route.ticketId, callSid,
+          }) : member.phoneE164,
         from: route.routingMode === "app" ?
           customerClientCallerId(route.customerPhone) :
           supportNumber,
@@ -12600,7 +12694,7 @@ async function listSupportMobileCases(data, authState) {
       twilioSecretValue(TWILIO_SUPPORT_NUMBER),
   );
   return {
-    cases: await supportTelephony.listActiveCases(data?.limit, supportNumbers),
+    cases: await supportTelephony.listActiveCases(data?.limit, supportNumbers, {includeResolved: data?.includeResolved === true}),
   };
 }
 
@@ -12617,7 +12711,7 @@ async function updateSupportMobileCallCase(data, authState) {
 
 async function resolveSupportMobileCase(data, authState) {
   const member = await assertSupportMobileStaff(authState);
-  return supportTelephony.resolveCase(data, authState, {
+  return supportTelephony.updateCaseStatus({...data, status: data?.status ?? "resolved"}, authState, {
     supportNumbers: supportScopeForStaff(
         authState,
         member,
@@ -12671,14 +12765,18 @@ async function listSupportMobileTextMessages(data, authState) {
 }
 
 async function supportMobileMessageCapabilities(data, authState) {
-  await assertSupportMobileStaff(authState);
-  return supportMobile.messagingCapabilities(data);
+  const member = await assertSupportMobileStaff(authState);
+  return supportMobile.messagingCapabilities(data, authState, supportScopeForStaff(authState, member));
 }
 
 async function sendSupportMobileText(data, authState) {
   const member = await assertSupportMobileStaff(authState);
   const supportNumbers = supportScopeForStaff(authState, member);
   const access = await supportTelephony.assertCaseAccess(data?.ticketId, supportNumbers);
+  if (access.ticket.channel === "chat") {
+    return supportChat.reply({...data, clientMessageId: data?.clientMessageId || crypto.randomUUID()},
+        authState, supportNumbers);
+  }
   const ticketNumbers = ticketCallSupportNumbers(access.ticket);
   const defaultNumber = normalizeE164(twilioSecretValue(TWILIO_SUPPORT_NUMBER));
   const fromNumber = supportNumbers === undefined ?
@@ -12726,15 +12824,20 @@ exports.admin_upsertUserProfile = functions.https.onCall(async (data, context) =
   return upsertUserProfileImpl(data);
 });
 
-exports.accounting_getOverview = functions.https.onCall(async (_data, context) => {
+exports.admin_saveEventChargingAffiliate = functions.https.onCall(async (data, context) => {
   const authState = await assertAdminFromContext(context);
-  return accounting.getOverview({authState});
+  return createEventChargingAffiliate({db, HttpsError: functions.https.HttpsError})(data, authState);
+});
+
+exports.accounting_getOverview = functions.https.onCall(async (data, context) => {
+  const authState = await getAuthorizedProfileFromContext(context);
+  return accountingFor(data, authState).accounting.getOverview({authState});
 });
 
 exports.accounting_createDraftInvoice = functions.https.onCall(async (data, context) => {
-  const authState = await assertAdminFromContext(context);
+  const authState = await getAuthorizedProfileFromContext(context);
   try {
-    return await accounting.createDraftInvoice(data, authState);
+    return await accountingFor(data, authState).accounting.createDraftInvoice(data, authState);
   } catch (error) {
     throw accountingHttpsError(error);
   }
@@ -12803,12 +12906,12 @@ exports.admin_syncChargeDropsVenue = functions.runWith({
 });
 
 exports.admin_createRegionalPartnerInvite = functions.runWith({
-  secrets: [GMAIL_APP_PASSWORD],
+  secrets: [GMAIL_APP_PASSWORD, STRIPE_CONNECT_SECRET_KEY, CHARGEDROPS_AGREEMENT_OTP_SECRET],
   timeoutSeconds: 120,
 }).https.onCall(async (data, context) => {
   const authState = await assertAdminFromContext(context);
   try {
-    return await regionalPartnerOnboarding.createInvite({authState, input: data});
+    return await (data?.countryCode === "US" ? usPartnerOnboarding : regionalPartnerOnboarding).createInvite({authState, input: data});
   } catch (error) {
     throw regionalPartnerOnboardingHttpsError(error);
   }
@@ -12826,12 +12929,13 @@ exports.admin_listRegionalPartnerInvites = functions.https.onCall(
 );
 
 exports.admin_activateRegionalPartner = functions.runWith({
-  secrets: [GMAIL_APP_PASSWORD],
+  secrets: [GMAIL_APP_PASSWORD, STRIPE_CONNECT_SECRET_KEY],
   timeoutSeconds: 120,
 }).https.onCall(async (data, context) => {
   const authState = await assertAdminFromContext(context);
   try {
-    return await regionalPartnerOnboarding.activate({
+    const service = await usPartnerOnboarding.isUsInvite({inviteId: data?.inviteId}) ? usPartnerOnboarding : regionalPartnerOnboarding;
+    return await service.activate({
       authState,
       inviteId: data?.inviteId,
     });
@@ -12840,9 +12944,10 @@ exports.admin_activateRegionalPartner = functions.runWith({
   }
 });
 
-exports.partnerOnboarding_status = functions.https.onCall(async (data) => {
+exports.partnerOnboarding_status = functions.runWith({secrets: [STRIPE_CONNECT_SECRET_KEY]}).https.onCall(async (data) => {
   try {
-    return await regionalPartnerOnboarding.getStatus({token: data?.token});
+    const service = await usPartnerOnboarding.isUsInvite({token: data?.token}) ? usPartnerOnboarding : regionalPartnerOnboarding;
+    return await service.getStatus({token: data?.token, refreshPayout: data?.refreshPayout === true});
   } catch (error) {
     throw regionalPartnerOnboardingHttpsError(error);
   }
@@ -12853,7 +12958,8 @@ exports.partnerOnboarding_submitProfile = functions.runWith({
   memory: "512MiB",
 }).https.onCall(async (data) => {
   try {
-    return await regionalPartnerOnboarding.submitProfile({
+    const service = await usPartnerOnboarding.isUsInvite({token: data?.token}) ? usPartnerOnboarding : regionalPartnerOnboarding;
+    return await service.submitProfile({
       token: data?.token,
       input: data,
     });
@@ -12862,11 +12968,60 @@ exports.partnerOnboarding_submitProfile = functions.runWith({
   }
 });
 
+exports.partnerOnboarding_usPayoutLink = functions.runWith({secrets: [STRIPE_CONNECT_SECRET_KEY], timeoutSeconds: 120}).https.onCall(async (data) => {
+  try {
+    return await usPartnerOnboarding.createPayoutLink({token: data?.token});
+  } catch (error) { throw regionalPartnerOnboardingHttpsError(error); }
+});
+
+exports.admin_reviewUsPartnerAgreement = functions.https.onCall(async (data, context) => {
+  const authState = await assertAdminFromContext(context);
+  try { return await usPartnerOnboarding.reviewAgreement({authState, inviteId: data?.inviteId}); }
+  catch (error) { throw regionalPartnerOnboardingHttpsError(error); }
+});
+
+exports.admin_countersignUsPartnerAgreement = functions.runWith({secrets: [GMAIL_APP_PASSWORD], timeoutSeconds: 120, memory: "512MiB"}).https.onCall(async (data, context) => {
+  const authState = await assertAdminFromContext(context);
+  try { return await usPartnerOnboarding.countersignAgreement({authState, inviteId: data?.inviteId, input: data, evidence: chargeDropsAgreementRequestEvidence(context?.rawRequest)}); }
+  catch (error) { throw regionalPartnerOnboardingHttpsError(error); }
+});
+
+exports.admin_resendUsPartnerExecutedAgreement = functions.runWith({secrets: [GMAIL_APP_PASSWORD], timeoutSeconds: 120}).https.onCall(async (data, context) => {
+  const authState = await assertAdminFromContext(context);
+  try { return await usPartnerOnboarding.resendExecutedAgreement({authState, inviteId: data?.inviteId}); }
+  catch (error) { throw regionalPartnerOnboardingHttpsError(error); }
+});
+
+exports.admin_uploadUsPartnerExecutedAgreement = functions.runWith({timeoutSeconds: 120, memory: "512MiB"}).https.onCall(async (data, context) => {
+  const authState = await assertAdminFromContext(context);
+  try {
+    return await usPartnerOnboarding.uploadExecutedAgreement({authState, input: data});
+  } catch (error) { throw regionalPartnerOnboardingHttpsError(error); }
+});
+
+exports.admin_resendUsPartnerInvite = functions.runWith({secrets: [GMAIL_APP_PASSWORD, STRIPE_CONNECT_SECRET_KEY], timeoutSeconds: 120}).https.onCall(async (data, context) => {
+  const authState = await assertAdminFromContext(context);
+  try { return await usPartnerOnboarding.resendInvite({authState, inviteId: data?.inviteId}); }
+  catch (error) { throw regionalPartnerOnboardingHttpsError(error); }
+});
+
+exports.admin_resendUsPartnerAccessEmail = functions.runWith({secrets: [GMAIL_APP_PASSWORD], timeoutSeconds: 120}).https.onCall(async (data, context) => {
+  const authState = await assertAdminFromContext(context);
+  try { return await usPartnerOnboarding.resendAccessEmail({authState, inviteId: data?.inviteId}); }
+  catch (error) { throw regionalPartnerOnboardingHttpsError(error); }
+});
+
+exports.partnerOnboarding_requestAccessEmail = functions.runWith({secrets: [GMAIL_APP_PASSWORD], timeoutSeconds: 60, maxInstances: 5}).https.onCall(async (data) => {
+  try { return await usPartnerOnboarding.requestAccessEmail({username: data?.username, contactEmail: data?.contactEmail}); }
+  catch (error) { throw regionalPartnerOnboardingHttpsError(error); }
+});
+
 exports.partnerOnboarding_requestAgreementCode = functions.runWith({
   secrets: [GMAIL_APP_PASSWORD, CHARGEDROPS_AGREEMENT_OTP_SECRET],
 }).https.onCall(async (data) => {
   try {
-    return await regionalPartnerOnboarding.requestAgreementCode({
+    const service = await usPartnerOnboarding.isUsInvite({token: data?.token}) ? usPartnerOnboarding : regionalPartnerOnboarding;
+    return await service.requestAgreementCode({
       token: data?.token,
     });
   } catch (error) {
@@ -12880,7 +13035,8 @@ exports.partnerOnboarding_signAgreement = functions.runWith({
   memory: "512MiB",
 }).https.onCall(async (data, context) => {
   try {
-    return await regionalPartnerOnboarding.signAgreement({
+    const service = await usPartnerOnboarding.isUsInvite({token: data?.token}) ? usPartnerOnboarding : regionalPartnerOnboarding;
+    return await service.signAgreement({
       token: data?.token,
       input: data,
       evidence: chargeDropsAgreementRequestEvidence(context?.rawRequest),
@@ -13113,6 +13269,59 @@ exports.support_iaapaIntake = onRequest({
   }
 });
 
+exports.support_chatApi = onRequest({timeoutSeconds: 300, maxInstances: 10, secrets: [RENTAL_RECEIPT_SIGNING_KEY],
+  cors: ["https://chargerentstations.com"], invoker: "public"}, createPublicChatHandler(supportChat));
+
+exports.support_matchReferenceCases = onDocumentWritten({document: "rentals/{rentalId}",
+  region: "us-central1", maxInstances: 5}, async (event) => {
+  const rental = event.data?.after?.data();
+  if (!rental) return;
+  if (rental.supportClose?.operationId) await supportRentalClose.synchronize(event.params.rentalId);
+  if (!rental.customerReference) return;
+  await matchWaitingReferenceCases({db, admin, rentalId: event.params.rentalId, rental});
+});
+
+exports.support_mobileCloseRental = onRequest({timeoutSeconds: 180, maxInstances: 5,
+  secrets: [SUPPORT_CPS_LIVE_API_KEY, SUPPORT_CPS_TEST_API_KEY], invoker: "public"}, async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (req.method === "OPTIONS") return res.status(204).send("");
+  if (req.method !== "POST") return res.status(405).json({ok: false, message: "POST is required."});
+  try {
+    const data = getRequestData(req), authState = await getAuthorizedProfileFromRequest(req, data);
+    const member = await assertSupportMobileStaff(authState), scope = supportScopeForStaff(authState, member);
+    if (!["preview", "start", "status"].includes(data.action)) return res.status(400).json({ok: false, message: "Choose a close operation."});
+    await supportTelephony.assertCaseAccess(data.ticketId, scope);
+    return res.json(await supportRentalClose[data.action](data, authState));
+  } catch (error) {
+    const status = Number.isInteger(error.status) ? error.status : error.code === "permission-denied" ? 403 : error.code === "unauthenticated" ? 401 : 503;
+    return res.status(status).json({ok: false, message: error.status ? error.message : status === 403 ? "Permission denied." :
+      status === 401 ? "Sign in to close a transaction." : "The close service is unavailable. Check the original request before retrying."});
+  }
+});
+exports.support_processRentalClose = onDocumentCreated({document: "supportRentalCloseRequests/{closeId}",
+  region: "us-central1", retry: true, timeoutSeconds: 180, maxInstances: 5,
+  secrets: [SUPPORT_CPS_LIVE_API_KEY, SUPPORT_CPS_TEST_API_KEY]}, async (event) => {
+  if (event.data?.data()?.channel !== "cps") return;
+  await supportRentalClose.processCps(event.params.closeId);
+  const operation = (await db.collection("supportRentalCloseRequests").doc(event.params.closeId).get()).data();
+  if (operation?.state === "queued") throw new Error("The original-session close is pending confirmation; retry this event.");
+});
+
+exports.support_mobileChatEvents = onRequest({timeoutSeconds: 300, maxInstances: 10,
+  cors: ["https://chargerentstations.com"], invoker: "public"}, async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (req.method !== "GET") return res.status(405).json({ok: false, message: "GET is required."});
+  try {
+    const authState = await getAuthorizedProfileFromRequest(req, {});
+    const member = await assertSupportMobileStaff(authState);
+    const scope = supportScopeForStaff(authState, member);
+    return eventStream(req, res, (publish, fail) => supportChat.watchInbox(scope, publish, fail));
+  } catch (error) {
+    if (res.headersSent) return res.end();
+    return res.status(supportMobileErrorStatus(error)).json({ok: false, message: "Sign in to Chargerent support."});
+  }
+});
+
 exports.support_publicMessageEvent = functions.runWith({
   secrets: [SUPPORT_COMMUNICATIONS_WEBHOOK_TOKEN],
   timeoutSeconds: 30,
@@ -13128,6 +13337,10 @@ exports.support_chatbotEvent = functions.runWith({
   secret: CHATBOT_SUPPORT_WEBHOOK_TOKEN,
   action: (data) => supportTickets.importChatbotEvent(data),
 }));
+
+exports.support_disneyAvailability = onRequest({region: "us-central1", timeoutSeconds: 15,
+  maxInstances: 3, memory: "256MiB", invoker: "public"},
+require("./disneyAvailability").createDisneyAvailabilityHandler({db}));
 
 exports.support_twilioSms = functions.runWith({
   secrets: [TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN],
@@ -13372,23 +13585,15 @@ exports.support_purgeExpiredCallContent = onSchedule({
 exports.support_notifyNewCase = onDocumentWritten(
     "supportTickets/{ticketId}",
     async (event) => {
-      if (!event.data.after.exists) return;
-      const after = event.data.after.data() || {};
-      const before = event.data.before.exists ? event.data.before.data() || {} : null;
-      if (String(after.status || "").toLowerCase() !== "new" ||
-          String(before?.status || "").toLowerCase() === "new") return;
-      const source = String(after.source || after.channel || "").trim().toLowerCase();
-      if (new Set(["phone", "sms", "rcs"]).has(source)) return;
-      await notifySupportAttention({
-        type: "case",
-        resourceId: event.params.ticketId,
-        ticketId: event.params.ticketId,
-        destination: "cases",
-        title: "New support case",
-        body: "A new Chargerent support case is waiting.",
-      });
+      await supportNotifications.synchronizeCase(event.params.ticketId);
     },
 );
+
+exports.support_processAttentionReminders = onSchedule({schedule: "every 1 minutes",
+  timeZone: "UTC", region: "us-central1", timeoutSeconds: 120, maxInstances: 1,
+}, async () => {
+  console.log("Support attention reminders", await supportNotifications.processReminders());
+});
 
 exports.support_notifySalesSms = onDocumentCreated({
   document: "supportTickets/{ticketId}",
@@ -13402,6 +13607,22 @@ exports.support_notifySalesSms = onDocumentCreated({
     sender: () => twilioSecretValue(TWILIO_SUPPORT_NUMBER),
     recipients: () => twilioSecretValue(SUPPORT_SALES_SMS_RECIPIENTS),
     sendMessage: (message) => getTwilioClient().messages.create(message),
+    timestamp: () => admin.firestore.FieldValue.serverTimestamp(),
+    logger: console,
+  });
+});
+
+exports.support_notifyTicketEmail = onDocumentCreated({
+  document: "supportTickets/{ticketId}",
+  region: "us-central1",
+  secrets: [SUPPORT_TICKET_EMAIL_RECIPIENTS],
+  retry: true,
+}, async (event) => {
+  if (!event.data) return;
+  await notifyNewTicketByEmail({
+    snapshot: event.data,
+    recipients: () => SUPPORT_TICKET_EMAIL_RECIPIENTS.value(),
+    sendMessage: (message) => gmailApiSender.sendMessage(message),
     timestamp: () => admin.firestore.FieldValue.serverTimestamp(),
     logger: console,
   });
@@ -14312,17 +14533,63 @@ exports.admin_httpUpsertUserProfile = handleHttpFunction(async (data, req) => {
   return upsertUserProfileImpl(data);
 });
 
-exports.accounting_httpGetOverview = handleHttpFunction(async (data, req) => {
+exports.admin_httpSaveEventChargingAffiliate = handleHttpFunction(async (data, req) => {
   const authState = await assertAdmin(req, data);
-  return accounting.getOverview({authState});
+  return createEventChargingAffiliate({db, HttpsError: functions.https.HttpsError})(data, authState);
+});
+
+exports.accounting_httpGetOverview = handleHttpFunction(async (data, req) => {
+  const authState = await getAuthorizedProfileFromRequest(req, data);
+  return accountingFor(data, authState).accounting.getOverview({authState});
 });
 
 exports.accounting_httpCreateDraftInvoice = handleHttpFunction(async (data, req) => {
-  const authState = await assertAdmin(req, data);
+  const authState = await getAuthorizedProfileFromRequest(req, data);
   try {
-    return await accounting.createDraftInvoice(data, authState);
+    return await accountingFor(data, authState).accounting.createDraftInvoice(data, authState);
   } catch (error) {
     throw accountingHttpsError(error);
+  }
+});
+
+exports.accounting_httpWorkspace = handleHttpFunction(async (data, req) => {
+  const authState = await getAuthorizedProfileFromRequest(req, data);
+  try {
+    return await accountingFor(data, authState).workspace.execute(data, authState);
+  } catch (error) {
+    throw accountingHttpsError(error);
+  }
+});
+
+exports.accounting_httpRecurring = handleHttpFunction(async (data, req) => {
+  const authState = await getAuthorizedProfileFromRequest(req, data);
+  try { return await accountingFor(data, authState).recurring.execute(data, authState); }
+  catch (error) { throw accountingHttpsError(error); }
+}, {secrets: [GMAIL_APP_PASSWORD], timeoutSeconds: 120, memory: "512MiB"});
+
+exports.accounting_httpBankFeed = handleHttpFunction(async (data, req) => {
+  const authState = await getAuthorizedProfileFromRequest(req, data);
+  try { return await accountingFor(data, authState).bank.execute(data, authState); }
+  catch (error) { throw accountingHttpsError(error); }
+}, {secrets: [STRIPE_ACCOUNTING_BANK_SECRET_KEY], timeoutSeconds: 540, memory: "512MiB"}, {noStore: true});
+
+exports.accounting_syncBankFeeds = onSchedule({
+  schedule: "15 * * * *", timeZone: "America/Phoenix", region: "us-central1",
+  timeoutSeconds: 540, memory: "512MiB", maxInstances: 1, concurrency: 1,
+  retryCount: 0, secrets: [STRIPE_ACCOUNTING_BANK_SECRET_KEY],
+}, async () => {
+  for (const [companyId, services] of Object.entries(accountingCompanies)) {
+    console.log("Accounting bank-feed check", companyId, await services.bank.runScheduled());
+  }
+});
+
+exports.accounting_runRecurring = onSchedule({
+  schedule: "0 * * * *", timeZone: "America/Phoenix", region: "us-central1",
+  timeoutSeconds: 540, memory: "512MiB", maxInstances: 1, concurrency: 1,
+  retryCount: 0, secrets: [GMAIL_APP_PASSWORD],
+}, async () => {
+  for (const [companyId, services] of Object.entries(accountingCompanies)) {
+    console.log("Accounting recurring billing run", companyId, await services.recurring.runDue());
   }
 });
 
@@ -14457,6 +14724,10 @@ exports.admin_httpUnlockUser = handleHttpFunction(async (data, req) => {
 });
 
 exports.admin_upsertUser = exports.admin_upsertUserProfile;
+
+const qrCheckoutProfiles = createQrCheckoutProfiles({db, HttpsError: functions.https.HttpsError});
+Object.assign(exports, require("./qrCheckoutEndpoints").createQrCheckoutEndpoints({admin, db, functions, service: qrCheckoutProfiles}));
+exports.qrCheckout_publicPage = functions.https.onRequest(createPublicQrPageHandler(qrCheckoutProfiles));
 
 exports.kiosk_getClientStation = functions.https.onCall(async (data, context) =>
   clientStationWorkspace.read(data, await getAuthorizedProfileFromContext(context)));
@@ -14737,9 +15008,12 @@ const stripeRentalRefundService = createStripeRentalRefunds({db, sources: [
 ]});
 const stripeRefundRuntime = {timeoutSeconds: 300,
   secrets: [STRIPE_TEST_SECRET_KEY, STRIPE_US_LIVE_SECRET_KEY, STRIPE_FR_LIVE_SECRET_KEY]};
+const canadaRefundRouter = require('./canadaRefundRouter.cjs').createCanadaRefundRouter({db,HttpsError:functions.https.HttpsError});
 async function stripeRentalRefundAction(data, authState) {
   if (!['preview', 'refund', 'status'].includes(data?.action))
     throw new functions.https.HttpsError('invalid-argument', 'Choose a refund operation.');
+  const canadian = await canadaRefundRouter(data, authState);
+  if (canadian.handled) return canadian.result;
   const handler = {preview: stripeRentalRefundService.preview, refund: stripeRentalRefundService.start,
     status: stripeRentalRefundService.status}[data?.action];
   if (!handler) throw new functions.https.HttpsError('invalid-argument', 'Choose a refund operation.');
@@ -14765,3 +15039,23 @@ exports.kiosk_httpLocalStationCommand = handleHttpFunction(async (data, req) => 
   return localStationService.commands.queue(data, await getAuthorizedProfileFromRequest(req, data)); });
 exports.kiosk_httpLocalStationCommandStatus = handleHttpFunction(async (data, req) => {
   return localStationService.commands.status(data.requestId, await getAuthorizedProfileFromRequest(req, data)); });
+
+// V1 provisioning pins the client snapshot and waits for a fresh device acknowledgement.
+const v1ProvisioningService = require('./v1ProvisioningService').createService({db, HttpsError: functions.https.HttpsError});
+exports.v1Provisioning_httpPrepare = handleHttpFunction(async (data, req) => {
+  const auth = await assertAdmin(req, data);
+  return v1ProvisioningService.prepare(data, auth.uid);
+}, null, {noStore: true});
+exports.v1Provisioning_httpStart = handleHttpFunction(async (data, req) => {
+  const auth = await assertAdmin(req, data);
+  return v1ProvisioningService.start(data, auth.uid);
+}, null, {noStore: true});
+exports.v1Provisioning_httpStatus = handleHttpFunction(async (data, req) => {
+  await assertAdmin(req, data);
+  return v1ProvisioningService.status(data);
+}, null, {noStore: true});
+
+exports.v1Provisioning_httpRetry = handleHttpFunction(async (data, req) => {
+  const auth = await assertAdmin(req, data);
+  return v1ProvisioningService.retry(data, auth.uid);
+}, null, {noStore: true});

@@ -16,7 +16,8 @@
     "test:rental-process-log": "node --test scripts/rental-process-log.test.mjs",
     "test:rental-query-filters": "node --test scripts/rental-query-filters.test.mjs",
     "test:customer-support": "node --test scripts/support-tickets.test.mjs scripts/customer-support-dashboard-access.test.mjs && node --test functions/supportTickets.test.js functions/supportTelephony.test.js functions/supportVoicePrompts.test.js functions/supportSalesSms.test.js",
-    "test:accounting": "node --test scripts/accounting-dashboard-access.test.mjs functions/accounting.test.js",
+    "test:accounting": "node --test scripts/accounting-dashboard-access.test.mjs scripts/accounting-csv.test.mjs scripts/accounting-products.test.mjs functions/accounting.test.js functions/accountingWorkspace.test.js functions/accountingProducts.test.js scripts/accounting-access.test.mjs functions/accountingAccess.test.js functions/accountingCompanies.test.js scripts/accounting-recurring.test.mjs functions/accountingRecurring.test.js functions/accountingInvoiceMailer.test.js functions/accountingQuotes.test.js scripts/accounting-reports.test.mjs functions/accountingBankFeed.test.js functions/accountingStripeBank.test.js functions/accountingStripeClient.test.js",
+    "dev:accounting": "node scripts/accounting-preview.mjs",
     "test:reporting-rental-eligibility": "node --test scripts/reporting-rental-eligibility.test.mjs",
     "test:kiosk-updates": "node --test scripts/kiosk-command-responses.test.mjs",
     "test:kiosk-ui-profile": "node --test scripts/kiosk-ui-profile-status.test.mjs",
@@ -28,7 +29,8 @@
     "test:phone-control": "node --test scripts/phone-control.test.mjs",
     "test:ui-resilience": "playwright test --config=playwright.resilience.config.js",
     "preview": "vite preview",
-    "sync:mergin-map": "node ./scripts/sync-mergin-course-map.mjs"
+    "sync:mergin-map": "node ./scripts/sync-mergin-course-map.mjs",
+    "build:accounting-pdf": "node scripts/build-accounting-pdf.mjs"
   },
   "dependencies": {
     "@heroicons/react": "^2.1.7",

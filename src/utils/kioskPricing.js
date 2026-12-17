@@ -11,6 +11,14 @@ export const calculateRateArray = (pricing) => {
     const DAY_IN_MINUTES = 1440; // 24 * 60
 
     switch (pricingstyle) {
+        case "PURCHASE - HOURLY": {
+            const hourlyCents = Math.round(Number(pricing.hourlyprice) * 100);
+            const capCents = Math.round(Number(pricing.buyprice) * 100);
+            const count = Math.max(1, Math.ceil(capCents / hourlyCents));
+            if (!Number.isFinite(hourlyCents) || hourlyCents <= 0 || !Number.isFinite(capCents) || capCents < 0 || count > 10000) return [];
+            for (let i = 1; i <= count; i++) rentprice.push({time: i * 60, price: Math.min(i * hourlyCents, capCents) / 100});
+            break;
+        }
         case "PURCHASE - SIMPLE DAILY":
             for (let i = 1; i <= overdueby; i++) {
                 rentprice.push({ time: i * DAY_IN_MINUTES, price: i * dailyprice });

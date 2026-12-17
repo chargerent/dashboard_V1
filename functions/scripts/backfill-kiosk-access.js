@@ -2,7 +2,7 @@
 const admin = require("firebase-admin");
 const {
   KIOSK_ACCESS_COLLECTION,
-  buildKioskAccessRecord,
+  buildKioskAccessRecord, buildCurrentKioskAccessRecord,
 } = require("../kioskAccessScope");
 
 admin.initializeApp();
@@ -32,25 +32,15 @@ async function main() {
   }));
   if (!apply) return;
 
-  let batch = db.batch();
-  let pending = 0;
   let written = 0;
   for (const record of records.values()) {
-    batch.set(db.collection(KIOSK_ACCESS_COLLECTION).doc(record.stationId), {
-      ...record,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    await db.runTransaction(async transaction => {
+      const live = await transaction.get(db.collection('kiosks').doc(record.kioskDocId));
+      if (!live.exists) return;
+      const current = await buildCurrentKioskAccessRecord(transaction, db, record.kioskDocId, live.data());
+      transaction.set(db.collection(KIOSK_ACCESS_COLLECTION).doc(current.stationId), {...current, updatedAt: admin.firestore.FieldValue.serverTimestamp()});
     });
-    pending += 1;
-    if (pending === 400) {
-      await batch.commit();
-      written += pending;
-      batch = db.batch();
-      pending = 0;
-    }
-  }
-  if (pending > 0) {
-    await batch.commit();
-    written += pending;
+    written += 1;
   }
 
   console.log(JSON.stringify({status: "complete", written}));

@@ -47,7 +47,12 @@ requirements that are currently due or past due.
 
 Accounts v2 emits thin events rather than embedding a complete account snapshot
 in every webhook. The Stripe event destination sends managed-account events to
-`chargedrops_stripeWebhook` from `@accounts`. The function verifies the Stripe
+`chargedrops_stripeWebhook` from `@self` (**Your account**). Accounts v2
+management resources belong to the platform even when they represent connected
+accounts, so their `v2.core.account.*` events use the platform scope. Do not
+confuse this with v1 connected-account or direct-charge events, which can use
+`@accounts`. See [Stripe's Accounts v2 webhook scope guidance](https://docs.stripe.com/connect/webhooks.md?accounts-namespace=v2).
+The function verifies the Stripe
 signature, retrieves the current versioned Account object with the recipient and
 requirements fields included, and then updates Firestore. It also handles the
 Account Link return event and safely acknowledges destination pings.

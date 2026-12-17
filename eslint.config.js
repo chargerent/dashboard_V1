@@ -18,6 +18,7 @@ export default [
       "src/utils/validators.js",
       "src/ajv-validators.js",
       "src/integrated-media/vendor/**",
+      "functions/accountingInvoicePdf.cjs",
     ],
   },
   {

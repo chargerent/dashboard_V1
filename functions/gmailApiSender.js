@@ -61,6 +61,7 @@ function buildRawMessage({
   inReplyTo,
   references,
   ticketId,
+  autoSubmitted = false,
 }) {
   const sender = validateEmail(fromEmail, "Sender email");
   const recipient = validateEmail(to, "Recipient email");
@@ -80,6 +81,7 @@ function buildRawMessage({
     ...(messageReference(inReplyTo, 500) ? [`In-Reply-To: ${messageReference(inReplyTo, 500)}`] : []),
     ...(messageReference(references) ? [`References: ${messageReference(references)}`] : []),
     ...(safeHeader(ticketId, 120) ? [`X-Chargerent-Ticket: ${safeHeader(ticketId, 120)}`] : []),
+    ...(autoSubmitted ? ["Auto-Submitted: auto-generated", "X-Auto-Response-Suppress: All"] : []),
     "MIME-Version: 1.0",
     `Content-Type: multipart/alternative; boundary="${mimeBoundary}"`,
     "",
@@ -198,6 +200,7 @@ function createGmailApiSender({admin, fetchImpl = global.fetch, env = process.en
     inReplyTo,
     references,
     ticketId,
+    autoSubmitted = false,
   }) {
     if (!configured) {
       throw failure("failed-precondition", "The dashboard Gmail API sender is not configured.");
@@ -215,6 +218,7 @@ function createGmailApiSender({admin, fetchImpl = global.fetch, env = process.en
       inReplyTo,
       references,
       ticketId,
+      autoSubmitted,
     });
     const accessToken = await delegatedToken(senderEmail);
     const result = await fetchJson(GMAIL_SEND_ENDPOINT, {

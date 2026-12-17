@@ -1,3 +1,5 @@
+import {mediaSequence} from './mediaSequence.js';
+import SynchronizedMediaPreview from './SynchronizedMediaPreview.jsx';
 import VariableTextField from './VariableTextField.jsx';
 import {POPUP_VARIABLES} from './templateVariables.js';
 import {ownerBackgroundDraft} from './stationBackground.js';
@@ -39,6 +41,7 @@ function validateDraft(draft, assets) {
   if (!draft.zones.length || draft.zones.length>4) issues.push('Use between one and four screen zones.');
   if (!validPaymentHeight(draft.checkout)) issues.push('The bottom payment panel must use 10% to 50% of the screen.');
   if (draft.stationBrandBackground !== false) return issues;
+  try {mediaSequence(draft.zones,assets);} catch(error){issues.push(error.message);}
   let videoZones=0;
   draft.zones.forEach((zone,index)=>{
     if (![zone.x,zone.y,zone.width,zone.height].every(Number.isFinite) || zone.x<0 || zone.y<0 || zone.width<=0 || zone.height<=0 || zone.x+zone.width>1.00001 || zone.y+zone.height>1.00001) issues.push(`Zone ${index+1} must stay inside the screen.`);
@@ -55,29 +58,6 @@ function validateDraft(draft, assets) {
 function Button({children, icon, variant='', ...props}) {return <button className={`ms-button ${variant}`} {...props}>{icon && <Icon name={icon} size={17}/>}<span>{children}</span></button>;}
 function Badge({children,tone=''}) {return <span className={`ms-badge ${tone}`}><i/>{children}</span>;}
 function Field({label,children,help}) {return <label className="ms-field"><span>{label}</span>{children}{help && <small>{help}</small>}</label>;}
-function PlaylistPreview({zone,assets}) {
-  const [index,setIndex] = useState(0);
-  const [bounds,setBounds] = useState({width:100,height:100});
-  const box=useRef(null);
-  const item=zone.items?.[index % (zone.items?.length || 1)];
-  const asset=assets[item?.assetId];
-  const signature=JSON.stringify(zone.items);
-  useEffect(()=>{setIndex(0);},[signature]);
-  useEffect(()=>{
-    if (!box.current) return;
-    const observer=new ResizeObserver(([entry])=>setBounds({width:entry.contentRect.width,height:entry.contentRect.height}));
-    observer.observe(box.current);return ()=>observer.disconnect();
-  },[]);
-  useEffect(()=>{
-    if (!item || assetIsVideo(asset)) return;
-    const timer=setTimeout(()=>setIndex(value=>(value+1)%zone.items.length),item.durationMs || 10000);
-    return ()=>clearTimeout(timer);
-  },[index,item?.durationMs,item?.assetId,asset?.mimeType,zone.items?.length]);
-  const assetUrl=useMediaAssetUrl(asset);
-  const rotated=item?.rotation===90 || item?.rotation===270;
-  const style={width:rotated ? bounds.height : '100%',height:rotated ? bounds.width : '100%',objectFit:item?.fit || 'contain',position:'absolute',left:'50%',top:'50%',transform:`translate(-50%,-50%) rotate(${item?.rotation || 0}deg)`};
-  return <div className="ms-zone-media" ref={box}>{asset ? assetIsVideo(asset) ? <video key={`${asset.id}-${index}`} src={assetUrl || undefined} style={style} autoPlay muted playsInline loop={zone.items.length===1} onEnded={()=>setIndex(value=>(value+1)%zone.items.length)}/> : <img src={assetUrl || undefined} alt={asset.name} style={style}/> : <div className="ms-empty-zone"><Icon name="image" size={32}/><span>Add media to this zone</span></div>}</div>;
-}
 function Preview({draft,assets,selected,onSelect,popup,split,onSplit,showGuides=true,checkoutNode,checkout,language}) {
   const canvas=useRef(null);
   const [dragging,setDragging]=useState(false);
@@ -98,10 +78,10 @@ function Preview({draft,assets,selected,onSelect,popup,split,onSplit,showGuides=
   const popupMessage=draft.stripeUi?stripeText(draft.stripeUi,popupLanguage,popupKey,popupValues):popup?.message;
   return <div className={`ms-screen-frame ${draft.orientation}`}><div className="ms-screen" style={{background:draft.background,aspectRatio:draft.orientation==='landscape'?'16 / 9':'9 / 16'}} data-testid="screen-preview">
     <div className="ms-media-viewport" ref={canvas} style={{height:'100%'}} data-testid="media-viewport">
-    {draft.stationBrandBackground !== false ? <StationBrandBackground brand={draft.stationBrand || 'chargerent'}/> : draft.zones.map((zone,index)=><div key={zone.id} className={`ms-preview-zone ${showGuides && selected===zone.id?'selected':''}`} style={{left:`${zone.x*100}%`,top:`${zone.y*100}%`,width:`${zone.width*100}%`,height:`${zone.height*100}%`,background:zone.background || 'transparent'}} onClick={()=>onSelect?.(zone.id)}>
-      {zone.type==='text' ? <div className="ms-zone-text"><p>{zone.text}</p></div> : <PlaylistPreview zone={zone} assets={assets}/>}
+    {draft.stationBrandBackground !== false ? <StationBrandBackground brand={draft.stationBrand || 'chargerent'}/> : <SynchronizedMediaPreview zones={draft.zones} assets={assets} renderZone={(zone,content,index)=><div key={zone.id} className={`ms-preview-zone ${showGuides && selected===zone.id?'selected':''}`} style={{position:'absolute',inset:0,/* normalized geometry is owned by the shared scene */left:0,top:0,width:'100%',height:'100%',background:zone.background || 'transparent'}} onClick={()=>onSelect?.(zone.id)}>
+      {zone.type==='text' ? <div className="ms-zone-text"><p>{zone.text}</p></div> : content}
       {showGuides && <button className="ms-zone-label" aria-label={`Select zone ${index+1}`} onClick={()=>onSelect?.(zone.id)}>{String(index+1).padStart(2,'0')} · {zone.type==='text'?'Message':'Playlist'}</button>}
-    </div>)}
+    </div>}/>}
     {showGuides && split && <button aria-label="Drag to adjust split" className={`ms-split-handle ${split.axis}`} style={split.axis==='y'?{top:`${split.value}%`}:{left:`${split.value}%`}} onPointerDown={event=>{event.preventDefault();setDragging(true);}}><span/></button>}
     </div>
     <div className="ms-bottom-payment" style={{height:'100%',pointerEvents:'none'}}>{React.isValidElement(checkoutNode)?React.cloneElement(checkoutNode,{returnOnly:paymentHeight<=0}):checkoutNode}</div>

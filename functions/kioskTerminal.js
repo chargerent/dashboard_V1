@@ -115,6 +115,7 @@ function normalizePricingPlan(value) {
       .replace(/[_/]+/g, " ")
       .replace(/\s+/g, " ");
   const plans = {
+    "PURCHASE - HOURLY": "PURCHASE_HOURLY",
     "PURCHASE - SIMPLE DAILY": "PURCHASE_SIMPLE_DAILY",
     "PURCHASE - MIXED DAILY": "PURCHASE_MIXED_DAILY",
     "PURCHASE SIMPLE 24 HRS": "PURCHASE_SIMPLE_24_HRS",
@@ -220,6 +221,17 @@ function resolveKioskOffer(installation, kiosk, {allowComp = false} = {}) {
   const paymentAmount = formatMoney(paymentAmountCents, currency);
   const pricingLines = [];
   switch (planCode) {
+    case "PURCHASE_HOURLY": {
+      const hourlyCents = majorAmountCents(pricing.hourlyprice, "hourly price");
+      const count = Math.max(1, Math.ceil(buyPriceCents / hourlyCents));
+      if (hourlyCents <= 0 || count > 10000 || !Array.isArray(pricing.rate) || pricing.rate.length !== count ||
+          pricing.rate.some((tier, i) => Number(tier.time) !== (i + 1) * 60 || Math.round(Number(tier.price) * 100) !== Math.min((i + 1) * hourlyCents, buyPriceCents))) {
+        fail(503, "invalid-price", "The hourly rate tiers do not match the configured hourly price and cap.");
+      }
+      pricingLines.push(`${formatMoney(hourlyCents, currency)} per started hour, up to ${buyPrice}`);
+      pricingLines.push(`${buyPrice} if not returned after ${overdueDays} days`);
+      break;
+    }
     case "PURCHASE_SIMPLE_DAILY":
       pricingLines.push(`${dailyPrice} per 24-hour period`);
       pricingLines.push(`${buyPrice} if not returned after ${overdueDays} days`);

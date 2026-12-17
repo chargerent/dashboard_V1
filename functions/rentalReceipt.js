@@ -1,3 +1,4 @@
+const {isSupportBillingClose, physicalReturnTime} = require('./supportRentalClose');
 /* eslint-env node */
 const crypto = require("node:crypto");
 const {stationAtRentalTime} = require("./clientStationWorkspace");
@@ -94,9 +95,9 @@ function createStripeReceiptObserver({getStripeClientForAccount}) {
       const includeFinalPayment = async (observation) => {
         const finalId = clean(rental?.finalPaymentIntentId);
         if (!finalId) return observation;
-        if (rental?.billingOwner !== "local_station_v1" || !/^pi_[A-Za-z0-9]+$/.test(finalId) || finalId === paymentIntentId) return pending;
+        if (!["local_station_v1", "mobile_checkout_v1"].includes(rental?.billingOwner) || !/^pi_[A-Za-z0-9]+$/.test(finalId) || finalId === paymentIntentId) return pending;
         const finalIntent = await stripe.paymentIntents.retrieve(finalId);
-        if (finalIntent.metadata?.chargerent_rental !== (rental?.billingOwner === "local_station_v1" ? rentalId : paymentIntentId) || finalIntent.metadata?.billing_owner !== "local_station_v1" ||
+        if (finalIntent.metadata?.chargerent_rental !== rentalId || finalIntent.metadata?.billing_owner !== rental.billingOwner ||
           finalIntent.currency !== intent.currency || finalIntent.livemode !== intent.livemode) return pending;
         const extra = await observe({rentalId: finalId, interaction: null, rental: {...rental, finalPaymentIntentId: null,
           paymentIntentId: finalId, paymentintentid: finalId, transactionid: finalId, transactionId: finalId, orderid: finalId}});
@@ -161,8 +162,9 @@ function projectReceipt({rental, rentalId, interaction, client, station, returnS
   const transactionId = transactionIdForRental(rental, rentalId);
   if (!transactionId) throw fail();
   const status = lower(rental.status);
-  const returnedAt = ["returned", "refunded"].includes(status) ? iso(rental.returnTime) : null;
-  const closed = Boolean(returnedAt) || status === "purchased";
+  const manualClose = isSupportBillingClose(rental);
+  const returnedAt = ["returned", "refunded"].includes(status) ? iso(physicalReturnTime(rental)) : null;
+  const closed = Boolean(returnedAt) || status === "purchased" || manualClose;
   const option = clean(interaction?.gatewayOption || rental.gatewayOption || rental.gatewayoptions).toUpperCase().replace(/[ _-]/g, "");
   const pricing = interaction?.pricingSnapshot || rental.pricing || rental.pricingSnapshot || {};
   const upfront = cents(interaction?.amountCents ?? rental.authorizedAmountCents ?? rental.paymentAmountCents) ?? majorCents(option === "FULLPRICE" ? pricing.buyprice ?? rental.buyprice : pricing.authamount ?? rental.authamount);
@@ -183,7 +185,8 @@ function projectReceipt({rental, rentalId, interaction, client, station, returnS
     (settlement || legacyRefundConfirmed ? "settled" : "pending")) :
     (["authorized", "captured"].includes(lower(interaction?.paymentResolution || rental.paymentResolution)) ? lower(interaction?.paymentResolution || rental.paymentResolution) : "pending");
   return {
-    transactionId, status: returnedAt ? "returned" : status === "purchased" ? "purchased" : "renting",
+    transactionId, status: returnedAt ? "returned" : manualClose ? "closed" : status === "purchased" ? "purchased" : "renting",
+    ...(manualClose ? {closedAt:iso(rental.billingEndAt || rental.returnTime)} : {}),
     ...(/^R\d{7}$/.test(rental.customerReference || interaction?.customerReference || '') ?
       {customerReference: rental.customerReference || interaction.customerReference} : {}),
     // Expose the existing local transaction identity for display only. Keep the
@@ -191,9 +194,10 @@ function projectReceipt({rental, rentalId, interaction, client, station, returnS
     ...(rental.billingOwner === "local_station_v1" && validId(rental.localTransactionId) ?
       {localTransactionId: rental.localTransactionId} : {}),
     rentedAt: iso(rental.rentalTime || rental.rentedAt || rental.vendConfirmedAt), returnedAt,
-    station: {id: clean(rental.rentalStationid || station?.stationid, 40), name: clean(station?.info?.location || station?.info?.place || station?.name || rental.rentalStationid, 100)},
-    returnStation: returnedAt ? {id: clean(rental.returnStationid, 40), name: clean(returnStation?.info?.location || returnStation?.info?.place || returnStation?.name || rental.returnStationid, 100)} : null,
-    charger: {slot: Number(rental.rentalSlotid)},
+    station: {id: clean(rental.rentalStationid || station?.stationid, 40), name: clean((rental.billingOwner==='mobile_checkout_v1'?(rental.rentalPlace||station?.info?.place):null)||station?.info?.location || station?.info?.place || station?.name || rental.rentalStationid, 100)},
+    returnStation: returnedAt ? {id: clean(manualClose ? rental.physicalReturnStationId : rental.returnStationid, 40), name: clean((rental.billingOwner==='mobile_checkout_v1'?returnStation?.info?.place:null)||returnStation?.info?.location || returnStation?.info?.place || returnStation?.name || rental.returnStationid, 100)} : null,
+    charger: {slot: Number(rental.rentalSlotid),...(rental.billingOwner==='mobile_checkout_v1'?{id:clean(rental.chargerid,80)}:{})},
+    ...(rental.billingOwner==='mobile_checkout_v1'?{card:{brand:clean(rental.card_type,30),last4:/^\d{4}$/.test(rental.card_last4||'')?rental.card_last4:''}}:{}),
     currency: normalizedCurrency(interaction?.currency || rental.currency || pricing.currency),
     pricingLines: (Array.isArray(interaction?.pricingLines) ? interaction.pricingLines : Array.isArray(rental.pricingLines) ? rental.pricingLines : []).slice(0, 8).map((line) => clean(line, 240)),
     payment: {state: paymentState, ...(rental.stripeOffline === true ? {collectedOffline: true} : {}), upfrontKind: paymentState === "authorized" || option === "FULLPRICE" || rental.initialAuthorizationOnly === true ? "hold" : lower(rental.upfrontKind || pricing.upfrontKind) === "deposit" ? "deposit" : "payment", upfrontCents: upfront, finalChargeCents: finalCharge, refundedCents: refunded, releasedCents: released},
@@ -219,8 +223,10 @@ function createReceiptService({store, signingKey, publicBaseUrl, observePayment}
     if (!/^R\d{7}$/.test(reference || '')) throw new TypeError('A valid customer reference is required.');
     return {transactionId: reference, receiptUrl: `${base()}/receipt/${reference}?key=ref.${referenceSignature(reference)}`};
   };
+  const helpLinks = require('./supportHelpLinks').createSupportHelpLinks({signingKey: key});
   return {
     prepareReference,
+    supportUrl: input => helpLinks.link(input),
     link({rental, rentalId}) {
       if (!validId(rentalId) || !physicalVendProven(rental)) return null;
       const transactionId = transactionIdForRental(rental, rentalId);
@@ -255,6 +261,11 @@ function createReceiptService({store, signingKey, publicBaseUrl, observePayment}
         try { paymentObservation = await observePayment({rental, rentalId, ...context}); } catch { /* Display pending on read failure. */ }
       }
       const result = projectReceipt({rental, rentalId, ...context, paymentObservation});
+      result.supportUrl = helpLinks.link({rentalId, customerReference: rental.customerReference,
+        clientId: rental.clientId || rental.clientid || context.station?.info?.client || context.station?.info?.clientId,
+        stationId: rental.rentalStationid, chargerId: rental.sn ?? rental.chargerid,
+        country: rental.stripeAccountCountry, language: rental.language,
+        brand: /^CD/.test(rental.rentalStationid || '') ? 'chargedrops' : 'chargerent'});
       if (referenceMode) result.transactionId = transactionId;
       if (context.receiptPage) {
         try {

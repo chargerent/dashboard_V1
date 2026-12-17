@@ -1,0 +1,19 @@
+import {useState} from 'react';
+import {createRoot} from 'react-dom/client';
+import KioskEditPanel from '../../src/components/kiosk/KioskEditPanel.jsx';
+import '../../src/index.css';
+const yyzKiosk = {stationid:'CA8007',provisionid:'fixture-yyz',info:{client:'SDI',country:'CA',location:'YYZ',place:'GATE D24'},hardware:{type:'CK48',gateway:'STRIPE',gatewayoptions:'FULLPRICE'},pricing:{profile:'OCHARGELLC',text:'LEASE - SIMPLE DAILY',kioskmode:'LEASE',currency:'CAN',symbol:'$',authamount:35,buyprice:35,dailyprice:35,initialperiod:24,overdue:1,taxrate:0,webapp:true,mobileapp:true,checkoutMethods:['qr'],qrCheckout:true,cardCheckout:false,rate:[{time:1440,price:0}]},modules:[]};
+
+function Preview() {
+  const [role, setRole] = useState('chargerent'), [scope, setScope] = useState('client'), [status, setStatus] = useState('');
+  const yyz = new URLSearchParams(window.location.search).get('profile') === 'yyz';
+  const kiosk = yyz ? yyzKiosk : {stationid: 'US0000', info: {client: 'DEMO', place: 'Your venue', country: 'US'}, hardware: {type: 'CK12', gateway: 'STRIPE', gatewayoptions: 'FULLPRICE', checkoutExecution: 'local', billingOwner: 'local_station_v1'},
+    pricing: {text: 'PURCHASE - HOURLY', currency: 'US', hourlyprice: 3, dailyprice: 3, authamount: 35, buyprice: 35, initialperiod: 1, overdue: 30, taxrate: 0, checkoutMethods: ['card', 'qr'], cardCheckout: true, qrCheckout: true}, modules: []};
+  const user = {username: role, isAdmin: ['chargerent', 'admin'].includes(role), role: ['chargerent', 'admin'].includes(role) ? 'admin' : role, clientId: 'DEMO', commands: {edit: true}};
+  const request = async (name, data) => {
+    const response = await fetch('http://127.0.0.1:4320/fixture-api', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name, data, role})});
+    const value = await response.json(); if (!response.ok) throw new Error(value.error?.message || 'Preview service unavailable.'); return value.result;
+  };
+  return <div className="min-h-screen bg-slate-100 text-slate-900"><header className="border-b border-slate-200 bg-white px-6 py-5"><div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-wider text-cyan-800">Local design review · sample records</p><h1 className="mt-1 text-xl font-bold">Client profiles · Station settings</h1><p className="mt-1 text-sm text-slate-500">Select Pricing, then customize the page inside QR code.</p></div><div className="flex flex-wrap gap-4"><label className="text-sm font-semibold">Account<select aria-label="Preview account" value={role} onChange={event => setRole(event.target.value)} className="ml-2 rounded-lg border border-slate-300 p-2"><option value="chargerent">Chargerent</option><option value="client">Client</option><option value="partner">Partner</option><option value="admin">Other admin</option></select></label><label className="text-sm font-semibold">Scope<select aria-label="Preview profile scope" value={scope} onChange={event => setScope(event.target.value)} className="ml-2 rounded-lg border border-slate-300 p-2"><option value="client">Client defaults</option><option value="station">Station override</option></select></label></div></div></header><main className="mx-auto max-w-6xl p-6"><div className="mb-4 text-sm text-slate-600">{yyz ? 'SDI / YYZ / CA8007 · current pricing' : 'DEMO / Your venue / US0000'}</div>{status && <p role="status" className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{status}</p>}<KioskEditPanel key={`${role}:${scope}`} kiosk={kiosk} tabbed sharedClientId={scope === 'client' ? kiosk.info.client : undefined} clientInfo={user} qrProfileRequest={request} t={key => key} onSave={async () => {setStatus('This fixture saves landing-page settings only. Pricing was not changed.'); return false;}}/></main></div>;
+}
+createRoot(document.getElementById('root')).render(<Preview/>);

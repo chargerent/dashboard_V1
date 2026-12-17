@@ -9,13 +9,15 @@ The customer service hub is the database-first workflow for inquiries submitted 
 | Customer service / rental charge | Customer support |
 | Venue or event | Sales |
 | Vending operator | Partnerships |
-| Other connected channels | General, or the category supplied by the trusted integration |
+| Support phone, texts, and chatbot handoffs | Customer support, or the Sales or Partnerships category supplied by the chatbot integration |
 
 The dashboard can filter by category, status, and source, and search names, companies, emails, locations, ticket references, and payment last four. An administrator can also correct a category, set priority and status, assign the inquiry, add internal notes, save a reply draft, or send a reviewed email.
 
 ## Sales text alerts
 
 `support_notifySalesSms` sends an internal text when a website, email, or chatbot inquiry first creates a case in **Sales**. Existing cases, later category edits, and email replies that need case matching do not send alerts. The text includes a link to the specific lead in the portal, where an administrator can sign in and review it on a phone or desktop. Publish the dashboard build's `sales-lead.html` and its assets before deploying changes to the alert link.
+
+`support_notifyTicketEmail` is a separate new-ticket email notification triggered after a `supportTickets` document is created with status `new`. It sends a reference, category, source, and dashboard link; the customer's form contents are not emailed. `SUPPORT_TICKET_EMAIL_RECIPIENTS` is configured for George and Arthur as direct staff inboxes. Do not use the support, Sales, Solutions, or Info intake addresses as recipients, because that could import the alert as another case. Each ticket stores an `internalAlerts/ticketEmail` receipt to deduplicate Eventarc retries and record Gmail message IDs. A `needs_review` result requires checking the recipient mailbox before any manual resend because a failed Gmail response may follow an accepted send. The website's save result remains independent of this email notification.
 
 The function sends from `TWILIO_SUPPORT_NUMBER`. Set `SUPPORT_SALES_SMS_RECIPIENTS` in Firebase Secret Manager to a comma-separated list of staff mobile numbers in E.164 format. Redeploy only `support_notifySalesSms` after changing the list. The server writes an `internalAlerts/salesSms` receipt under the case to prevent repeat sends and record the Twilio message IDs. A submitted message is not proof of delivery; check the corresponding ID in Twilio for the final status. Review failed or incomplete receipts before resending.
 
@@ -63,9 +65,9 @@ Use `support@charge.rent` as a licensed Google Workspace user mailbox, not an in
 
 The current implementation sends only after a dashboard administrator confirms the send dialog. Response subjects do not expose the internal case number. Gmail thread IDs attach customer replies to the correct case, while legacy ticket tokens remain supported for older conversations.
 
-Inbound replies arrive through Gmail push notifications and a periodic reconciliation. Matching checks the ticket token and Gmail thread ID first. A likely reply can fall back to the sender's only open case if its category is compatible. New inquiries from the same sender get their own case. Replies without a safe match get an email case marked `Needs case match`. A reply leaves the original case source intact, so website and chatbot cases remain findable in their source filters.
+Inbound replies arrive through Gmail push notifications and a periodic reconciliation. Matching checks the ticket token and Gmail thread ID first. A qualifying reply can fall back to the sender's only open case if its category matches. Qualifying replies without a safe match get an email case marked `Needs case match`. A reply leaves the original case source intact, so website and chatbot cases remain findable in their source filters.
 
-The original Solutions mailbox supplies messages addressed to `sales@charge.rent`. Recipient headers determine which mail is eligible for import. The subject and message determine the case category: rental and refund problems go to Customer support, purchase and event inquiries go to Sales, and operator or integration inquiries go to Partnerships. Unclear inquiries go to General for review. Newsletter/list mail, automated replies, identifiable vendor promotions, drafts, sent mail, Spam, Trash, and legacy website-form notifications are excluded from new cases. These rules run locally without an AI service.
+The original Solutions mailbox supplies messages addressed to `sales@charge.rent`. Recipient headers determine which messages can be considered for import. A new case requires evidence of a Chargerent rental or payment issue, a request to buy, rent, or install charging equipment, or a relevant partnership inquiry. Messages without a qualifying inquiry or a matching case stay in Gmail. Newsletter/list mail, automated replies, booth invitations, identifiable vendor promotions, drafts, sent mail, Spam, Trash, and legacy website-form notifications are excluded from new cases. These rules run locally without an AI service.
 
 A Firestore receipt is written in the same transaction as each newly imported Gmail message. Copies with the same original Message-ID and sender are imported once across the two inboxes. Copies with different sender addresses or rewritten Message-IDs require review before combining cases.
 
@@ -88,7 +90,47 @@ A Firestore receipt is written in the same transaction as each newly imported Gm
 
 Allowed sources are `email`, `sms`, `phone`, `quo`, `website`, and `manual`. Provider message IDs are deduplicated. The Twilio integration below reuses this ticket and message model rather than creating a second customer database.
 
-## Twilio voice and SMS
+## Browser chat and the Support app
+
+The Chargerent QR help page offers browser chat as its primary action, with calls and SMS
+available as fallbacks. The first customer message creates an `in_progress`, unread
+`supportTickets` case with `source`, `channel`, and `replyChannel` set to `chat`.
+Opening the page or the empty chat does not create a case. Its QR context includes the
+charger ID, station ID, language, brand and configured US/Canadian support line. Those
+values remain customer-provided lookup hints; rental matching is confirmed by staff.
+
+Customers use `support_chatApi` with a 256-bit random browser session token in the
+Authorization header. The browser keeps that token locally per charger, station and support line; Firestore
+stores its SHA-256-derived case identifier. Tokens never appear in URLs. Sessions last
+30 days. Customer reads return only that session's chat messages, case reference, status
+and QR context; they do not return rental/payment data, staff identities or internal notes.
+First-message and message-rate limits are enforced transactionally. The rate-limit
+collection has active Firestore TTL on its `expiresAt` field.
+
+`support_mobileChatEvents` is the Firebase-authenticated staff live-update feed. Its
+notifications are restricted to the staff member's existing support-number subscriptions.
+The app uses the established text-conversation/thread endpoints for both chat and SMS.
+Replies to chat cases go to Firestore and the browser live feed; they never enter Twilio's
+SMS send path. Client message IDs deduplicate retries. Both live feeds send heartbeats,
+clean up their Firestore listeners on disconnect and reconnect periodically.
+
+The staff Messages view labels each conversation Chat, SMS or RCS. Chat cases show their
+QR details and an **Open case and find rental** action. A charger ID pre-fills the existing
+rental lookup, and staff still verify the result before matching or refunding. Chat messages
+also use the existing app attention notifications, with the notification opening Messages.
+
+Chat cases use the same `supportTickets` documents and message history as the dashboard's
+Customer Service page. The app's **Status** menu supports **Pending** (`waiting_customer`),
+**Resolved** (`resolved`) and **Mark in progress** (`in_progress`). Changes use the existing
+authenticated mobile case endpoint, retain support-number scope, update the shared case
+and add internal activity history. Older app builds that omit a status still resolve the case.
+Pending cases remain in the active list; resolved cases leave it. Customer replies reopen
+their chat case as in progress, and staff chat replies automatically mark it pending.
+
+Deployment and integration-test receipts are in
+`/Users/georgegazelian/Documents/ChatGPT/Customer Service/output/chargerent-webchat-20261205/`.
+
+## Twilio voice and SMS routing
 
 The test support number is `+1 917 993 9355`. Its signed Twilio webhooks terminate at:
 

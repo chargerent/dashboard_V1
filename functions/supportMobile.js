@@ -1,6 +1,10 @@
+const {supportRentalState, physicalReturnTime} = require('./supportRentalClose');
 /* eslint-env node */
+const {createSupportSnippetService} = require("./supportSnippets");
+const crypto = require("node:crypto");
 
 const {normalizeSupportNumbers, ticketCallSupportNumbers} = require("./supportTelephony");
+const {normalizedQrContext} = require("./supportQrContext");
 
 const ACTIVE_TICKET_STATUSES = new Set(["new", "in_progress", "waiting_customer"]);
 const CANADIAN_AREA_CODES = new Set([
@@ -33,12 +37,30 @@ function normalizeLastFour(value) {
   return digits;
 }
 
+function normalizeRentalReference(value) {
+  let reference = cleanIdentifier(value, 32).toUpperCase();
+  if (/^\d{7}$/.test(reference)) reference = "R" + reference;
+  if (!/^R\d{7}$/.test(reference)) throw new Error("Enter a reference such as R0001234.");
+  return reference;
+}
+
 function normalizeChargerId(value) {
   const chargerId = cleanIdentifier(value, 40).toUpperCase();
   if (!/^[A-Z0-9_-]{4,40}$/.test(chargerId)) {
     throw new Error("Enter a valid charger ID.");
   }
   return chargerId;
+}
+
+function normalizeStationId(value) {
+  const id = cleanIdentifier(value, 64).toUpperCase();
+  if (!/^[A-Z0-9_-]{1,64}$/.test(id)) throw new Error("Enter a valid station ID.");
+  return id;
+}
+
+function chargerKey(value) {
+  const id = cleanIdentifier(value, 120).toUpperCase();
+  return /^\d+$/.test(id) ? id.replace(/^0+(?=\d)/, "") : id;
 }
 
 function rentalChargerId(rental = {}) {
@@ -63,6 +85,7 @@ function rentalStationCountry(rental = {}) {
   if (stationId.startsWith("CA")) return "CA";
   if (stationId.startsWith("FR")) return "FR";
   if (stationId.startsWith("US")) return "US";
+  if (["US", "CA", "FR"].includes(rental.stripeAccountCountry)) return rental.stripeAccountCountry;
   return "";
 }
 
@@ -76,6 +99,19 @@ function ticketSupportCountry(ticket = {}) {
   return supportNumberCountry(supportNumber);
 }
 
+function ticketRentalCountry(ticket = {}, rental = {}) {
+  // A visitor can be abroad. Phone routing must not change a QR rental lookup.
+  const qr = ticket.qrContext;
+  if ((ticket.channel || ticket.source) === "chat" && qr) {
+    const stationCountry = rentalStationCountry({rentalStationid: qr.stationId});
+    if (stationCountry) return stationCountry;
+    const matchesReference = qr.customerReference && qr.customerReference === rental.customerReference;
+    const matchesCharger = qr.chargerId && chargerKey(qr.chargerId) === chargerKey(rentalChargerId(rental));
+    if (matchesReference || matchesCharger) return rentalStationCountry(rental) || ticketSupportCountry(ticket);
+  }
+  return ticketSupportCountry(ticket);
+}
+
 function ticketMatchesSupportScope(ticket = {}, scope = null) {
   return scope === null || ticketCallSupportNumbers(ticket)
       .some((number) => scope.includes(number));
@@ -83,6 +119,7 @@ function ticketMatchesSupportScope(ticket = {}, scope = null) {
 
 function messageMatchesSupportScope(message = {}, scope = null) {
   if (scope === null) return true;
+  if (message.channel === "chat") return scope.includes(message.supportLine);
   const direction = cleanText(message.direction, 20).toLowerCase();
   const address = direction === "outbound" ? message.from : message.to;
   try {
@@ -132,6 +169,8 @@ function rentalChronologyMillis(rental = {}) {
 function mobileRentalSummary(id, rental = {}, station = {}) {
   return {
     id,
+    customerReference: cleanIdentifier(rental.customerReference, 20),
+    detachAllowed: rentalDetachAllowed(rental),
     orderId: cleanIdentifier(
         rental.orderid || rental.rawid || rental.transactionid ||
         rental.transactionId || rental.paymentSessionId || id,
@@ -150,16 +189,27 @@ function mobileRentalSummary(id, rental = {}, station = {}) {
         180,
     ),
     rentalTime: isoString(rental.rentalTime || rental.rentedAt || rental.createdAt),
-    returnTime: isoString(rental.returnTime),
-    status: cleanText(rental.status, 80),
-    totalCharged: mobileRentalChargeAmount(rental),
+    returnTime: isoString(physicalReturnTime(rental)),
+    status: cleanText(supportRentalState(rental), 80),
+    totalCharged: ['closing','payment_review'].includes(supportRentalState(rental)) ? null : mobileRentalChargeAmount(rental),
     symbol: cleanText(rental.symbol, 8) || "$",
     refundStatus: cleanText(rental.refundStatus || rental.refund_status, 80),
     refundAmount: finiteNumber(rental.refundAmount),
     refundDate: isoString(rental.refundDate),
     gateway: cleanText(rental.gateway || station.hardware?.gateway, 80),
+    billingOwner: cleanText(rental.billingOwner, 80),
     activityAtIso: rentalActivityIso(rental),
   };
+}
+
+function rentalDetachAllowed(rental = {}) {
+  const status = cleanText(rental.status, 80).toLowerCase();
+  const refund = cleanText(rental.refundStatus || rental.refund_status, 80).toLowerCase();
+  return status !== "refunded" && rental.refundCompleted !== true &&
+    !(Number(rental.refundAmount) > 0) && !(Number(rental.totalRefunded) > 0) &&
+    !(Number(rental.stripeRefund?.refundedCents) > 0) && !rental.stripeRefund?.activeRequestId &&
+    !["approved", "cancelled", "refunded", "partially-refunded", "partially_refunded", "succeeded", "success", "1",
+      "pending", "processing", "accepted", "sent", "2"].includes(refund);
 }
 
 function linkedRentalPayload(id, rental = {}) {
@@ -198,12 +248,16 @@ function mobileConversationSummary(id, ticket = {}) {
     lastMessage: cleanText(ticket.message, 1000),
     unread: ticket.unread === true,
     lastActivityAtIso: cleanText(ticket.lastActivityAtIso || ticket.updatedAtIso, 80),
+    qrContext: normalizedQrContext(ticket.qrContext),
+    originBrand: normalizedQrContext(ticket.qrContext)?.brand || (["chargerent", "chargedrops", "eventcharging"].includes(ticket.originBrand) ? ticket.originBrand : null),
+    channel: cleanText(ticket.channel || ticket.source, 20),
   };
 }
 
 function mobileTextMessage(id, message = {}) {
   return {
     id,
+    originBrand: normalizedQrContext(message.qrContext)?.brand || (["chargerent", "chargedrops", "eventcharging"].includes(message.originBrand) ? message.originBrand : null),
     direction: cleanText(message.direction, 20) || "inbound",
     channel: cleanText(message.providerChannel || message.channel, 20) || "sms",
     body: cleanText(message.body, 12000),
@@ -254,10 +308,14 @@ function createSupportMobileService({db, admin, ticketService, telephonyService,
     return normalizeMessagingConfig(snapshot.exists ? snapshot.data() || {} : {});
   }
 
-  async function messagingCapabilities() {
+  const snippets = createSupportSnippetService({db, admin, clock});
+
+  async function messagingCapabilities(data = {}, authState = {}, supportNumbers = undefined) {
+    if (["list_snippets", "save_snippet", "delete_snippet"].includes(data.action)) return snippets.run(data, authState, supportNumbers);
     const config = await messagingConfig();
     return {
       ok: true,
+      rentalCloseEnabled: true,
       brandName: config.brandName,
       logoConfigured: config.logoConfigured,
       rcsEnabled: config.rcsEnabled,
@@ -267,20 +325,32 @@ function createSupportMobileService({db, admin, ticketService, telephonyService,
   }
 
   async function searchRentals(data = {}, authState = {}) {
+    if (data.action === "linked") return getLinkedRental(data);
+    if (data.action === "chat_transactions") return chatTransactions(data, authState);
     const {id: ticketId, ref: ticketRef, ticket} = await getTicket(data.ticketId);
-    const searchMode = cleanText(data.searchMode, 40) === "charger_id" ?
-      "charger_id" : "card_last_four";
+    if (ticket.qrContext?.customerReference && data.manualSearch !== true) {
+      return {...await chatTransactions({...data, cursor: undefined}, authState), searchMode: "customer_reference", cardLastFour: ""};
+    }
+    if (ticket.linkedRental?.documentId) return getLinkedRental(data);
+    const searchMode = cleanText(data.searchMode, 40) || "card_last_four";
+    if (!["charger_id", "station_id", "card_last_four", "customer_reference"].includes(searchMode)) throw new Error("Choose a rental search mode.");
     const cardLastFour = searchMode === "card_last_four" ?
       normalizeLastFour(data.cardLastFour) : "";
     const chargerId = searchMode === "charger_id" ? normalizeChargerId(data.chargerId) : "";
-    const supportCountry = ticketSupportCountry(ticket);
+    const stationId = searchMode === "station_id" ? normalizeStationId(data.stationId) : "";
+    const customerReference = searchMode === "customer_reference" ? normalizeRentalReference(data.customerReference) : "";
+    const supportCountry = ticketRentalCountry(ticket);
     if (!supportCountry) {
       throw new Error("This case does not identify the country of the support number dialed.");
     }
-    const queries = searchMode === "charger_id" ? [
+    const stationCountry = rentalStationCountry({rentalStationid: stationId});
+    if (stationId && stationCountry && stationCountry !== supportCountry) {
+      throw new Error("This station is not in the country of the case support line.");
+    }
+    const queries = searchMode === "customer_reference" ? [["customerReference", customerReference]] : searchMode === "station_id" ? [["rentalStationid", stationId]] : searchMode === "charger_id" ? [
       ["sn", chargerId],
       ["chargerid", chargerId],
-      ...(/^\d+$/.test(chargerId) ? [
+      ...(/^\d+$/.test(chargerId) && Number.isSafeInteger(Number(chargerId)) ? [
         ["sn", Number(chargerId)],
         ["chargerid", Number(chargerId)],
       ] : []),
@@ -288,18 +358,37 @@ function createSupportMobileService({db, admin, ticketService, telephonyService,
       ["card_last4", cardLastFour],
       ["card_last4", Number(cardLastFour)],
     ];
-    const snapshots = await Promise.all(queries.map(([field, value]) => db.collection("rentals")
-        .where(field, "==", value)
-        .get()));
+    let cursor = null;
+    if (data.cursor) {
+      cursor = await db.collection("rentals").doc(cleanDocumentId(data.cursor, "Cursor rental")).get();
+      if (!cursor.exists || rentalStationCountry(cursor.data()) !== ticketRentalCountry(ticket, cursor.data())) throw new Error("The transaction cursor is unavailable.");
+      const row = cursor.data();
+      const inSearch = searchMode === "customer_reference" ? row.customerReference === customerReference : searchMode === "station_id" ? normalizeStationId(row.rentalStationid) === stationId :
+        searchMode === "charger_id" ? chargerKey(rentalChargerId(row)) === chargerKey(chargerId) :
+        String(row.card_last4 ?? "").replace(/\D/g, "").slice(-4) === cardLastFour;
+      if (!inSearch && ticket.linkedRental?.documentId !== cursor.id) throw new Error("The transaction cursor does not match this lookup.");
+    }
+    const snapshots = await Promise.all(queries.map(([field, value]) => {
+      let query = db.collection("rentals").where(field, "==", value);
+      if (searchMode === "station_id") {
+        query = query.orderBy("rentalTime", "desc");
+        if (cursor) query = query.startAfter(cursor);
+        query = query.limit(11);
+      }
+      return query.get();
+    }));
     const matches = new Map();
     for (const snapshot of snapshots) {
       for (const document of snapshot.docs) matches.set(document.id, document.data() || {});
     }
-    const candidates = [...matches]
-        .filter(([, rental]) => rentalStationCountry(rental) === supportCountry)
-        .sort((left, right) =>
-          rentalChronologyMillis(right[1]) - rentalChronologyMillis(left[1]))
-        .slice(0, 20);
+    const compare = (left, right) => rentalChronologyMillis(right[1]) - rentalChronologyMillis(left[1]) ||
+      Buffer.compare(Buffer.from(right[0]), Buffer.from(left[0]));
+    const ordered = [...matches]
+        .filter(([, rental]) => rentalStationCountry(rental) === ticketRentalCountry(ticket, rental))
+        .filter(([, rental]) => !ticket.qrContext?.customerReference || rental.customerReference === ticket.qrContext.customerReference)
+        .filter((row) => !cursor || searchMode === "station_id" || compare(row, [cursor.id, cursor.data()]) > 0)
+        .sort(compare);
+    const candidates = ordered.slice(0, 10);
     const stationIds = [...new Set(candidates
         .map(([, rental]) => cleanText(rental.rentalStationid, 80))
         .filter(Boolean))];
@@ -317,7 +406,7 @@ function createSupportMobileService({db, admin, ticketService, telephonyService,
         stations.get(cleanText(rental.rentalStationid, 80)) || {},
     ));
     const nowIso = clock().toISOString();
-    await ticketRef.set({
+    if (data.recordSearch !== false) await ticketRef.set({
       ...(searchMode === "card_last_four" ? {
         payment: {...(ticket.payment || {}), cardLastFour},
       } : {}),
@@ -326,8 +415,10 @@ function createSupportMobileService({db, admin, ticketService, telephonyService,
         rentalSearchMode: searchMode,
         ...(cardLastFour ? {cardLastFour} : {}),
         ...(chargerId ? {chargerId} : {}),
+        ...(stationId ? {stationId} : {}),
+        ...(customerReference ? {customerReference} : {}),
       },
-      needsCaseMatch: true,
+      needsCaseMatch: !ticket.linkedRental?.documentId,
       updatedAt: serverTimestamp(),
       lastActivityAt: serverTimestamp(),
       lastActivityAtIso: nowIso,
@@ -336,21 +427,139 @@ function createSupportMobileService({db, admin, ticketService, telephonyService,
           160,
       ),
     }, {merge: true});
-    return {ok: true, ticketId, searchMode, cardLastFour, chargerId, rentals};
+    return {ok: true, ticketId, searchMode, cardLastFour, chargerId, stationId, customerReference, rentals,
+      nextCursor: ordered.length > 10 ? candidates.at(-1)[0] : null};
+  }
+
+  async function chatTransactions(data, authState) {
+    const {id: ticketId, ref, ticket} = await getTicket(data.ticketId);
+    const reference = cleanIdentifier(ticket.qrContext?.customerReference, 20);
+    const country = ticketSupportCountry(ticket);
+    if (!country) throw new Error("This case does not identify its support country.");
+    if (ticket.linkedRental?.documentId) {
+      const linked = (await getLinkedRental({ticketId})).rentals;
+      return {ok: true, ticketId, rentals: linked, linkedRentalId: linked[0]?.id || null,
+        reference: reference || null, referenceLocked: !!reference, startingAtLinked: true, nextCursor: null};
+    }
+    if (reference) {
+      if (!/^R\d{7}$/.test(reference)) throw new Error("The transaction reference is invalid.");
+      const found = await db.collection("rentals").where("customerReference", "==", reference).limit(2).get();
+      const match = found.docs.length === 1 ? found.docs[0] : null;
+      const row = match?.data();
+      const client = cleanIdentifier(row?.clientId || row?.clientid).toUpperCase();
+      const context = ticket.qrContext;
+      const valid = row && rentalStationCountry(row) === ticketRentalCountry(ticket, row) &&
+        (!context.stationId || cleanIdentifier(row.rentalStationid).toUpperCase() === context.stationId.toUpperCase()) &&
+        (!context.clientId || !client || context.clientId === client) &&
+        (!ticket.verifiedSupportContext?.rentalId || ticket.verifiedSupportContext.rentalId === match.id);
+      if (valid) {
+        await db.runTransaction(async (tx) => {
+          const snapshot = await tx.get(ref), current = snapshot.data() || {};
+          if (!snapshot.exists || current.qrContext?.customerReference !== reference || current.rentalMatchDetached === true ||
+              current.linkedRental?.documentId === match.id) return;
+          const now = clock().toISOString();
+          tx.update(ref, {linkedRental: linkedRentalPayload(match.id, row), needsCaseMatch: false,
+            updatedAt: serverTimestamp(), updatedBy: cleanText(authState.uid, 160)});
+          tx.set(ref.collection("messages").doc(crypto.randomUUID()), {
+            type: "system", direction: "internal", channel: "dashboard",
+            body: `Rental matched to reference ${reference}.`, authorUid: cleanText(authState.uid, 160),
+            createdAt: serverTimestamp(), createdAtIso: now});
+        });
+      }
+      const current = (await ref.get()).data();
+      return {ok: true, ticketId, rentals: valid ? [mobileRentalSummary(match.id, row)] : [],
+        linkedRentalId: valid && current.linkedRental?.documentId === match.id ? match.id : null,
+        reference, referenceLocked: true, startingAtLinked: false, nextCursor: null};
+    }
+    const context = ticket.qrContext || {};
+    const mode = context.chargerId ? "charger_id" : context.stationId ? "station_id" : null;
+    const linked = (await getLinkedRental({ticketId})).rentals[0];
+    if (linked) {
+      return {ok: true, ticketId, rentals: [linked], linkedRentalId: linked.id, referenceLocked: false,
+        startingAtLinked: true, nextCursor: null};
+    }
+    if (!mode) return {ok: true, ticketId, rentals: [], linkedRentalId: linked?.id || null,
+      referenceLocked: false, startingAtLinked: false, nextCursor: null};
+    const page = await searchRentals({ticketId, searchMode: mode, chargerId: context.chargerId,
+      stationId: context.stationId, cursor: data.cursor, recordSearch: false}, authState);
+    return {...page, linkedRentalId: linked?.id || null, referenceLocked: false, startingAtLinked: false};
+  }
+
+  async function detachRental(data, authState) {
+    const {id: ticketId, ref} = await getTicket(data.ticketId);
+    const rentalId = cleanDocumentId(data.rentalId, "Rental");
+    await db.runTransaction(async (tx) => {
+      const [snapshot, rentalSnapshot] = await Promise.all([tx.get(ref), tx.get(db.collection("rentals").doc(rentalId))]);
+      const ticket = snapshot.data() || {};
+      if (!snapshot.exists) throw new Error("Support case was not found.");
+      if (!ticket.linkedRental?.documentId && ticket.rentalMatchDetached === true) return;
+      if (ticket.linkedRental?.documentId !== rentalId) throw new Error("The attached transaction changed. Refresh the case before detaching.");
+      if (!rentalSnapshot.exists) throw new Error("The transaction is unavailable. Refresh the case.");
+      if (!rentalDetachAllowed(rentalSnapshot.data())) throw new Error("A refunded transaction or a refund in progress must stay attached to its case.");
+      const now = clock().toISOString();
+      tx.update(ref, {linkedRental: null, needsCaseMatch: true, rentalMatchDetached: true,
+        updatedAt: serverTimestamp(), lastActivityAt: serverTimestamp(), lastActivityAtIso: now,
+        updatedBy: cleanText(authState.uid, 160)});
+      tx.set(ref.collection("messages").doc(crypto.randomUUID()), {type: "system", direction: "internal", channel: "dashboard",
+        body: "Rental detached from the case.", authorUid: cleanText(authState.uid, 160),
+        createdAt: serverTimestamp(), createdAtIso: now});
+    });
+    return {ok: true, ticketId};
+  }
+
+  async function getLinkedRental(data = {}) {
+    const {id: ticketId, ticket} = await getTicket(data.ticketId);
+    const id = ticket.linkedRental?.documentId;
+    let rentals = [];
+    if (id) {
+      const snapshot = await db.collection("rentals").doc(cleanDocumentId(id, "Rental")).get();
+      if (snapshot.exists) {
+        const rental = snapshot.data() || {};
+        if (!ticketRentalCountry(ticket, rental) || rentalStationCountry(rental) !== ticketRentalCountry(ticket, rental)) {
+          throw new Error("The linked rental does not match the case support country.");
+        }
+        if (ticket.qrContext?.customerReference && rental.customerReference !== ticket.qrContext.customerReference) {
+          throw new Error("The linked transaction does not match the case reference.");
+        }
+        rentals = [mobileRentalSummary(id, rental)];
+      }
+    }
+    return {ok: true, ticketId, searchMode: "linked", cardLastFour: "", rentals};
   }
 
   async function matchRental(data = {}, authState = {}) {
+    if (data.action === "detach") return detachRental(data, authState);
     const {id: ticketId, ref: ticketRef, ticket} = await getTicket(data.ticketId);
     const rentalId = cleanDocumentId(data.rentalId, "Rental");
     const rentalSnapshot = await db.collection("rentals").doc(rentalId).get();
     if (!rentalSnapshot.exists) throw new Error("Rental was not found.");
     const rental = rentalSnapshot.data() || {};
-    const searchMode = ticket.details?.rentalSearchMode === "charger_id" ?
-      "charger_id" : "card_last_four";
-    if (searchMode === "charger_id") {
-      const searchedChargerId = normalizeChargerId(ticket.details?.chargerId);
-      if (rentalChargerId(rental) !== searchedChargerId) {
+    const context = ticket.qrContext || {};
+    const qrLookup = data.scope === "qr";
+    const searchMode = qrLookup && context.chargerId ? "charger_id" : qrLookup && context.stationId ? "station_id" :
+      ticket.details?.rentalSearchMode || "card_last_four";
+    if (context.customerReference) {
+      if (rental.customerReference !== context.customerReference) throw new Error("Only the transaction with this case reference can be attached.");
+      if (ticket.verifiedSupportContext?.rentalId && ticket.verifiedSupportContext.rentalId !== rentalId) throw new Error("This transaction does not match the verified help link.");
+      const client = cleanIdentifier(rental.clientId || rental.clientid).toUpperCase();
+      if (context.clientId && client && context.clientId !== client) throw new Error("This reference does not match the case client.");
+      const found = await db.collection("rentals").where("customerReference", "==", context.customerReference).limit(2).get();
+      if (found.docs.length !== 1 || found.docs[0].id !== rentalId) throw new Error("This reference does not identify a unique transaction.");
+      if (context.stationId && normalizeStationId(rental.rentalStationid) !== normalizeStationId(context.stationId)) {
+        throw new Error("This reference does not match the QR station.");
+      }
+    } else if (searchMode === "customer_reference") {
+      if (rental.customerReference !== normalizeRentalReference(ticket.details?.customerReference)) {
+        throw new Error("This rental does not match the reference searched on the case.");
+      }
+    } else if (searchMode === "charger_id") {
+      const searchedChargerId = normalizeChargerId(qrLookup ? context.chargerId : ticket.details?.chargerId);
+      if (chargerKey(rentalChargerId(rental)) !== chargerKey(searchedChargerId)) {
         throw new Error("This rental does not match the charger ID saved on the case.");
+      }
+    } else if (searchMode === "station_id") {
+      if (normalizeStationId(rental.rentalStationid) !== normalizeStationId(qrLookup ? context.stationId : ticket.details?.stationId)) {
+        throw new Error("This rental does not match the station ID saved on the case.");
       }
     } else {
       const searchedLastFour = normalizeLastFour(
@@ -360,16 +569,37 @@ function createSupportMobileService({db, admin, ticketService, telephonyService,
         throw new Error("This rental does not match the card last four saved on the case.");
       }
     }
-    const supportCountry = ticketSupportCountry(ticket);
+    const supportCountry = ticketRentalCountry(ticket, rental);
     if (!supportCountry || rentalStationCountry(rental) !== supportCountry) {
       throw new Error("This rental is not from a kiosk in the country of the support number dialed.");
     }
-    await ticketService.updateTicket({
-      ticketId,
-      changes: {linkedRental: linkedRentalPayload(rentalId, rental)},
-    }, authState);
-    await ticketRef.set({needsCaseMatch: false}, {merge: true});
-    return {ok: true, ticketId, rental: mobileRentalSummary(rentalId, rental)};
+    let attachedRental = rental;
+    await db.runTransaction(async (tx) => {
+      const [currentSnapshot, currentRental] = await Promise.all([tx.get(ticketRef), tx.get(rentalSnapshot.ref || db.collection("rentals").doc(rentalId))]);
+      const current = currentSnapshot.data() || {};
+      if (!currentSnapshot.exists || !currentRental.exists) throw new Error("The case or transaction is unavailable.");
+      if (current.linkedRental?.documentId && current.linkedRental.documentId !== rentalId) {
+        throw new Error("Detach the current transaction before attaching another one.");
+      }
+      const lookup = (value) => JSON.stringify([value.qrContext, value.details?.rentalSearchMode, value.details?.chargerId,
+        value.details?.stationId, value.details?.customerReference, value.payment?.cardLastFour, value.details?.cardLastFour]);
+      if (lookup(current) !== lookup(ticket)) throw new Error("The case lookup changed. Refresh before attaching.");
+      attachedRental = currentRental.data();
+      if (!context.customerReference && searchMode === "customer_reference" &&
+          attachedRental.customerReference !== normalizeRentalReference(current.details?.customerReference)) {
+        throw new Error("The rental reference changed. Search again before attaching.");
+      }
+      if (ticketRentalCountry(current, attachedRental) !== rentalStationCountry(attachedRental)) throw new Error("This transaction does not match the case rental country.");
+      if (current.linkedRental?.documentId === rentalId) return;
+      const now = clock().toISOString();
+      const authorName = cleanText(authState.profile?.displayName || authState.profile?.username || authState.uid, 160);
+      tx.update(ticketRef, {linkedRental: linkedRentalPayload(rentalId, attachedRental), needsCaseMatch: false, rentalMatchDetached: false,
+        updatedAt: serverTimestamp(), lastActivityAt: serverTimestamp(), lastActivityAtIso: now, updatedBy: authorName});
+      tx.set(ticketRef.collection("messages").doc(crypto.randomUUID()), {type: "system", direction: "internal", channel: "dashboard",
+        body: "Rental linked", summary: "Rental linked", authorUid: cleanText(authState.uid, 160), authorName,
+        createdAt: serverTimestamp(), createdAtIso: now});
+    });
+    return {ok: true, ticketId, rental: mobileRentalSummary(rentalId, attachedRental)};
   }
 
   async function listTextConversations(requestedLimit = 100, supportNumbers = undefined) {
@@ -386,9 +616,9 @@ function createSupportMobileService({db, admin, ticketService, telephonyService,
           conversation: mobileConversationSummary(document.id, document.data() || {}),
           ticket: document.data() || {},
         }))
-        .filter(({conversation}) => conversation.customerPhone)
-        .filter(({ticket}) => ["sms", "rcs"].includes(ticket.source) ||
-          ["sms", "rcs"].includes(ticket.channel))
+        .filter(({conversation}) => conversation.customerPhone || conversation.channel === "chat")
+        .filter(({ticket}) => ["sms", "rcs", "chat"].includes(ticket.source) ||
+          ["sms", "rcs", "chat"].includes(ticket.channel))
         .filter(({ticket}) => ticketMatchesSupportScope(ticket, scope))
         .map(({conversation}) => scope === null ? conversation : {
           ...conversation,
@@ -401,19 +631,21 @@ function createSupportMobileService({db, admin, ticketService, telephonyService,
     await telephonyService.assertCaseAccess(data.ticketId, supportNumbers);
     const {id, ref, ticket} = await getTicket(data.ticketId);
     const customerPhone = cleanText(ticket.customer?.phoneE164 || ticket.customer?.phone, 40);
-    if (!customerPhone) throw new Error("This support case does not have a customer phone number.");
+    const isChat = ticket.channel === "chat";
+    if (!customerPhone && !isChat) throw new Error("This support case does not have a customer phone number.");
     const parsedLimit = Number(data.limit);
     const resultLimit = Number.isFinite(parsedLimit) ?
       Math.min(300, Math.max(1, Math.floor(parsedLimit))) : 200;
     const snapshot = await ref.collection("messages")
-        .orderBy("createdAtIso", "asc")
+        .orderBy("createdAtIso", isChat ? "desc" : "asc")
         .limit(resultLimit)
         .get();
     const messages = snapshot.docs
         .map((document) => ({id: document.id, data: document.data() || {}}))
-        .filter(({data: message}) => ["sms", "rcs"].includes(message.channel))
+        .filter(({data: message}) => ["sms", "rcs", "chat"].includes(message.channel))
         .filter(({data: message}) => messageMatchesSupportScope(message, normalizedSupportScope(supportNumbers)))
         .map(({id: messageId, data: message}) => mobileTextMessage(messageId, message));
+    if (isChat) messages.reverse();
     if (ticket.unread === true) {
       await ref.set({unread: false, updatedAt: serverTimestamp()}, {merge: true});
     }

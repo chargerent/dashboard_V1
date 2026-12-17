@@ -5,6 +5,8 @@ import { EnvelopeIcon } from '@heroicons/react/24/outline';
 import MultiSwitch from '../utils/MultiSwitch';
 import ReceiptLogoField from '../components/ReceiptLogoField.jsx';
 import ClientLoginMfa from '../components/profiles/ClientLoginMfa.jsx';
+import EventChargingAffiliate from '../components/profiles/EventChargingAffiliate.jsx';
+import PartnerRevenueShares from '../components/profiles/PartnerRevenueShares.jsx';
 
 const REVENUE_MODEL_OPTIONS = [
     { value: 'lease', label: 'Lease' },
@@ -62,7 +64,7 @@ const getEffectiveAdminFeatures = (account, featuresList) => {
     };
 };
 
-const ClientAdminCard = ({ client, onPermissionChange, featuresList, commandsList, t, isEditing, editedData, onEdit, onCancel, onSave, onDataChange, onDelete, currentUser, lockoutData, onUnlock, onSendLoginInvite, inviteBusy, workspaceStatusContent, receiptLogoFile, onReceiptLogoFileChange, saving = false, onLoginMfaUpdate }) => {
+const ClientAdminCard = ({ client, allStationsData = [], onPermissionChange, featuresList, commandsList, t, isEditing, editedData, onEdit, onCancel, onSave, onDataChange, onDelete, currentUser, lockoutData, onUnlock, onSendLoginInvite, inviteBusy, workspaceStatusContent, receiptLogoFile, onReceiptLogoFileChange, saving = false, onLoginMfaUpdate, onAffiliateUpdate }) => {
     const [openSection, setOpenSection] = useState(null);
     const [receiptLogoChecking, setReceiptLogoChecking] = useState(false);
 
@@ -149,7 +151,7 @@ const ClientAdminCard = ({ client, onPermissionChange, featuresList, commandsLis
         const showPayoutFields = isPartnerRole || showClientPayoutFields;
         const allFeatures = isAdminRole
             ? getEffectiveAdminFeatures(editedData, featuresList)
-            : { ...Object.fromEntries(featuresList.map(k => [k, false])), ...(editedData.features || {}) };
+            : { ...Object.fromEntries(featuresList.map(k => [k, k === 'location' || k === 'place'])), ...(editedData.features || {}) };
         const allCommands = isAdminRole
             ? Object.fromEntries(commandsList.map(k => [k, true]))
             : { ...Object.fromEntries(commandsList.map(k => [k, false])), ...(editedData.commands || {}) };
@@ -237,8 +239,9 @@ const ClientAdminCard = ({ client, onPermissionChange, featuresList, commandsLis
                         )}
                         {showPayoutFields && (
                             <div className="border-t pt-3">
-                                <label className="block text-sm font-medium text-gray-700">{t('rev_share_percentage')}</label>
+                                <label className="block text-sm font-medium text-gray-700">{isPartnerRole ? 'Default revenue share (%)' : t('rev_share_percentage')}</label>
                                 <input type="number" value={editedData.commission || ''} onChange={(e) => onDataChange('commission', e.target.value)} className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2" min="0" max="100" step="0.1" />
+                                {isPartnerRole && <p className="mt-1 text-xs text-gray-500">Set location-specific percentages under Location revenue share in this partner&apos;s Admin record.</p>}
                             </div>
                         )}
                         {showPayoutFields && (
@@ -331,7 +334,7 @@ const ClientAdminCard = ({ client, onPermissionChange, featuresList, commandsLis
         const showPayoutFields = isPartnerRole || showClientPayoutFields;
         const allFeatures = isAdminRole
             ? getEffectiveAdminFeatures(client, featuresList)
-            : { ...Object.fromEntries((featuresList || []).map(k => [k, false])), ...(client.features || {}) };
+            : { ...Object.fromEntries((featuresList || []).map(k => [k, k === 'location' || k === 'place'])), ...(client.features || {}) };
         const allCommands = isAdminRole
             ? Object.fromEntries((commandsList || []).map(k => [k, true]))
             : { ...Object.fromEntries((commandsList || []).map(k => [k, false])), ...(client.commands || {}) };
@@ -395,7 +398,7 @@ const ClientAdminCard = ({ client, onPermissionChange, featuresList, commandsLis
                         )}
                         {showPayoutFields && (
                             <>
-                                <p><strong>Rev Share:</strong> {Number(client.revShare ?? client.commission) > 0 ? `${client.revShare ?? client.commission}%` : 'Station %'}</p>
+                                <p><strong>{isPartnerRole ? 'Default revenue share:' : 'Rev Share:'}</strong> {Number(client.revShare ?? client.commission) > 0 ? `${client.revShare ?? client.commission}%` : 'Station %'}</p>
                                 <p><strong>Payment Schedule:</strong> {formatOptionLabel(PAYMENT_SCHEDULE_OPTIONS, client.paymentSchedule || 'monthly')}</p>
                                 <p><strong>Payment Admin:</strong> {getPaymentAdminLabel(client.paymentAdmin || 'george')}</p>
                             </>
@@ -413,6 +416,8 @@ const ClientAdminCard = ({ client, onPermissionChange, featuresList, commandsLis
                     <ClientLoginMfa client={client} onUpdate={onLoginMfaUpdate} />
                 )}
                 <div className="p-2">
+                    {isPartnerRole && canManageActiveState && <PartnerRevenueShares key={client.uid} client={client} kiosks={allStationsData}
+                        open={openSection === 'location_revenue_share'} onToggle={() => toggleSection('location_revenue_share')} />}
                     <SectionButton section="features" />
                     {openSection === 'features' && (
                         <div className={`rounded-md p-2 mt-1 ${isAdminRole ? 'bg-gray-100 opacity-60' : 'bg-gray-50'}`}>
@@ -432,6 +437,8 @@ const ClientAdminCard = ({ client, onPermissionChange, featuresList, commandsLis
                             ))}
                         </div>
                     )}
+                    {isPartnerRole && <EventChargingAffiliate key={client.uid} client={client} canManage={canManageActiveState} onUpdate={onAffiliateUpdate}
+                        open={openSection === 'eventcharging_affiliate'} onToggle={() => toggleSection('eventcharging_affiliate')} />}
                     <SectionButton section="commands" />
                     {openSection === 'commands' && (
                         <div className={`rounded-md p-2 mt-1 ${isAdminRole ? 'bg-gray-100 opacity-60' : 'bg-gray-50'}`}>

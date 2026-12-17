@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { verifiedTunnel } from '../../utils/tunnelVerification.js';
 import { isKioskActive } from '../../utils/helpers';
 
 function formatCheckedAt(value) {
@@ -29,7 +30,7 @@ export default function SshConnectivityPanel({
             .filter((kiosk) => kiosk?.ngrok === true && kiosk?.stationid && isKioskActive(kiosk, referenceTime))
             .sort((left, right) => String(left.stationid).localeCompare(String(right.stationid)))
     ), [kiosks, referenceTime]);
-    const connections = useMemo(() => (
+    const candidates = useMemo(() => (
         [
             ...connectedKiosks.map((kiosk) => ({ type: 'ssh', kiosk })),
             ...connectedNgrokKiosks.map((kiosk) => ({ type: 'ngrok', kiosk })),
@@ -67,6 +68,27 @@ export default function SshConnectivityPanel({
         });
     }, [connectedNgrokKiosks, onRefreshNgrok]);
 
+    const [now, setNow] = useState(Date.now);
+    const refreshAll = () => {
+        connectedKiosks.forEach(onRefresh);
+        connectedNgrokKiosks.forEach(onRefreshNgrok);
+    };
+    const refreshRef = useRef(refreshAll);
+    useEffect(() => { refreshRef.current = refreshAll; });
+    const hasCandidates = candidates.length > 0;
+    useEffect(() => {
+        if (!hasCandidates) return;
+        const clock = setInterval(() => setNow(Date.now()), 1000);
+        const poll = setInterval(() => refreshRef.current(), 60_000);
+        return () => {
+            clearInterval(clock);
+            clearInterval(poll);
+        };
+    }, [hasCandidates]);
+    const connections = candidates.filter(({ type, kiosk }) =>
+        verifiedTunnel((type === 'ssh' ? statusByStation : ngrokStatusByStation)?.[kiosk.stationid], now)
+    );
+
     return (
         <section
             className="mb-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
@@ -79,10 +101,7 @@ export default function SshConnectivityPanel({
                 </div>
                 <button
                     type="button"
-                    onClick={() => {
-                        connectedKiosks.forEach(onRefresh);
-                        connectedNgrokKiosks.forEach(onRefreshNgrok);
-                    }}
+                    onClick={refreshAll}
                     disabled={connectedKiosks.length === 0 && connectedNgrokKiosks.length === 0}
                     className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
@@ -91,7 +110,7 @@ export default function SshConnectivityPanel({
             </div>
 
             {connections.length === 0 ? (
-                <p className="mt-4 rounded-lg bg-slate-50 px-3 py-4 text-sm text-slate-600">No active remote connections.</p>
+                <p className="mt-4 rounded-lg bg-slate-50 px-3 py-4 text-sm text-slate-600">No verified remote connections.</p>
             ) : (
                 <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                     {connections.map(({ type, kiosk }) => {

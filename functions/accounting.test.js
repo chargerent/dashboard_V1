@@ -2,11 +2,14 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const {ACCOUNTING_ADMIN_UID} = require("./accountingAccess");
 const {
   createAccountingService,
   normalizeInvoiceDraft,
   summarizeCompany,
 } = require("./accounting");
+
+const auth = {uid: ACCOUNTING_ADMIN_UID, isAdmin: true, profile: {username: "chargerent"}};
 
 const fakeAdmin = {
   firestore: {
@@ -67,7 +70,7 @@ function fakeDb({company = null, bankConnections = [], invoices = [], reconcilia
 
 test("empty accounting workspace returns a safe unconfigured overview", async () => {
   const service = createAccountingService({db: fakeDb(), admin: fakeAdmin});
-  const overview = await service.getOverview();
+  const overview = await service.getOverview({authState: auth});
 
   assert.equal(overview.company.configured, false);
   assert.equal(overview.company.legalName, "Ocharge LLC");
@@ -103,7 +106,7 @@ test("overview exposes bank metadata without provider credentials", async () => 
       }],
     }),
   });
-  const overview = await service.getOverview();
+  const overview = await service.getOverview({authState: auth});
 
   assert.equal(overview.company.legalName, "Ocharge LLC");
   assert.equal(overview.company.openInvoiceCents, 12500);

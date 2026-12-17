@@ -1037,7 +1037,7 @@ export default function UiProfilesPage({
                     </div>
                     {editable ? <StationPlaceEditor station={kiosk} request={profileRequest} onUpdate={updateStation} onStatus={setSaveStatus} cache={placeDrafts} onDirty={markStationDirty} onBusy={setStationBusy} disabled={busy || capabilities.stationSettings !== 1} />
                       : <p className="mt-2 text-xs text-slate-600">{kiosk.info?.place || 'No place set'}</p>}
-                    {editable && <StationLocationEditor station={kiosk} request={profileRequest} onUpdate={updateStation} onStatus={setSaveStatus} onDirty={markStationDirty} onBusy={setStationBusy}
+                    {editable && <StationLocationEditor station={kiosk} currentUser={currentUser} request={profileRequest} onUpdate={updateStation} onStatus={setSaveStatus} onDirty={markStationDirty} onBusy={setStationBusy}
                       disabled={busy || capabilities.clientStationLocations !== 1} pricingEnabled={capabilities.clientStationPricingOverrides === 1} barcodeIntegrationControl={barcodeIntegrationControl} />}
                     {isAdmin && isClientWorkspaceStation(kiosk) && <button type="button" aria-label={`Change client for ${kiosk.stationid}`}
                       disabled={busy || capabilities.clientStationAssignment !== 1} onClick={() => setChangeClientStation(kiosk)}

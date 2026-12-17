@@ -256,8 +256,8 @@ test('mobile station settings remain usable and transferring is keyboard accessi
   const errors = await open(page);
   await expect(page.getByText('Desktop required')).toHaveCount(0);
   await page.getByRole('button', {name: 'Location and pricing for US8012'}).click();
-  await page.getByRole('dialog').getByRole('button', {name: 'Wi-Fi', exact: true}).click();
-  await expect(page.getByRole('dialog').getByLabel('Wi-Fi name', {exact: true})).toBeVisible();
+  await expect(page.getByRole('dialog').getByRole('button', {name: 'Wi-Fi', exact: true})).toHaveCount(0);
+  await expect(page.getByRole('dialog').getByLabel('Location name', {exact: true})).toBeVisible();
   await page.getByRole('dialog').getByRole('button', {name: 'Close', exact: true}).click();
   await page.screenshot({path: '.codex-tmp/client-station-workspace/editor-mobile.png', fullPage: true});
   await page.getByRole('button', {name: 'Add station to CLIENT', exact: true}).click();

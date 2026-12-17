@@ -1884,3 +1884,39 @@ test('fresh library inventory assigns an item barcode once and publishes pool ex
   assert.equal(stored.libraryBarcodeInventory.awaitingBarcode, 1); assert.equal(stored.count, 2);
   assert.equal(f.db.rows.get(`libraryChargerItems/${chargerKey('NEW-CHARGER')}`), undefined);
 });
+
+test('support close settles the immutable local rental without claiming a physical return',async()=>{
+ const f=fixture(),e=await f.event();await f.service.ingest(f.installation,f.kiosk,e);f.advance(30*60000);
+ const rentalId='pi_paid';f.db.rows.set('supportTickets/CASE-CLOSE',{linkedRental:{documentId:rentalId}});
+ const closes=require('./supportRentalClose').createSupportRentalClose({db:f.db,admin:{firestore:{FieldValue:{serverTimestamp:()=>new Date(f.clock())}}},now:f.clock});
+ const data={ticketId:'CASE-CLOSE',rentalId,requestId:'close-local-original-001'},auth={uid:'admin',isAdmin:true};
+ const quote=await closes.preview(data,auth);assert.equal(quote.amountCents,200);
+ await closes.start({...data,quoteVersion:quote.quoteVersion},auth);await f.service.settle(rentalId);
+ assert.equal((await closes.status(data,auth)).state,'completed');
+ let rental=f.db.rows.get('rentals/'+rentalId);assert.equal(rental.totalCharged,2);assert.equal(rental.physicalReturnStatus,'outstanding');
+ const closed=structuredClone(rental);
+ f.advance(60000);await f.service.ingest(f.installation,f.kiosk,returnEvent(f,e));await f.service.tick();
+ rental=f.db.rows.get('rentals/'+rentalId);assert.deepEqual(rental,closed);
+ assert.equal(rental.totalCharged,2);assert.equal(f.calls.filter(c=>c[0]==='capture').length,1);
+ f.advance(60000);const delayed=returnEvent(f,e);delayed.eventId='return-uncorrelated-after-close';delete delayed.rentalTransactionId;
+ await f.service.ingest(f.installation,f.kiosk,delayed);await f.service.tick();
+ const pending=[...f.db.rows.entries()].find(([key,row])=>key.startsWith('localStationEvents/')&&row.event?.eventId===delayed.eventId)?.[1];
+ assert.equal(pending?.state,'ignored_closed_rental');
+ assert.equal(f.db.rows.get('rentals/'+rentalId).totalCharged,2);
+});
+
+test('dashboard-closed local rentals ignore delayed returns and a newer open rental still returns normally',async()=>{
+ const f=fixture(),old=await f.event();await f.service.ingest(f.installation,f.kiosk,old);f.advance(30*60000);
+ const closed={...f.db.rows.get('rentals/pi_paid'),status:'returned',forceClosed:true,
+  returnTime:new Date(f.clock()).toISOString(),totalCharged:2,paymentSettlement:{status:'completed',finalChargeCents:200}};
+ f.db.rows.set('rentals/pi_paid',closed);f.db.rows.delete('localStationBillingJobs/pi_paid');
+ const original=structuredClone(closed);f.advance(60000);
+ await f.service.ingest(f.installation,f.kiosk,returnEvent(f,old));await f.service.tick();assert.deepEqual(f.db.rows.get('rentals/pi_paid'),original);
+ f.advance(60000);const next=await f.event({eventId:'rental-after-close',transactionId:'transaction-after-close',paymentIntentId:'pi_newloan'});
+ await f.service.ingest(f.installation,f.kiosk,next);f.advance(60000);
+ const returned={...returnEvent(f,next),eventId:'return-new-open-rental'};delete returned.rentalTransactionId;
+ await f.service.ingest(f.installation,f.kiosk,returned);await f.service.tick();
+ assert.equal(f.db.rows.get('rentals/pi_newloan').returnTime,returned.occurredAt);assert.equal(f.db.rows.get('rentals/pi_newloan').status,'returned');
+ assert.deepEqual(f.db.rows.get('rentals/pi_paid'),original);
+ assert.deepEqual(f.calls.filter(c=>['capture','refund','overage'].includes(c[0])).map(c=>[c[0],c[1]]),[['capture','pi_newloan']]);
+});

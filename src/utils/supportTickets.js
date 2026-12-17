@@ -4,7 +4,6 @@ export const SUPPORT_CATEGORIES = [
   { value: 'customer_support', label: 'Customer support' },
   { value: 'sales', label: 'Sales' },
   { value: 'partnership', label: 'Partnerships' },
-  { value: 'general', label: 'General' },
 ];
 
 export const SUPPORT_STATUSES = [
@@ -40,7 +39,7 @@ export const STATUS_STYLES = {
 const categoryLabelMap = new Map(SUPPORT_CATEGORIES.map(({ value, label }) => [value, label]));
 const statusLabelMap = new Map(SUPPORT_STATUSES.map(({ value, label }) => [value, label]));
 
-export const supportCategoryLabel = (value) => categoryLabelMap.get(value) || 'General';
+export const supportCategoryLabel = (value) => categoryLabelMap.get(value) || 'Uncategorized';
 export const supportStatusLabel = (value) => statusLabelMap.get(value) || 'New';
 
 export const isResolvedSupportStatus = (value) => ['resolved', 'closed'].includes(value);

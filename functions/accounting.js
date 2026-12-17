@@ -1,4 +1,9 @@
 /* eslint-env node */
+const {createHash} = require("node:crypto");
+const {snapshotInvoiceProducts} = require("./accountingProducts");
+const {getAccountingCompany} = require("./accountingCompanies");
+const {assertAccountingAccess} = require("./accountingAccess");
+const {snapshotClient} = require("./accountingClients");
 
 const ACCOUNTING_COLLECTION = "accounting";
 const DEFAULT_COMPANY_ID = "chargerent";
@@ -59,8 +64,10 @@ function normalizeEmail(value) {
   return email;
 }
 
-function normalizeInvoiceDraft(data = {}) {
-  const customerName = String(data.customerName || "").trim();
+function normalizeInvoiceDraft(data = {}, expectedCurrency = "USD") {
+  const clientId = String(data.clientId || "");
+  if (clientId && !/^client_[a-f0-9]{32}$/.test(clientId)) throw validationError("Invalid client selection.");
+  const customerName = String(data.customerName || "").trim().replace(/\s+/g, " ");
   if (!customerName || customerName.length > 160) {
     throw validationError("Customer name is required and must be 160 characters or fewer.");
   }
@@ -75,10 +82,10 @@ function normalizeInvoiceDraft(data = {}) {
 
   const lineItems = data.lineItems.map((item, index) => {
     const description = String(item?.description || "").trim();
-    const quantityMillis = Number(item?.quantityMillis);
-    const unitPriceCents = Number(item?.unitPriceCents);
-    if (!description || description.length > 240) {
-      throw validationError(`Line ${index + 1} needs a description of 240 characters or fewer.`);
+    const quantityMillis = item?.quantityMillis;
+    const unitPriceCents = item?.unitPriceCents;
+    if (!description || description.length > 2000) {
+      throw validationError(`Line ${index + 1} needs a description of 2000 characters or fewer.`);
     }
     if (!Number.isSafeInteger(quantityMillis) || quantityMillis <= 0 || quantityMillis > 1000000) {
       throw validationError(`Line ${index + 1} has an invalid quantity.`);
@@ -88,30 +95,65 @@ function normalizeInvoiceDraft(data = {}) {
     }
     const lineTotalCents = Math.round((quantityMillis * unitPriceCents) / 1000);
     if (!Number.isSafeInteger(lineTotalCents)) throw validationError(`Line ${index + 1} total is too large.`);
-    return {description, quantityMillis, unitPriceCents, lineTotalCents};
+    const productId = String(item?.productId || "").trim();
+    if (productId && !/^product_[A-Z0-9][A-Z0-9_-]{0,39}$/.test(productId)) throw validationError("Invalid product selection.");
+    const pricingMode = String(item?.pricingMode || "one_time");
+    if (!["one_time", "monthly", "event"].includes(pricingMode)) throw validationError("Invalid product pricing option.");
+    // Keep historical duration metadata, but new event lines use one 1–7 day package.
+    const eventDays = pricingMode === "event" && item?.eventDays != null ? Number(item.eventDays) : null;
+    if (eventDays !== null && (!Number.isInteger(eventDays) || eventDays < 1 || eventDays > 7)) throw validationError("Event duration must be 1–7 days.");
+    const productName = String(item?.productName || "").trim();
+    if (productName.length > 120) throw validationError("Product name is too long.");
+    const incomeAccount = item?.incomeAccount === "equipment_income" ? "equipment_income" : "service_income";
+    return {description, quantityMillis, unitPriceCents, lineTotalCents, productId, productName,
+      sku: String(item?.sku || "").slice(0, 40), pricingMode, eventDays, incomeAccount,
+      productVersion: Number.isSafeInteger(item?.productVersion) ? item.productVersion : null,
+      unitPriceSource: item?.unitPriceSource === "catalog" ? "catalog" : "custom",
+    };
   });
 
   const subtotalCents = lineItems.reduce((total, item) => total + item.lineTotalCents, 0);
   if (!Number.isSafeInteger(subtotalCents)) throw validationError("Invoice subtotal is too large.");
 
   const taxEnabled = data.taxEnabled === true;
-  const taxRateBps = taxEnabled ? Number(data.taxRateBps) : 0;
-  if (taxEnabled && (!Number.isSafeInteger(taxRateBps) || taxRateBps <= 0 || taxRateBps > MAX_TAX_RATE_BPS)) {
+  const taxRateMilliPercent = taxEnabled ? Number(data.taxRateMilliPercent ?? Number(data.taxRateBps) * 10) : 0;
+  const taxRateBps = taxRateMilliPercent / 10;
+  if (taxEnabled && (!Number.isSafeInteger(taxRateMilliPercent) || taxRateBps <= 0 || taxRateBps > MAX_TAX_RATE_BPS)) {
     throw validationError("Sales tax rate must be greater than 0% and no more than 25%.");
   }
-  const taxCents = taxEnabled ? Math.round((subtotalCents * taxRateBps) / 10000) : 0;
+  const taxCents = taxEnabled ? Number((BigInt(subtotalCents) * BigInt(taxRateMilliPercent) + 50000n) / 100000n) : 0;
   const totalCents = subtotalCents + taxCents;
+  if (!Number.isSafeInteger(totalCents) || totalCents > 1000000000000) throw validationError("Invoice total is too large.");
+  const currency = normalizeCurrency(data.currency || expectedCurrency);
+  if (!["USD", "CAD"].includes(expectedCurrency) || currency !== expectedCurrency) throw validationError(`This company requires ${expectedCurrency} invoices.`);
+  const optionalText = (value, maximum, label) => {
+    const result = String(value || "").trim();
+    if (result.length > maximum) throw validationError(`${label} is too long.`);
+    return result;
+  };
+  const days = Math.round((Date.parse(dueDate) - Date.parse(issueDate)) / 86400000);
+  for (const value of [data.billingAddress, data.shippingAddress]) {
+    if (String(value || "").split(/\r?\n/).length > 10) throw validationError("Addresses must contain no more than 10 lines.");
+  }
 
   return {
+    clientId,
+    clientVersion: Number.isSafeInteger(data.clientVersion) ? data.clientVersion : null,
     customerName,
     customerEmail: normalizeEmail(data.customerEmail),
+    billingAddress: optionalText(data.billingAddress, 600, "Billing address"),
+    shippingAddress: optionalText(data.shippingAddress, 600, "Shipping address"),
+    paymentTerms: optionalText(data.paymentTerms || (days === 0 ? "Due on receipt" : `Net ${days}`), 80, "Payment terms"),
+    purchaseOrder: optionalText(data.purchaseOrder, 100, "PO / reference"),
+    notes: optionalText(data.notes, 2000, "Invoice notes"),
     issueDate,
     dueDate,
-    currency: normalizeCurrency(data.currency || DEFAULT_COMPANY.baseCurrency),
+    currency,
     lineItems,
     subtotalCents,
     taxEnabled,
     taxRateBps,
+    taxRateMilliPercent,
     taxCents,
     totalCents,
     balanceDueCents: totalCents,
@@ -162,18 +204,36 @@ function serializeInvoice(docSnap) {
   const invoice = docSnap.data() || {};
   return {
     id: docSnap.id,
+    clientId: String(invoice.clientId || ""),
+    clientVersion: invoice.clientVersion || null,
     invoiceNumber: String(invoice.invoiceNumber || "").trim(),
     customerName: String(invoice.customerName || "").trim(),
+    customerEmail: String(invoice.customerEmail || "").trim(),
+    billingAddress: String(invoice.billingAddress || ""),
+    shippingAddress: String(invoice.shippingAddress || ""),
+    paymentTerms: String(invoice.paymentTerms || ""),
+    purchaseOrder: String(invoice.purchaseOrder || ""),
+    notes: String(invoice.notes || ""),
+    lineItems: (invoice.lineItems || []).map(({description, quantityMillis, unitPriceCents, lineTotalCents, productId, productName, sku, pricingMode, eventDays, incomeAccount, productVersion, unitPriceSource}) => ({description, quantityMillis, unitPriceCents, lineTotalCents, productId: productId || "", productName: productName || "", sku: sku || "", pricingMode: pricingMode || "one_time", eventDays: eventDays || null, incomeAccount: incomeAccount || "service_income", productVersion: productVersion || null, unitPriceSource: unitPriceSource || "custom"})),
+    paidCents: nonNegativeInteger(invoice.paidCents),
     status: String(invoice.status || "draft").trim(),
     currency: normalizeCurrency(invoice.currency),
     totalCents: nonNegativeInteger(invoice.totalCents),
     balanceDueCents: nonNegativeInteger(invoice.balanceDueCents),
     subtotalCents: nonNegativeInteger(invoice.subtotalCents),
     taxEnabled: invoice.taxEnabled === true,
-    taxRateBps: invoice.taxEnabled === true ? nonNegativeInteger(invoice.taxRateBps) : 0,
+    taxRateBps: invoice.taxEnabled === true ? Number(invoice.taxRateBps || 0) : 0,
+    taxRateMilliPercent: invoice.taxEnabled === true ? nonNegativeInteger(invoice.taxRateMilliPercent ?? Number(invoice.taxRateBps) * 10) : 0,
     taxCents: invoice.taxEnabled === true ? nonNegativeInteger(invoice.taxCents) : 0,
     issueDate: serializeTimestamp(invoice.issueDate),
     dueDate: serializeTimestamp(invoice.dueDate),
+    sourceQuoteId: String(invoice.sourceQuoteId || ""),
+    sourceQuoteNumber: String(invoice.sourceQuoteNumber || ""),
+    recurringScheduleId: String(invoice.recurringScheduleId || ""),
+    recurringPeriod: String(invoice.recurringPeriod || ""),
+    leasePeriodStart: String(invoice.leasePeriodStart || ""),
+    leasePeriodEnd: String(invoice.leasePeriodEnd || ""),
+    emailDelivery: invoice.emailDelivery ? {status: String(invoice.emailDelivery.status || ""), to: String(invoice.emailDelivery.to || ""), cc: String(invoice.emailDelivery.cc || ""), attempts: Number(invoice.emailDelivery.attempts || 0), sentAt: serializeTimestamp(invoice.emailDelivery.sentAt), lastError: String(invoice.emailDelivery.lastError || "")} : null,
   };
 }
 
@@ -196,7 +256,9 @@ function createAccountingService({db, admin, companyId = DEFAULT_COMPANY_ID}) {
   if (!db) throw new Error("Accounting requires Firestore.");
   if (!admin?.firestore?.FieldValue?.serverTimestamp) throw new Error("Accounting requires Firebase Admin.");
 
-  async function getOverview() {
+  const defaults = getAccountingCompany(companyId);
+  async function getOverview({authState} = {}) {
+    assertAccountingAccess(authState, companyId);
     const companyRef = db.collection(ACCOUNTING_COLLECTION).doc(companyId);
     const [companySnap, bankConnectionsSnap, invoicesSnap, reconciliationsSnap] = await Promise.all([
       companyRef.get(),
@@ -207,7 +269,7 @@ function createAccountingService({db, admin, companyId = DEFAULT_COMPANY_ID}) {
 
     const company = companySnap.exists ? companySnap.data() || {} : {};
     return {
-      company: summarizeCompany(company),
+      company: summarizeCompany({...defaults, ...company}),
       bankConnections: bankConnectionsSnap.docs.map(serializeBankConnection),
       recentInvoices: invoicesSnap.docs.map(serializeInvoice),
       latestReconciliation: serializeReconciliation(reconciliationsSnap.docs[0]),
@@ -221,9 +283,10 @@ function createAccountingService({db, admin, companyId = DEFAULT_COMPANY_ID}) {
   }
 
   async function createDraftInvoice(data = {}, authState = {}) {
-    if (!authState.uid) throw new Error("Administrator identity is required.");
+    assertAccountingAccess(authState, companyId);
     const requestId = normalizeRequestId(data.requestId);
-    const draft = normalizeInvoiceDraft(data);
+    const draft = normalizeInvoiceDraft(data, defaults.baseCurrency);
+    const fingerprint = createHash("sha256").update(JSON.stringify(draft)).digest("hex");
     const companyRef = db.collection(ACCOUNTING_COLLECTION).doc(companyId);
     const requestRef = companyRef.collection("invoiceRequests").doc(requestId);
     const invoiceRef = companyRef.collection("invoices").doc();
@@ -234,16 +297,18 @@ function createAccountingService({db, admin, companyId = DEFAULT_COMPANY_ID}) {
       const requestSnap = await transaction.get(requestRef);
       if (requestSnap.exists) {
         const existing = requestSnap.data() || {};
+        if (existing.fingerprint !== fingerprint) throw validationError("This invoice request was already used for different data. Refresh before creating another invoice.");
         return {invoiceId: String(existing.invoiceId || ""), duplicate: true};
       }
 
       const companySnap = await transaction.get(companyRef);
       const company = companySnap.exists ? companySnap.data() || {} : {};
+      const resolvedDraft = await snapshotClient({transaction, companyRef, draft: await snapshotInvoiceProducts({transaction, companyRef, draft})});
       const sequence = Number.isSafeInteger(Number(company.nextInvoiceNumber)) && Number(company.nextInvoiceNumber) >= DEFAULT_COMPANY.startingInvoiceNumber ?
         Number(company.nextInvoiceNumber) : DEFAULT_COMPANY.startingInvoiceNumber;
       const invoiceNumber = String(sequence);
       const invoice = {
-        ...draft,
+        ...resolvedDraft,
         invoiceNumber,
         invoiceSequence: sequence,
         status: "draft",
@@ -256,15 +321,16 @@ function createAccountingService({db, admin, companyId = DEFAULT_COMPANY_ID}) {
       transaction.set(invoiceRef, invoice);
       transaction.set(companyRef, {
         configured: true,
-        legalName: DEFAULT_COMPANY.legalName,
-        baseCurrency: DEFAULT_COMPANY.baseCurrency,
-        timezone: DEFAULT_COMPANY.timezone,
+        legalName: defaults.legalName,
+        baseCurrency: defaults.baseCurrency,
+        timezone: defaults.timezone,
         nextInvoiceNumber: sequence + 1,
         invoiceTaxMode: "per_invoice",
         updatedAt: timestamp,
         createdAt: company.createdAt || timestamp,
       }, {merge: true});
       transaction.set(requestRef, {
+        fingerprint,
         invoiceId: invoiceRef.id,
         invoiceNumber,
         createdAt: timestamp,

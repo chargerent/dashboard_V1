@@ -468,6 +468,7 @@ export function normalizePhoneDevice(rawDevice = {}, documentId = '') {
         stationLinkReady: inventory.media?.stationLinkReady === true,
         stationLinkConnected: inventory.media?.stationLinkConnected === true,
         supportsStationBackground: inventory.media?.supportsStationBackground === true,
+        supportsSynchronizedMedia: inventory.media?.supportsSynchronizedMedia === true,
         moduleControl: {
           state: String(inventory.media?.moduleControl?.state || ''),
           hardwareVendor: String(inventory.media?.moduleControl?.hardwareVendor || ''),

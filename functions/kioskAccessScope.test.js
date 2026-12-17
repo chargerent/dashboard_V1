@@ -16,7 +16,7 @@ test("buildKioskAccessRecord normalizes the station and ownership identifiers", 
     stationId: "US8004",
     kioskDocId: "provision-1",
     clientId: "CLIENT-ONE",
-    repId: "PARTNER-ONE",
+    repId: "PARTNER-ONE", repIds: ["PARTNER-ONE"],
   });
 });
 
@@ -63,7 +63,7 @@ test("syncKioskAccessFromWrite writes a new ownership projection", async () => {
   const f = projectionFixture(kiosk);
   const result = await syncKioskAccessFromWrite({before: null, after: kiosk, kioskDocId: 'provision-1', db: f.db, serverTimestamp: () => 'timestamp'});
   assert.equal(result.changed, true);
-  assert.deepEqual(f.writes, [{id: 'US8004', data: {stationId: 'US8004', kioskDocId: 'provision-1', clientId: 'CLIENT-ONE', repId: 'PARTNER-ONE', updatedAt: 'timestamp'}}]);
+  assert.deepEqual(f.writes, [{id: 'US8004', data: {stationId: 'US8004', kioskDocId: 'provision-1', clientId: 'CLIENT-ONE', repId: 'PARTNER-ONE', repIds: ['PARTNER-ONE'], updatedAt: 'timestamp'}}]);
 });
 
 test("syncKioskAccessFromWrite safely removes an old station projection", async () => {

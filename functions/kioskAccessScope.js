@@ -1,6 +1,8 @@
 /* eslint-env node */
 
 const KIOSK_ACCESS_COLLECTION = "kioskAccess";
+const {createHash} = require('node:crypto');
+const {partnerIds, locationScopeKey, applyPartnerAllocation} = require('./locationPartnerShares.mjs');
 
 function normalizeIdentifier(value) {
   return String(value || "").trim().toUpperCase();
@@ -17,6 +19,8 @@ function buildKioskAccessRecord(kioskDocId, kiosk) {
     kioskDocId: String(kioskDocId || "").trim(),
     clientId: normalizeIdentifier(kiosk.info?.client || kiosk.info?.clientId),
     repId: normalizeIdentifier(kiosk.info?.rep || kiosk.info?.repId),
+    repIds: partnerIds(kiosk.info),
+    ...(Array.isArray(kiosk.info?.partnerShares) ? {partnerSharesVersion: 1, partnerShares: kiosk.info.partnerShares} : {}),
     ...(kiosk.clientAssignment?.assignedAt ? {rentalSince: kiosk.clientAssignment.assignedAt, assignmentVersion: Number(kiosk.clientAssignment.version || 0)} : {}),
   };
 }
@@ -27,7 +31,15 @@ function kioskAccessRecordsEqual(left, right) {
   return left.stationId === right.stationId &&
     left.kioskDocId === right.kioskDocId &&
     left.clientId === right.clientId &&
-    left.repId === right.repId && left.rentalSince === right.rentalSince && left.assignmentVersion === right.assignmentVersion;
+    left.repId === right.repId && JSON.stringify(left.repIds || []) === JSON.stringify(right.repIds || []) &&
+    JSON.stringify(left.partnerShares || null) === JSON.stringify(right.partnerShares || null) &&
+    left.rentalSince === right.rentalSince && left.assignmentVersion === right.assignmentVersion;
+}
+
+async function buildCurrentKioskAccessRecord(transaction, db, kioskDocId, kiosk) {
+  const id = createHash('sha256').update(locationScopeKey(kiosk)).digest('hex');
+  const config = await transaction.get(db.collection('locationPartnerShares').doc(id));
+  return buildKioskAccessRecord(kioskDocId, applyPartnerAllocation(kiosk, config.data()));
 }
 
 async function syncKioskAccessFromWrite({
@@ -40,7 +52,7 @@ async function syncKioskAccessFromWrite({
   const previous = buildKioskAccessRecord(kioskDocId, before);
   const desired = buildKioskAccessRecord(kioskDocId, after);
 
-  if (kioskAccessRecordsEqual(previous, desired)) {
+  if (kioskAccessRecordsEqual(previous, desired) && locationScopeKey(before) === locationScopeKey(after)) {
     return {changed: false, stationId: desired?.stationId || previous?.stationId || ""};
   }
 
@@ -49,7 +61,7 @@ async function syncKioskAccessFromWrite({
     // Trigger delivery can be delayed or reordered. Re-read the current kiosk
     // in this transaction rather than restoring ownership from an old event.
     const live = await transaction.get(db.collection('kiosks').doc(kioskDocId));
-    const current = live.exists ? buildKioskAccessRecord(kioskDocId, live.data()) : null;
+    const current = live.exists ? await buildCurrentKioskAccessRecord(transaction, db, kioskDocId, live.data()) : null;
     const oldRef = previous && previous.stationId !== current?.stationId ? collection.doc(previous.stationId) : null;
     const newRef = current ? collection.doc(current.stationId) : null;
     const oldProjection = oldRef ? await transaction.get(oldRef) : null;
@@ -64,6 +76,7 @@ async function syncKioskAccessFromWrite({
 module.exports = {
   KIOSK_ACCESS_COLLECTION,
   buildKioskAccessRecord,
+  buildCurrentKioskAccessRecord,
   kioskAccessRecordsEqual,
   syncKioskAccessFromWrite,
 };

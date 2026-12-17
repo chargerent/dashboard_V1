@@ -1,3 +1,4 @@
+import {hasPartner} from '../../functions/locationPartnerShares.mjs';
 import {stationRentalScopes} from '../utils/clientStationWorkspace.js';
 import {stripeOfflineRefundId, stripeOfflineAmountPending} from '../utils/stripeOfflinePayments.js';
 // src/pages/RentalsPage.jsx
@@ -1044,7 +1045,7 @@ export default function RentalsPage({ onNavigateToDashboard, onNavigateToAdmin, 
 
         if (clientInfo && !clientInfo.isAdmin) {
             if (clientInfo.role === 'partner') {
-                rentals = rentals.filter(r => textEquals(r.repId, clientInfo.clientId));
+                rentals = rentals.filter(r => hasPartner((allStationsData || []).find(station => station.stationid === r.rentalStationid)?.info, clientInfo.clientId));
             } else {
                 rentals = rentals.filter(r => textEquals(r.clientId, clientInfo.clientId));
             }

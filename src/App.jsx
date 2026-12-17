@@ -8,12 +8,15 @@ import { subscribeUserToPush } from './push';
 import { translations } from './utils/translations';
 import LoginPage from './pages/LoginPage';
 import DashboardPage from './pages/DashboardPage.jsx';
+import { acceptTunnelCheck } from './utils/tunnelVerification.js';
 import { isKioskOnline, isNewSchemaKiosk, isV2Kiosk, normalizeKioskData, normalizeKioskInfoForSchema } from './utils/helpers.js';
 import { callFunctionWithAuth } from './utils/callableRequest.js';
+import { canAccessAccounting } from './utils/accountingAccess.js';
 import { CTF7_OPERATOR_ACTIONS, applyCtf7EjectResults } from './utils/ctf7.js';
 import { getFirestoreKioskStationId } from './utils/firestoreStationId.js';
 import { normalizePhoneDevice } from './utils/phoneControl.js';
 import { batchRentalStationIds } from './utils/clientStationWorkspace.js';
+import {subscribeKiosksWithPartnerAccess} from './utils/locationPartnerSubscriptions.js';
 import {
   applyRefundConfirmationToRental,
   isPendingRefundStatus,
@@ -84,7 +87,7 @@ function readActivityNavigation() {
     page: supportTicketId ? 'support-case'
       : import.meta.env.DEV && ['accounting-preview', 'payter-preview', 'profiles-preview', 'chargedrops-client-setup-preview', 'chargedrops-client-portal-preview', 'regional-partner-onboarding-preview', 'regional-partner-invite-preview'].includes(requestedPage)
       ? requestedPage
-      : requestedPage === 'admin' ? 'admin' : requestedPage === 'demos' ? 'demos' : requestedPage === 'activity'
+      : requestedPage === 'accounting' ? 'accounting' : requestedPage === 'admin' ? 'admin' : requestedPage === 'demos' ? 'demos' : requestedPage === 'activity'
         ? 'activity'
         : ['media', 'chargerent-media'].includes(requestedPage) ? 'media' : 'dashboard',
     stationId: String(params.get('station') || '').trim().toUpperCase(),
@@ -515,9 +518,9 @@ function buildScopedKioskQuery(kiosksCollectionRef, clientInfo) {
     };
   }
 
-  const scopeField = isPartnerClient(clientInfo) ? 'info.rep' : 'info.client';
+  const scopeField = isPartnerClient(clientInfo) ? 'repIds' : 'info.client';
   return {
-    queryRef: scopeValues.length === 1
+    queryRef: isPartnerClient(clientInfo) ? query(collection(db, 'kioskAccess'), where('repIds', 'array-contains', String(clientInfo.clientId).trim().toUpperCase())) : scopeValues.length === 1
       ? query(kiosksCollectionRef, where(scopeField, '==', scopeValues[0]))
       : query(kiosksCollectionRef, where(scopeField, 'in', scopeValues)),
     scopeType: isPartnerClient(clientInfo) ? 'partner' : 'client',
@@ -645,6 +648,8 @@ function buildClientInfoFromProfile(profile, uid) {
     rentals: false,
     details: false,
     stationid: true,
+    location: true,
+    place: true,
     address: true,
     country: 'all',
     status: false,
@@ -689,6 +694,8 @@ function buildClientInfoFromProfile(profile, uid) {
       rentals: true,
       details: true,
       stationid: true,
+      location: true,
+      place: true,
       address: true,
       country: 'all',
       status: true,
@@ -943,6 +950,7 @@ function App() {
   const outgoingCommandScopesRef = useRef(new Map());
   const moduleChargeControlOverridesRef = useRef(new Map());
   const sshStateOverridesRef = useRef(new Map());
+  const tunnelChecks = useRef(new Map());
   const ngrokStateOverridesRef = useRef(new Map());
   const kioskScreenshotTimeoutRef = useRef(null);
   const currentSocketSessionIdRef = useRef('');
@@ -1690,7 +1698,7 @@ function App() {
     };
 
     // Step 1: Real-time listener for raw Kiosk Data from Firestore
-    const unsubscribeKiosks = onSnapshot(kioskScope.queryRef, (querySnapshot) => {
+    const unsubscribeKiosks = subscribeKiosksWithPartnerAccess(db, kioskScope.queryRef, listenerClientInfo, (querySnapshot) => {
       const shouldLogFirstKioskSnapshot = !startupListenerRef.current.kiosksLogged;
       const now = Date.now();
       const stationIdsInSnapshot = querySnapshot.docs.map(getFirestoreKioskStationId);
@@ -1715,8 +1723,8 @@ function App() {
           scopeType: kioskScope.scopeType,
           stationIds: nextRentalStationIds,
           sinceByStationId: listenerIsPartner ? {} : Object.fromEntries(querySnapshot.docs
-            .filter(doc => doc.data()?.clientAssignment?.assignedAt)
-            .map(doc => [getFirestoreKioskStationId(doc), doc.data().clientAssignment.assignedAt])),
+            .filter(doc => doc.get('clientAssignment.assignedAt'))
+            .map(doc => [getFirestoreKioskStationId(doc), doc.get('clientAssignment.assignedAt')])),
         };
 
         return (
@@ -2324,6 +2332,7 @@ function App() {
   }, [token]);
 
   const onCommand = useCallback(async (stationid, action, moduleid = null, provisionid = null, uiVersion = null, details = null) => {
+    const checkingTunnel = action === 'ssh status' || action === 'ngrok status';
     const isProfilePush = action === 'uichange' && details?.pushOnly === true && details?.suppressCommandToast === true;
     const isScreenshotRequest = action === 'screenshot';
     if (isScreenshotRequest) {
@@ -2334,6 +2343,7 @@ function App() {
       commandToken = await getFreshCommandToken();
     } catch (error) {
       if (isProfilePush) throw error;
+      if (checkingTunnel) return;
       setCommandStatus({
         state: 'error',
         message: error?.message ? `${t('command_failed')} ${error.message}` : t('command_failed'),
@@ -2713,6 +2723,23 @@ function App() {
         version: uiVersion,
       });
       commandSocket.send(JSON.stringify(message));
+      if (checkingTunnel) {
+        const key = action + stationid;
+        const pending = { requestId, sent: Date.now() };
+        tunnelChecks.current.set(key, pending);
+        const update = action === 'ssh status' ? setSshConnectivityByStation : setNgrokConnectivityByStation;
+        setTimeout(() => {
+          if (tunnelChecks.current.get(key) !== pending) return;
+          tunnelChecks.current.delete(key);
+          update(previous => {
+            if (!previous[stationid]) return previous;
+            const next = { ...previous };
+            delete next[stationid];
+            return next;
+          });
+        }, 10_000);
+        return;
+      }
       if (isScreenshotRequest) {
         armKioskScreenshotTimeout(stationid, requestId);
       }
@@ -2738,10 +2765,8 @@ function App() {
         ignoredKiosksRef.current = nextIgnoredKiosks;
       }
 
-      if (action !== 'ssh status' && action !== 'ngrok status') {
-        setCommandStatus({ state: 'sending', message: t('sending_command') });
-      }
-    } else {
+      setCommandStatus({ state: 'sending', message: t('sending_command') });
+    } else if (!checkingTunnel) {
       setCommandStatus({ state: 'error', message: t('connection_lost') });
       if (isScreenshotRequest) {
         failKioskScreenshot(stationid, t('connection_lost'));
@@ -2866,6 +2891,7 @@ function App() {
             }
           } else if (data.action === 'ssh status') {
             const responseStationId = String(data.kiosk || data.stationid || '').trim();
+            if (!acceptTunnelCheck(tunnelChecks.current, data, responseStationId)) return;
             if (responseStationId) {
               const activeSessions = Math.max(0, Number(data.activeSessions || 0));
               const tunnelConnected = data.tunnelConnected === true || data.connected === true || data.ssh === true;
@@ -2874,7 +2900,7 @@ function App() {
                 [responseStationId]: {
                   tunnelConnected,
                   activeSessions,
-                  checkedAt: Number(data.timeresponded || data.checkedAt || Date.now()),
+                  checkedAt: Date.now(),
                   requestId: data.requestId || '',
                 },
               }));
@@ -2887,6 +2913,7 @@ function App() {
             }
           } else if (data.action === 'ngrok status') {
             const responseStationId = String(data.kiosk || data.stationid || '').trim();
+            if (!acceptTunnelCheck(tunnelChecks.current, data, responseStationId)) return;
             if (responseStationId) {
               const tunnelConnected = data.tunnelConnected === true || data.connected === true || data.ngrok === true;
               setNgrokConnectivityByStation((previous) => {
@@ -2898,7 +2925,7 @@ function App() {
                     recentRequestRate: Math.max(0, Number(data.recentRequestRate || 0)),
                     totalRequests: Math.max(0, Number(data.totalRequests || 0)),
                     publicUrl: String(data.publicUrl || ''),
-                    checkedAt: Number(data.timeresponded || data.checkedAt || Date.now()),
+                    checkedAt: Date.now(),
                     requestId: data.requestId || '',
                   };
                 } else {
@@ -2917,9 +2944,10 @@ function App() {
             const isSuccess = data.status == 1;
             const shouldShowCommandStatus = setScopedCommandStatus(data, { state: isSuccess ? 'success' : 'error', message: data.status_en || (isSuccess ? t('command_success') : t('command_failed')) });
             if (isSuccess) {
-              const isConnecting = data.action.endsWith('connect');
+              const isConnecting = data.action.endsWith(' connect');
               const type = data.action.startsWith('ngrok') ? 'ngrok' : 'ssh';
               const responseStationId = data.kiosk || data.stationid;
+              tunnelChecks.current.delete(type + ' status' + responseStationId);
               if (type === 'ssh') {
                 rememberSshStateOverride(
                   sshStateOverridesRef.current,
@@ -3275,7 +3303,7 @@ function App() {
   const handleLogin = () => {
     const navigation = readActivityNavigation();
     setSupportTicketId(navigation.supportTicketId);
-    setPage(navigation.supportTicketId ? 'support-case' : 'dashboard');
+    setPage(navigation.supportTicketId ? 'support-case' : navigation.page === 'accounting' ? 'accounting' : 'dashboard');
   };
 
   const dashboard = (
@@ -3491,7 +3519,7 @@ function App() {
     const hasPhoneControlAccess = clientInfo.isAdmin || clientInfo.features?.phone_control === true;
     const hasCustomerSupportAccess = clientInfo.isAdmin === true && isCustomerSupportDesktopViewport;
     const hasPayterAccess = clientInfo.isAdmin === true;
-    const hasAccountingAccess = clientInfo.isAdmin === true;
+    const hasAccountingAccess = canAccessAccounting(clientInfo);
     const hasChargersAccess = canViewRentalDetails || clientInfo.features?.search === true;
     const hasDemosAccess = clientInfo.isAdmin || clientInfo.features?.demos === true;
     const canOpenAdminTools = hasDemosAccess || clientInfo.commands?.['client edit'] === true || hasMediaAccess || hasCampaignManagerAccess || hasUiProfilesAccess;
@@ -3606,12 +3634,13 @@ function App() {
             onNavigateToUiProfiles={(navigation = {}) => {setProfileNavigation(navigation); setPage('ui-profiles');}}
             onNavigateToAiBooths={openObailixConciergeWorkspace}
             onNavigateToPayouts={() => setPage('payouts')}
-            onNavigateToAccounting={() => setPage('accounting')}
+            onNavigateToAccounting={() => { if (hasAccountingAccess) setPage('accounting'); }}
             onNavigateToDemos={() => setPage('demos')}
             onNavigateToPayter={() => setPage('payter')}
             onNavigateToChargeDropsClientSetup={() => setPage('chargedrops-client-setup')}
             onNavigateToRegionalPartnerOnboarding={() => setPage('regional-partner-onboarding')}
             currentUser={clientInfo}
+            allStationsData={dedupedStationsData}
             t={t}
             language={language}
             setLanguage={setLanguage}

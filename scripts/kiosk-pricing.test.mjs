@@ -5,6 +5,13 @@ import {checkoutMethodsForStation} from '../src/utils/checkoutMethods.js';
 import {checkoutHowItWorks,howItWorksOfferFromKiosk} from '../src/integrated-media/howItWorks.js';
 
 const basePricing={authamount:2,dailyprice:5,buyprice:30,initialperiod:3,overdue:4,taxrate:0,currency:'FR'};
+test('hourly pricing regenerates the accepted $3 schedule up to $35 independently of a $1 hold',()=>{
+ const p={...basePricing,text:'PURCHASE - HOURLY',hourlyprice:3,buyprice:35,authamount:1};
+ const expected=Array.from({length:12},(_,i)=>({time:(i+1)*60,price:Math.min((i+1)*3,35)}));
+ assert.deepEqual(calculateRateArray(p),expected);
+ assert.deepEqual(calculateRateArray({...p,authamount:5,initialperiod:24,dailyprice:99}),expected);
+ for(const hourlyprice of [0,-1,'invalid'])assert.deepEqual(calculateRateArray({...p,hourlyprice}),[]);
+});
 const leaseFourDays=[
   {time:1440,price:0},
   {time:2880,price:5},

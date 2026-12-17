@@ -1,6 +1,7 @@
 /* eslint-env node */
 const crypto = require("node:crypto");
 const {supportTicketDisplayNumber} = require("./supportTickets");
+const {parseSupportQrMessage, normalizedQrContext} = require("./supportQrContext");
 
 const ROUTING_GROUPS = new Set(["primary", "backup"]);
 const DELIVERY_MODES = new Set(["phone", "app"]);
@@ -167,6 +168,7 @@ function ticketCallSupportNumbers(ticket = {}) {
   const details = ticket.details && typeof ticket.details === "object" ? ticket.details : {};
   return [...new Set([
     ...normalizeSupportNumbers(ticket.callSupportLines),
+    safeE164(ticket.supportLine),
     safeE164(details.twilioSupportNumber),
     safeE164(details.twilioSupportAddress),
   ].filter(Boolean))];
@@ -355,6 +357,7 @@ function mobileCaseSummary(id, data = {}, latestCall = {}) {
     createdAtIso: cleanText(data.createdAtIso, 40),
     lastActivityAtIso: cleanText(data.lastActivityAtIso || data.updatedAtIso, 40),
     callTranscript,
+    qrContext: normalizedQrContext(data.qrContext),
   };
 }
 
@@ -470,6 +473,7 @@ function createSupportTelephonyService({
     type = "message",
     providerData = {},
     ticketId = "",
+    qrContext = null,
   }) {
     if (!new Set(["sms", "rcs", "phone"]).has(channel)) {
       throw new Error("Unsupported telephony channel.");
@@ -545,6 +549,7 @@ function createSupportTelephonyService({
           lastInboundAtIso: nowIso,
           replyAddress: phoneE164,
           linkedRental: null,
+          ...(qrContext ? {qrContext} : {}),
           ...(isTextConversation ? {
             welcomeAutoReplyVersion: WELCOME_AUTO_REPLY_VERSION,
             welcomeAutoReplyStatus: "pending",
@@ -569,6 +574,7 @@ function createSupportTelephonyService({
           message: messageBody,
           "customer.phone": existing.customer?.phone || phoneE164,
           "customer.phoneE164": phoneE164,
+          ...(qrContext ? {qrContext} : {}),
           ...(channel === "phone" ? {
             callSupportLines: mergeSupportNumbers(existing.callSupportLines, supportAddress),
           } : {}),
@@ -584,6 +590,7 @@ function createSupportTelephonyService({
         body: messageBody,
         externalMessageId: normalizedExternalId,
         provider: "twilio",
+        ...(qrContext ? {qrContext} : {}),
         ...providerData,
         createdAt: serverTimestamp(),
         createdAtIso: nowIso,
@@ -698,6 +705,7 @@ function createSupportTelephonyService({
       to: payload.To,
       body: payload.Body,
       type: "message",
+      qrContext: parseSupportQrMessage(payload.Body, payload.To),
       providerData: {
         providerStatus: cleanText(payload.SmsStatus, 40) || "received",
         mediaCount,
@@ -1189,7 +1197,7 @@ function createSupportTelephonyService({
     });
   }
 
-  async function listActiveCases(requestedLimit = 100, supportNumbers = undefined) {
+  async function listActiveCases(requestedLimit = 100, supportNumbers = undefined, {includeResolved = false} = {}) {
     const parsedLimit = Number(requestedLimit);
     const resultLimit = Number.isFinite(parsedLimit) ?
       Math.min(150, Math.max(1, Math.floor(parsedLimit))) : 100;
@@ -1226,7 +1234,7 @@ function createSupportTelephonyService({
             data,
             latestTranscriptCallByTicketId.get(id) || {},
         ))
-        .filter((ticket) => ACTIVE_TICKET_STATUSES.has(ticket.status))
+        .filter((ticket) => ACTIVE_TICKET_STATUSES.has(ticket.status) || includeResolved && ["resolved", "closed"].includes(ticket.status))
         .slice(0, resultLimit);
   }
 
@@ -1357,28 +1365,49 @@ function createSupportTelephonyService({
     };
   }
 
-  async function resolveCase(data = {}, authState = {}, {supportNumbers = undefined} = {}) {
+  async function updateCaseStatus(data = {}, authState = {}, {supportNumbers = undefined} = {}) {
+    const status = cleanText(data.status, 40);
+    if (!["in_progress", "waiting_customer", "resolved"].includes(status)) {
+      throw new Error("Choose in progress, pending, or resolved for the case status.");
+    }
     const access = await assertCaseAccess(data.ticketId, supportNumbers);
     const ticketRef = db.collection("supportTickets").doc(access.id);
+    const auditRef = ticketRef.collection("messages").doc(`status-${crypto.randomUUID()}`);
     const now = clock();
     const changes = {
-      status: "resolved",
+      status,
       unread: false,
-      resolvedAt: serverTimestamp(),
-      resolvedAtIso: now.toISOString(),
-      resolvedBy: actorName(authState),
+      resolvedAt: status === "resolved" ? serverTimestamp() : null,
+      resolvedAtIso: status === "resolved" ? now.toISOString() : "",
+      resolvedBy: status === "resolved" ? actorName(authState) : "",
+      updatedBy: actorName(authState),
       updatedAt: serverTimestamp(),
       updatedAtIso: now.toISOString(),
+      lastActivityAt: serverTimestamp(),
+      lastActivityAtIso: now.toISOString(),
     };
+    let updatedTicket;
     await db.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(ticketRef);
       if (!snapshot.exists) throw new Error("Support case was not found.");
+      const current = snapshot.data() || {};
+      if (current.status === status) { updatedTicket = current; return; }
       transaction.update(ticketRef, changes);
+      const label = {in_progress: "in progress", waiting_customer: "pending", resolved: "resolved"}[status];
+      transaction.set(auditRef, {type: "system", direction: "internal", channel: "mobile",
+        summary: `Status changed to ${label}`, body: `Status changed to ${label}`,
+        authorUid: cleanText(authState.uid, 160), authorName: actorName(authState),
+        createdAt: serverTimestamp(), createdAtIso: now.toISOString()});
+      updatedTicket = {...current, ...changes};
     });
     return {
       ok: true,
-      ticket: mobileCaseSummary(access.id, {...access.ticket, ...changes}),
+      ticket: mobileCaseSummary(access.id, updatedTicket),
     };
+  }
+
+  async function resolveCase(data = {}, authState = {}, options = {}) {
+    return updateCaseStatus({...data, status: "resolved"}, authState, options);
   }
 
   async function upsertRoutingStaff(data, authState) {
@@ -1939,6 +1968,7 @@ function createSupportTelephonyService({
     recordTranscriptionEvent,
     purgeExpiredCallContent,
     resolveCase,
+    updateCaseStatus,
     sendSmsReply,
     requestCallback,
     updateCall,
@@ -1964,6 +1994,7 @@ module.exports = {
   inboundMessagingChannel,
   isSupportAppProfile,
   memberCanReceiveSupportNumber,
+  mobileCaseSummary,
   normalizeE164,
   normalizeSupportNumbers,
   normalizeCustomerAddress,

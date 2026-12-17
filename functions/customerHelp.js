@@ -1,5 +1,6 @@
 /* eslint-env node */
 const {normalizeStationBrand} = require("./stationBrand");
+const {resolveCustomerTerms} = require("./customerTerms");
 
 function stationDefaultLanguage(value) {
   const key = typeof value === "string" ? value.trim().toLowerCase() : "";
@@ -46,6 +47,17 @@ function createCustomerHelpHandler({db}) {
     if (!["GET", "HEAD"].includes(req.method)) {
       res.set("Allow", "GET, HEAD, OPTIONS");
       return res.status(405).json({error: "Use GET to read station help."});
+    }
+    if (req.query?.operation === "terms") {
+      const stationId = String(req.query.stationid || "").trim().toUpperCase();
+      if (stationId && !/^[A-Z0-9_-]{1,64}$/.test(stationId)) return res.status(400).json({error:"Invalid station ID."});
+      try {
+        const terms = await resolveCustomerTerms({db,clientId:req.query.client,stationId,language:req.query.lang || "en"});
+        res.set("X-Robots-Tag", "noindex, nofollow");
+        return res.redirect(302,terms.url);
+      } catch (error) {
+        return res.status(error.status || 503).json({error:error.status ? error.message : "Rental terms are temporarily unavailable. Please try again."});
+      }
     }
     const stationId = String(req.query?.station || "").trim().toUpperCase();
     if (!/^[A-Z0-9_-]{1,64}$/.test(stationId)) {

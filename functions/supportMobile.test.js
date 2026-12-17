@@ -20,6 +20,7 @@ function createFakeStore() {
   const config = new Map();
   const snapshot = (value) => ({exists: value !== undefined, data: () => value});
   const messageCollection = (ticketId) => ({
+    doc(id) { return {async set(data) { messages.set(`${ticketId}:${id}`, data); }}; },
     orderBy(field, direction) {
       assert.equal(field, "createdAtIso");
       assert.equal(direction, "asc");
@@ -56,6 +57,16 @@ function createFakeStore() {
     async get() { return snapshot(rentals.get(id)); },
   });
   const db = {
+    async runTransaction(callback) {
+      const writes = [];
+      const result = await callback({
+        get: async (ref) => { assert.equal(writes.length, 0); return ref.get(); },
+        update: (ref, data) => writes.push(() => ref.set(data, {merge: true})),
+        set: (ref, data) => writes.push(() => ref.set(data)),
+      });
+      for (const write of writes) await write();
+      return result;
+    },
     collection(name) {
       if (name === "supportTickets") {
         return {
@@ -85,12 +96,19 @@ function createFakeStore() {
         return {
           doc: rentalRef,
           where(field, operator, value) {
-            assert.ok(["card_last4", "sn", "chargerid"].includes(field));
+            assert.ok(["card_last4", "sn", "chargerid", "rentalStationid"].includes(field));
             assert.equal(operator, "==");
             const matchingDocuments = () => [...rentals]
                 .filter(([, rental]) => rental[field] === value)
                 .map(([id, data]) => ({id, data: () => data}));
             return {
+              orderBy(sortField, direction) {
+                assert.equal(sortField, "rentalTime"); assert.equal(direction, "desc");
+                return {limit(n) { return {async get() {
+                  return {docs: matchingDocuments().sort((a, b) =>
+                    Date.parse(b.data().rentalTime) - Date.parse(a.data().rentalTime)).slice(0, n)};
+                }}; }};
+              },
               async get() {
                 return {docs: matchingDocuments()};
               },
@@ -234,6 +252,51 @@ test("messaging config only enables approved-looking RCS resources", () => {
   assert.equal(enabled.templates.length, 1);
 });
 
+test("station lookup returns its latest ten transactions, validates matching and restores the linked rental", async () => {
+  const store = createFakeStore();
+  store.tickets.set("WEB-station", {source: "chat", supportLine: "+13655443855", details: {}, payment: {}});
+  for (let i = 0; i < 20; i++) store.rentals.set(`rental-${i}`, {
+    rentalStationid: "CA8007", rentalTime: new Date(Date.UTC(2026, 11, i + 1)).toISOString(),
+    status: "returned", totalCharged: i, card_last4: "1234", sn: 123,
+  });
+  store.rentals.set("other-station", {rentalStationid: "CA8008", card_last4: "1234", sn: 456,
+    rentalTime: "2027-01-01T00:00:00Z", status: "returned"});
+  const service = createSupportMobileService({db: store.db, admin: store.admin,
+    ticketService: {async updateTicket(data) {
+      store.tickets.set(data.ticketId, {...store.tickets.get(data.ticketId), ...data.changes});
+    }}, telephonyService: {assertCaseAccess: async () => ({ticket: {}})}});
+  const result = await service.searchRentals({ticketId: "WEB-station", searchMode: "station_id", stationId: "ca8007"});
+  assert.deepEqual(result.rentals.map(r => r.id), Array.from({length: 10}, (_, i) => `rental-${19 - i}`));
+  await assert.rejects(service.matchRental({ticketId: "WEB-station", rentalId: "other-station"}), /station ID/);
+  await assert.rejects(service.searchRentals({ticketId: "WEB-station", searchMode: "station_id", stationId: "US8007"}), /support line/);
+  await service.matchRental({ticketId: "WEB-station", rentalId: "rental-19"});
+  store.rentals.set("rental-19", {...store.rentals.get("rental-19"), totalCharged: 8});
+  assert.equal((await service.searchRentals({ticketId: "WEB-station", action: "linked"})).rentals[0].totalCharged, 8);
+  await service.searchRentals({ticketId: "WEB-station", searchMode: "charger_id", chargerId: "000123"});
+  assert.equal(store.tickets.get("WEB-station").needsCaseMatch, false, "search must preserve an existing case link");
+  await assert.rejects(service.matchRental({ticketId: "WEB-station", rentalId: "rental-18"}), /Detach the current/);
+  await service.matchRental({ticketId: "WEB-station", rentalId: "rental-19", action: "detach"});
+  await service.matchRental({ticketId: "WEB-station", rentalId: "rental-18"});
+  assert.equal(store.tickets.get("WEB-station").linkedRental.documentId, "rental-18");
+});
+
+test('visitor routing leaves QR station and charger rental matching in the rental country', async () => {
+  for (const stationId of ['CA8007', '']) {
+    const store=createFakeStore();
+    store.tickets.set('WEB-traveler',{channel:'chat',supportLine:'+19179939355',details:{},payment:{},
+      qrContext:{brand:'chargerent',stationId,chargerId:'000123',language:'en',supportNumber:'+19179939355',visitorCountry:'US'}});
+    store.rentals.set('ca-rental',{rentalStationid:'CA8007',sn:'000123',status:'returned',totalCharged:5,rentalTime:'2026-12-07T10:00:00Z'});
+    store.rentals.set('other-charger',{rentalStationid:'CA8007',sn:'000999',status:'returned'});
+    const service=createSupportMobileService({db:store.db,admin:store.admin,ticketService:{},telephonyService:{}});
+    const result=await service.searchRentals({ticketId:'WEB-traveler',action:'chat_transactions'});
+    assert.deepEqual(result.rentals.map(row=>row.id),['ca-rental']);
+    await assert.rejects(service.matchRental({ticketId:'WEB-traveler',rentalId:'other-charger',scope:'qr'}),/charger ID/);
+    await service.matchRental({ticketId:'WEB-traveler',rentalId:'ca-rental',scope:'qr'});
+    assert.equal((await service.searchRentals({ticketId:'WEB-traveler',action:'linked'})).rentals[0].id,'ca-rental');
+    assert.equal(store.tickets.get('WEB-traveler').supportLine,'+19179939355');
+  }
+});
+
 test("search saves last four and matching persists the selected rental", async () => {
   const store = createFakeStore();
   store.tickets.set("CALL-1", {
@@ -255,14 +318,12 @@ test("search saves last four and matching persists the selected rental", async (
     stationid: "CA8008",
     hardware: {gateway: "payter"},
   });
-  let matchedChanges;
   const service = createSupportMobileService({
     db: store.db,
     admin: store.admin,
     clock: () => new Date("2026-09-29T01:00:00.000Z"),
     ticketService: {
       async updateTicket(data) {
-        matchedChanges = data.changes;
         store.tickets.set(data.ticketId, {...store.tickets.get(data.ticketId), ...data.changes});
       },
     },
@@ -286,7 +347,7 @@ test("search saves last four and matching persists the selected rental", async (
     profile: {username: "george"},
   });
   assert.equal(match.rental.id, "rental-1");
-  assert.equal(matchedChanges.linkedRental.documentId, "rental-1");
+  assert.equal(store.tickets.get("CALL-1").linkedRental.documentId, "rental-1");
   assert.equal(store.tickets.get("CALL-1").needsCaseMatch, false);
 });
 
@@ -366,13 +427,12 @@ test("rental search can use charger ID and matching verifies the saved charger",
     rentalTime: "2026-10-03T12:00:00.000Z",
     status: "returned",
   });
-  let matchedChanges;
   const service = createSupportMobileService({
     db: store.db,
     admin: store.admin,
     ticketService: {
       async updateTicket(data) {
-        matchedChanges = data.changes;
+        store.tickets.set(data.ticketId, {...store.tickets.get(data.ticketId), ...data.changes});
       },
     },
     telephonyService: {
@@ -397,11 +457,12 @@ test("rental search can use charger ID and matching verifies the saved charger",
     rentalId: "matching-rental",
   }, {uid: "staff-1"});
   assert.equal(matched.rental.chargerId, "40823366");
-  assert.equal(matchedChanges.linkedRental.documentId, "matching-rental");
+  assert.equal(store.tickets.get("CALL-CHARGER").linkedRental.documentId, "matching-rental");
 });
 
 test("text threads return only SMS activity and mark the conversation read", async () => {
   const store = createFakeStore();
+  const qrContext = {brand: "chargerent", stationId: "CA8007", chargerId: "000123", language: "fr", supportNumber: "+13655443855"};
   store.tickets.set("PHONE-1", {
     ticketNumber: "PHONE-1",
     source: "sms",
@@ -410,6 +471,7 @@ test("text threads return only SMS activity and mark the conversation read", asy
     unread: true,
     customer: {phoneE164: "+18185550123"},
     lastActivityAtIso: "2026-09-29T01:00:00.000Z",
+    qrContext,
   });
   store.messages.set("PHONE-1:sms-1", {
     channel: "sms",
@@ -451,6 +513,8 @@ test("text threads return only SMS activity and mark the conversation read", asy
   const thread = await service.listTextMessages({ticketId: "PHONE-1"});
   assert.equal(conversations.length, 1);
   assert.equal(conversations[0].id, "PHONE-1");
+  assert.deepEqual(conversations[0].qrContext, qrContext);
+  assert.deepEqual(thread.conversation.qrContext, qrContext);
   assert.equal(thread.messages.length, 1);
   assert.equal(thread.messages[0].body, "Help");
   assert.equal(store.tickets.get("PHONE-1").unread, false);

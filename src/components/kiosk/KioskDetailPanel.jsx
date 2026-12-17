@@ -22,6 +22,8 @@ import { callFunctionWithAuth } from '../../utils/callableRequest';
 import { managedDeviceKind } from '../../utils/kioskManagedDevice.js';
 import { getControllerWifiStatus } from '../../utils/phoneControl.js';
 import KioskCampaignPreview from './KioskCampaignPreview.jsx';
+import ModuleWifiChange from './ModuleWifiChange.jsx';
+import {canChangeModuleWifi} from '../../utils/moduleWifiChange.js';
 
 const UI_PROFILE_STATUS_CLASSES = {
     confirmed: 'border-emerald-400/30 bg-emerald-400/15 text-emerald-200',
@@ -139,7 +141,7 @@ const getModuleTypeOutlineClass = (module) => {
     return '';
 };
 
-const ModuleWifiStatus = ({ moduleId, status }) => {
+const ModuleWifiStatus = ({ moduleId, status, kiosk, currentUser }) => {
     const ssid = String(status?.ssid || '').trim();
     const source = String(status?.source || 'unavailable');
     const signalLabel = Number.isFinite(status?.signalDbm) ? `${status.signalDbm} dBm` : '';
@@ -166,9 +168,9 @@ const ModuleWifiStatus = ({ moduleId, status }) => {
             data-kiosk-wifi-source={source}
             data-kiosk-wifi-ssid={ssid}
         >
-            <svg className="h-3 w-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            {canChangeModuleWifi(kiosk, currentUser) ? <ModuleWifiChange kiosk={kiosk} moduleId={moduleId} currentUser={currentUser} /> : <svg className="h-3 w-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                 <path strokeLinecap="round" d="M5 12.55a11 11 0 0114.08 0M8.53 16.11a6 6 0 016.95 0M12 20h.01" />
-            </svg>
+            </svg>}
             <span className="shrink-0 font-semibold">Wi-Fi</span>
             <span className="min-w-0 flex-1 truncate font-mono font-semibold">{displaySsid}</span>
             <span className="shrink-0 text-[9px] font-semibold text-sky-600">{sourceLabel}</span>
@@ -205,11 +207,14 @@ function KioskDetailPanel({ kiosk, managedDevice, isVisible, onSlotClick, onLock
         [managedDevice, stationId, mockNow],
     );
     const hardwareType = String(kiosk.hardware?.type || '').trim().toUpperCase();
+    // Some CTS12 cabinets are still registered under the CT12 hardware type.
+    const slotLayoutType = hardwareType === 'CT12' && String(kiosk.hardware?.model || '').trim().toUpperCase() === 'CTS12'
+        ? 'CTS12' : hardwareType;
     const isCK50Kiosk = hardwareType === 'CK50';
     const hasAnyCommands = Object.values(clientInfo.commands).some(v => v === true) || clientInfo.features.rentals;
     const canUpdateModules = clientInfo.commands.updates && isV2Kiosk && hardwareType !== 'CTF7';
     const showModuleFirmwareMetadata = isV2Kiosk;
-    const showInlineModuleIds = ['CT3', 'CT4', 'CT8', 'CT12', 'CK24', 'CK40', 'CK48'].includes(kiosk.hardware?.type);
+    const showInlineModuleIds = ['CT3', 'CT4', 'CT8', 'CT12', 'CTS12', 'CK24', 'CK40', 'CK48'].includes(slotLayoutType);
     const chargeReadyThreshold = getKioskPowerThreshold(kiosk);
     const mockNowMs = mockNow instanceof Date ? mockNow.getTime() : Number(mockNow);
     const chargeTimeoutNow = Number.isFinite(mockNowMs) ? mockNowMs : mountedAt;
@@ -388,10 +393,14 @@ function KioskDetailPanel({ kiosk, managedDevice, isVisible, onSlotClick, onLock
         moduleEntries.map((entry) => entry.moduleId)
     ), [moduleEntries]);
     const hasMultipleModules = isV2Kiosk && orderedModules.length > 1;
+    // Three four-slot boards are one CT12 tower, not three separate cabinets.
+    const isCT12BoardLayout = slotLayoutType === 'CT12' && hasMultipleModules && orderedModules.length <= 3 &&
+        orderedModules.every((module) => (module.slots?.length ?? 0) <= 4);
+    const selectCompactModule = hasMultipleModules && !isCT12BoardLayout;
     const selectedModule = hasMultipleModules
         ? orderedModules.find((module) => moduleIdsMatch(module?.id, selectedModuleId)) || orderedModules[0]
         : orderedModules[0];
-    const visibleModules = hasMultipleModules && selectedModule ? [selectedModule] : orderedModules;
+    const visibleModules = selectCompactModule && selectedModule ? [selectedModule] : orderedModules;
     const showModuleIdCards = isV2Kiosk && moduleIds.length > 0 && !showInlineModuleIds;
     useEffect(() => {
         if (!hasMultipleModules) {
@@ -1071,28 +1080,28 @@ function KioskDetailPanel({ kiosk, managedDevice, isVisible, onSlotClick, onLock
                                 etaToReady: '--',
                                 wifiStatus: controllerWifi || { ssid: '', source: 'unavailable', signalDbm: null },
                             }]).map((module, moduleIndex) => {
-                                const isSelected = !hasMultipleModules || moduleIdsMatch(module.moduleId, selectedModule?.id);
+                                const isSelected = !selectCompactModule || moduleIdsMatch(module.moduleId, selectedModule?.id);
                                 return (
                                 <div
                                     key={module.key}
-                                    role={hasMultipleModules ? 'button' : undefined}
-                                    tabIndex={hasMultipleModules ? 0 : undefined}
-                                    aria-pressed={hasMultipleModules ? isSelected : undefined}
-                                    onClick={hasMultipleModules ? () => setSelectedModuleId(module.moduleId) : undefined}
-                                    onKeyDown={hasMultipleModules ? (event) => {
+                                    role={selectCompactModule ? 'button' : undefined}
+                                    tabIndex={selectCompactModule ? 0 : undefined}
+                                    aria-pressed={selectCompactModule ? isSelected : undefined}
+                                    onClick={selectCompactModule ? () => setSelectedModuleId(module.moduleId) : undefined}
+                                    onKeyDown={selectCompactModule ? (event) => {
                                         if (event.key === 'Enter' || event.key === ' ') {
                                             event.preventDefault();
                                             setSelectedModuleId(module.moduleId);
                                         }
                                     } : undefined}
-                                    className={`flex min-h-[118px] flex-col justify-between rounded-lg border px-3 py-2 shadow-sm sm:min-h-[128px] ${isSelected ? 'border-sky-500 bg-sky-50 ring-2 ring-sky-200' : 'border-gray-200 bg-gray-50'} ${hasMultipleModules ? 'cursor-pointer transition hover:border-sky-300 hover:bg-sky-50/60' : ''}`}
+                                    className={`flex min-h-[118px] flex-col justify-between rounded-lg border px-3 py-2 shadow-sm sm:min-h-[128px] ${isSelected ? 'border-sky-500 bg-sky-50 ring-2 ring-sky-200' : 'border-gray-200 bg-gray-50'} ${selectCompactModule ? 'cursor-pointer transition hover:border-sky-300 hover:bg-sky-50/60' : ''}`}
                                 >
                                     <div className="px-0.5 py-0.5 text-xs">
                                         <div className="flex items-start justify-between gap-2">
                                             <div className="min-w-0 truncate font-mono text-xs text-gray-700">{module.moduleId}</div>
                                             {renderModuleQuickActions(module.moduleId)}
                                         </div>
-                                        <ModuleWifiStatus moduleId={module.moduleId} status={module.wifiStatus} />
+                                        <ModuleWifiStatus moduleId={module.moduleId} status={module.wifiStatus} kiosk={kiosk} currentUser={clientInfo} />
                                         {hasMultipleModules && canUpdateModules && (
                                             <div className="mt-1 flex gap-1">
                                                 <button
@@ -1181,7 +1190,7 @@ function KioskDetailPanel({ kiosk, managedDevice, isVisible, onSlotClick, onLock
     const slotOrderInCompactGroup = [2, 0, 3, 1];
     const ct8SlotOrder = [3, 2, 1, 0];
 
-    const buildCompactSlotMap = (modules = []) => {
+    const buildCompactSlotMap = (modules = [], slotsPerBoard = 0) => {
         const rawEntries = [];
 
         modules.forEach((module, moduleIndex) => {
@@ -1203,11 +1212,15 @@ function KioskDetailPanel({ kiosk, managedDevice, isVisible, onSlotClick, onLock
         });
 
         const hasDuplicatePositions = Array.from(positionCounts.values()).some((count) => count > 1);
+        const usesBoardLocalPositions = slotsPerBoard > 0 && [...positionCounts.keys()].every(position => position <= slotsPerBoard);
         const slotsByPosition = new Map();
 
         rawEntries.forEach(({ module, slot, moduleIndex, slotIndex }) => {
             const rawPosition = Number(slot?.position || 0);
-            const absolutePosition = hasDuplicatePositions ? (moduleIndex * 4) + slotIndex + 1 : rawPosition;
+            // Only the display position is rebased. Commands use slot.position on its original module.
+            const absolutePosition = usesBoardLocalPositions && rawPosition > 0
+                ? moduleIndex * slotsPerBoard + rawPosition
+                : !slotsPerBoard && hasDuplicatePositions ? (moduleIndex * 4) + slotIndex + 1 : rawPosition;
             if (absolutePosition > 0 && !slotsByPosition.has(absolutePosition)) {
                 slotsByPosition.set(absolutePosition, {
                     slot,
@@ -1366,8 +1379,8 @@ function KioskDetailPanel({ kiosk, managedDevice, isVisible, onSlotClick, onLock
         </div>
     );
 
-    const renderCompactTower = (minimumGroups, slotOrder = slotOrderInCompactGroup) => {
-        const { slotsByPosition, maxPosition } = buildCompactSlotMap(visibleModules);
+    const renderCompactTower = (minimumGroups, slotOrder = slotOrderInCompactGroup, slotsPerBoard = 0) => {
+        const { slotsByPosition, maxPosition } = buildCompactSlotMap(visibleModules, slotsPerBoard);
         const groupCount = Math.max(minimumGroups, Math.ceil(maxPosition / slotOrder.length) || 0);
 
         return (
@@ -1809,7 +1822,7 @@ function KioskDetailPanel({ kiosk, managedDevice, isVisible, onSlotClick, onLock
     };
 
     const renderContent = () => {
-        switch (hardwareType) {
+        switch (slotLayoutType) {
             case 'CTF7':
                 return <Ctf7ModulePanel modules={visibleModules}
                     renderSlot={(module, slot) => renderCompactGridSlot({ module, slot, displayPosition: slot.position }, `${module.id}-${slot.position}`)}
@@ -1821,8 +1834,8 @@ function KioskDetailPanel({ kiosk, managedDevice, isVisible, onSlotClick, onLock
             case 'CT8':
                 return renderCT8();
             case 'CT12':
-                // CTS12 has two groups of six slots, ordered left to right by row.
-                // Keep the reported module/slot identity for eject and lock actions.
+                return renderCompactTower(3, slotOrderInCompactGroup, isCT12BoardLayout ? 4 : 0);
+            case 'CTS12':
                 return renderCompactTower(2, [0, 1, 2, 3, 4, 5]);
             case 'CT10':
                 return renderCT10();
@@ -1885,7 +1898,7 @@ function KioskDetailPanel({ kiosk, managedDevice, isVisible, onSlotClick, onLock
                                             <span className="min-w-0 truncate font-mono text-xs text-gray-700">{entry.moduleId}</span>
                                             {renderModuleQuickActions(entry.moduleId)}
                                         </div>
-                                        {hardwareType === 'CTF7' ? <span className="text-[10px] text-gray-500">4G cellular</span> : <ModuleWifiStatus moduleId={entry.moduleId} status={entry.wifiStatus} />}
+                                        {hardwareType === 'CTF7' ? <span className="text-[10px] text-gray-500">4G cellular</span> : <ModuleWifiStatus moduleId={entry.moduleId} status={entry.wifiStatus} kiosk={kiosk} currentUser={clientInfo} />}
                                         {hasMultipleModules && (
                                             <div className="flex gap-1">
                                                 <button
@@ -1960,7 +1973,7 @@ function KioskDetailPanel({ kiosk, managedDevice, isVisible, onSlotClick, onLock
                                             <span className="min-w-0 truncate">{entry.moduleId}</span>
                                             {renderModuleQuickActions(entry.moduleId)}
                                         </div>
-                                        {hardwareType === 'CTF7' ? <span className="text-[10px] text-gray-500">4G cellular</span> : <ModuleWifiStatus moduleId={entry.moduleId} status={entry.wifiStatus} />}
+                                        {hardwareType === 'CTF7' ? <span className="text-[10px] text-gray-500">4G cellular</span> : <ModuleWifiStatus moduleId={entry.moduleId} status={entry.wifiStatus} kiosk={kiosk} currentUser={clientInfo} />}
                                         {showModuleFirmwareMetadata && (
                                             <>
                                                 <span className="text-[10px] text-gray-500">{entry.firmwareLabel}</span>

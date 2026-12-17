@@ -29,7 +29,7 @@ test("successful physical vend creates a signed transaction URL that updates aft
   const key = url.searchParams.get("key");
   const initial = await f.service.read(link.transactionId, key);
   assert.equal(initial.status, "renting"); assert.equal(initial.payment.upfrontCents, 3000); assert.equal(initial.payment.refundedCents, null);
-  assert.equal(initial.brand.logoUrl, "https://example.com/logo.png"); assert.equal(initial.station.name, "Test location"); assert.doesNotMatch(JSON.stringify(initial), /PRIVATE|email|phone|clientSecret/);
+  assert.equal(initial.brand.logoUrl, "https://example.com/logo.png"); assert.equal(initial.station.name, "Test location"); assert.doesNotMatch(JSON.stringify({...initial, supportUrl: undefined}), /PRIVATE|email|phone|clientSecret/);
   f.update({status: "returned", returnTime: END, returnStationid: "FR8012", totalCharged: 2});
   assert.deepEqual(f.link(), link);
   const returned = await f.service.read(link.transactionId, key);
@@ -353,4 +353,8 @@ test('legacy receipts without clientId retain the original station and pinned pa
   assert.equal(context.client.name, 'Original client'); assert.equal(context.station.info.location, 'Original venue');
   assert.equal(context.receiptPage.locales.en.returnedTitle, 'Original client receipt');
   assert.equal(rows.get('kiosks/provision-a').info.client, 'SECOND');
+});
+test('mobile receipts expose charger and masked card details without contact or full payment data',()=>{
+ const rental=rentalFixture({billingOwner:'mobile_checkout_v1',card_type:'visa',card_last4:'4242'});
+ const receipt=projectReceipt({rental,rentalId:'rental-doc-44'});assert.equal(receipt.charger.id,'123');assert.deepEqual(receipt.card,{brand:'visa',last4:'4242'});assert.doesNotMatch(JSON.stringify(receipt),/PRIVATE|clientSecret|guestPhone/);
 });

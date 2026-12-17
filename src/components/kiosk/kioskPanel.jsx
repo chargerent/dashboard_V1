@@ -39,6 +39,11 @@ function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rental
     const usesClientWorkspace = isClientWorkspaceStation(kiosk, managedDevice);
     const canEditKiosk = isOnline || isV2Kiosk || usesClientWorkspace;
     const canExpand = clientInfo.features.details;
+    const showCardLocation = clientInfo.features.location !== false;
+    const cardLocationText = [
+        showCardLocation && kiosk.info.location,
+        clientInfo.features.place !== false && kiosk.info.place,
+    ].filter(Boolean).join(' - ');
     const isPending = String(kiosk.status || '').toLowerCase() === 'pending';
     const hasPricing = kiosk.pricing && Object.keys(kiosk.pricing).length > 0;
     const isPricingOnlineDisabled = hasPricing && kiosk.pricing?.online === false;
@@ -191,9 +196,9 @@ function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rental
                     <div className="flex items-center gap-1.5">
                         {clientInfo.features.stationid ? (
                             <h3 className={`font-bold text-lg ${isPricingOnlineDisabled ? 'text-orange-500' : 'text-gray-800'}`}>{kiosk.stationid}</h3>
-                        ) : (
-                            <h3 className="font-bold text-lg text-gray-800">{kiosk.info.place}</h3>
-                        )}
+                        ) : cardLocationText ? (
+                            <h3 className="font-bold text-lg text-gray-800">{cardLocationText}</h3>
+                        ) : null}
                         {!clientInfo.features.stationid && deviceLink}
                         {isPending && (
                             <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800">
@@ -300,13 +305,14 @@ function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rental
                         )}
                     </div>
                 </div>
-                {clientInfo.features.stationid && (
+                {clientInfo.features.stationid && (cardLocationText || deviceLink) && (
                     <div
-                        className="-mt-2 mb-2 flex items-center gap-1"
+                        className="-mt-2 mb-2 flex flex-wrap items-center gap-1"
+                        data-kiosk-location-row={showCardLocation ? kiosk.stationid : undefined}
                         data-kiosk-place-row={kiosk.stationid}
                     >
-                        <p className="text-sm text-gray-500">{kiosk.info.place}</p>
-                        {deviceLink}
+                        {cardLocationText && <p className="min-w-0 break-words text-sm text-gray-500">{cardLocationText}</p>}
+                        {clientInfo.features.stationid && deviceLink}
                     </div>
                 )}
                 <div className={`grid ${clientInfo.commands.lock ? 'grid-cols-3' : 'grid-cols-3'} gap-2 text-center my-4`}>
@@ -432,12 +438,12 @@ function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rental
                             <div className="flex justify-between">
                                 <span>{t('auth_amount')}:</span>
                                 <span className="font-mono font-semibold">
-                                    {kiosk.pricing?.symbol || '$'}{kiosk.hardware?.gatewayoptions === 'FULLPRICE' ? kiosk.pricing?.buyprice : (kiosk.pricing?.kioskmode === 'LEASE' ? '0' : kiosk.pricing?.authamount)}
+                                    {kiosk.pricing?.symbol || '$'}{kiosk.mobileCheckout?.authorizationSource === 'dashboard_authamount' ? kiosk.pricing?.authamount : kiosk.hardware?.gatewayoptions === 'FULLPRICE' ? kiosk.pricing?.buyprice : (kiosk.pricing?.kioskmode === 'LEASE' ? '0' : kiosk.pricing?.authamount)}
                                 </span>
                             </div>
                             <div className="flex justify-between">
                                 <span>{t('initial_rate')}:</span>
-                                <span className="font-mono font-semibold">{kiosk.pricing?.symbol || '$'}{kiosk.pricing?.kioskmode === 'LEASE' ? '0' : kiosk.pricing?.authamount} / {kiosk.pricing?.initialperiod} {t('hours')}</span>
+                                <span className="font-mono font-semibold">{kiosk.pricing?.symbol || '$'}{kiosk.pricing?.text === 'PURCHASE - HOURLY' ? kiosk.pricing?.hourlyprice : kiosk.pricing?.kioskmode === 'LEASE' ? '0' : kiosk.pricing?.authamount} / {kiosk.pricing?.text === 'PURCHASE - HOURLY' ? 1 : kiosk.pricing?.initialperiod} {t('hours')}</span>
                             </div>
                             <div className="flex justify-between items-center">
                                 <div className="flex-1">

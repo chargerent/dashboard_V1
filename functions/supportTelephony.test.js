@@ -471,6 +471,21 @@ test("inbound SMS creates one phone conversation and deduplicates retries", asyn
   assert.equal(ticket.replyChannel, "sms");
 });
 
+test("QR context is saved on the conversation and survives ordinary follow-up messages", async () => {
+  const store = createFakeStore();
+  const service = createSupportTelephonyService({db: store.db, admin: store.admin});
+  const payload = {
+    MessageSid: "SM-qr-context", From: "+18185550123", To: "+19179939355",
+    Body: "I need help! Chargerent\nStation: US8011\nCharger: 000123\nLanguage: en\nSupport: +19179939355",
+  };
+  const first = await service.importInboundSms(payload);
+  assert.equal(store.tickets.get(first.ticketId).qrContext.stationId, "US8011");
+  assert.equal(store.tickets.get(first.ticketId).qrContext.chargerId, "000123");
+  assert.equal([...store.messages.values()][0].qrContext.supportNumber, payload.To);
+  await service.importInboundSms({...payload, MessageSid: "SM-follow-up", Body: "How can I return it?"});
+  assert.equal(store.tickets.get(first.ticketId).qrContext.chargerId, "000123");
+});
+
 test("the same customer has separate text cases on different support lines", async () => {
   const store = createFakeStore();
   const service = createSupportTelephonyService({db: store.db, admin: store.admin});
@@ -518,6 +533,32 @@ test("staff can resolve only cases assigned to their support numbers", async () 
   await assert.rejects(() => service.resolveCase({ticketId: inbound.ticketId}, {}, {
     supportNumbers: ["+33187654321"],
   }), /not assigned/);
+});
+
+test("mobile pending, resolved and reopened statuses update the shared case and audit history", async () => {
+  const store = createFakeStore();
+  const service = createSupportTelephonyService({db: store.db, admin: store.admin});
+  const id = "WEB-" + "a".repeat(64);
+  store.tickets.set(id, {channel: "chat", source: "chat", supportLine: "+13655443855",
+    status: "in_progress", unread: true, message: "Keep this customer message"});
+  const staff = {uid: "staff-1", profile: {username: "george"}};
+  const scope = {supportNumbers: ["+13655443855"]};
+  await assert.rejects(() => service.updateCaseStatus({ticketId: id, status: "waiting_customer"}, staff,
+      {supportNumbers: ["+19179939355"]}), /not assigned/);
+  await assert.rejects(() => service.updateCaseStatus({ticketId: id, status: "pending"}, staff, scope), /case status/);
+  for (const status of ["waiting_customer", "resolved", "in_progress"]) {
+    const result = await service.updateCaseStatus({ticketId: id, status}, staff, scope);
+    assert.equal(result.ticket.status, status);
+    assert.equal(store.tickets.get(id).status, status);
+    assert.equal(store.tickets.get(id).message, "Keep this customer message");
+    assert.equal(store.tickets.get(id).unread, false);
+    assert.equal(Boolean(store.tickets.get(id).resolvedAtIso), status === "resolved");
+  }
+  const audit = [...store.messages.values()];
+  assert.equal(audit.length, 3);
+  assert.ok(audit.every((message) => message.direction === "internal" && message.authorName === "george"));
+  await service.updateCaseStatus({ticketId: id, status: "in_progress"}, staff, scope);
+  assert.equal(store.messages.size, 3, "retried status changes must not duplicate audit entries");
 });
 
 test("each inbound call creates its own case without requiring voicemail", async () => {
@@ -966,6 +1007,19 @@ test("server-side call routing advances to backup and only lets one agent claim 
   assert.equal(firstClaim.won, true);
   assert.equal(firstClaim.queueName, "support-CA-route-1");
   assert.equal(secondClaim.won, false);
+});
+
+test("resolved cases are opt-in and retain the same assigned support-number scope", async () => {
+  const store = createFakeStore();
+  const service = createSupportTelephonyService({db:store.db,admin:store.admin});
+  const allowed = await service.importInboundCall({CallSid:"CA-archive-us",CallStatus:"ringing",From:"+18185550123",To:"+19179939355"});
+  const excluded = await service.importInboundCall({CallSid:"CA-archive-other",CallStatus:"ringing",From:"+18185550124",To:"+16465550123"});
+  store.tickets.get(allowed.ticketId).status = "resolved";
+  store.tickets.get(excluded.ticketId).status = "resolved";
+  assert.equal((await service.listActiveCases(10,["+19179939355"])).length,0);
+  const archive = await service.listActiveCases(10,["+19179939355"],{includeResolved:true});
+  assert.deepEqual(archive.map(ticket=>ticket.id),[allowed.ticketId]);
+  assert.equal(archive[0].status,"resolved");
 });
 
 test("mobile cases include only call cases for assigned support numbers", async () => {

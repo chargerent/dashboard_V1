@@ -14,11 +14,14 @@ import CommandStatusToast from '../components/UI/CommandStatusToast';
 import DashboardPageActions from '../components/UI/DashboardPageActions.jsx';
 import { callFunctionWithAuth } from '../utils/callableRequest';
 import {
-    applyDashboardAssignedStationId,
+    buildProvisionPayload,
     isAiBoothProvision,
+    normalizeProvisionCountry,
+    normalizeProvisionFieldValue,
+    provisionCurrencyForCountry,
+    V2_KIOSK_TYPES,
 } from '../utils/provisioning';
 import { toGatewayOption, toStoredKioskGateway } from '../utils/kioskGateway';
-import { calculateRateArray } from '../utils/kioskPricing.js';
 import { STATION_BRANDS, stationBrand } from '../utils/stationBrand.js';
 import { hasStationScreen } from '../../functions/uiProfileSections.mjs';
 
@@ -27,12 +30,10 @@ const initialFormData = {
     stationBrand: 'chargerent',
     hardware: { type: 'CT10', modversion: '2.0', mode: 'LIVE', modules: 1, hrate: '20', cpu: 'C4', gateway: 'PAYTERP68', screen: 'no screen', quarantine: { time: 0, unit: 'min' }, audio: 'on', power: '90', gatewayoptions: 'INITIALPRICE', port: '1884', server: 'chargerent.io' },
     info: { country: 'US', autoGeocode: true, account: 'OCHARGELLC', group: 'OCHARGELLC', rep: 'OCHARGELLC' },
-    ui: { colors: { bcolor1: '#0000FF', bcolor2: '#008000' }, idletime: 20, defaultlanguage: 'ENGLISH', mode: 'media', reminder: {}, receipt: {}, coupons: {}, map: { active: false }, terms: { active: true }, languages: { active: true }, information: { active: true }, screensaver: { active: true } },
+    ui: { colors: { bcolor1: '#0000FF', bcolor2: '#008000' }, idletime: 20, defaultlanguage: 'ENGLISH', mode: 'MEDIA', reminder: {}, receipt: {}, coupons: {}, map: { active: false }, terms: { active: true }, languages: { active: true }, information: { active: true }, screensaver: { active: true } },
     pricing: { currency: 'US', symbol: '$', kioskmode: 'LEASE', text: 'LEASE - SIMPLE DAILY', webapp: true, mobileapp: true, online: true, touch: true, startpage: { active: true }, taxrate: 0 }
 };
 
-const V2_KIOSK_TYPES = new Set(['CT3', 'CT4', 'CT8', 'CT12', 'CK24', 'CK48']);
-const V2_DEFAULT_WIFI = { name: 'powerbank', password: '123456789' };
 const GATEWAYS = ['P68', 'SWIPE', 'SCAN', 'RFID', 'STRIPE', 'APO', 'TOUCH'];
 const V1_GATEWAY_OPTIONS = ['INITIAL', 'FULL', 'OPEN', 'CLOSED', 'RES', 'UID'];
 const V2_GATEWAY_OPTIONS = V1_GATEWAY_OPTIONS.filter((option) => option !== 'UID');
@@ -59,12 +60,7 @@ const formatPendingStationOption = (station) => {
 
 const COUNTRY_OPTIONS = ['US', 'Canada', 'France'];
 
-const normalizeCountryOption = (value) => {
-    const normalized = String(value || '').trim().toUpperCase();
-    if (normalized === 'CANADA' || normalized === 'CA' || normalized === 'CAN') return 'CA';
-    if (normalized === 'FRANCE' || normalized === 'FR' || normalized === 'EUR') return 'FR';
-    return 'US';
-};
+const normalizeCountryOption = normalizeProvisionCountry;
 
 const formatCountryOption = (value) => {
     const country = normalizeCountryOption(value);
@@ -164,11 +160,6 @@ const isKnownHqDefault = (field, value) => (
 
 const normalizeStationId = (value) => String(value || '').trim().toUpperCase();
 
-const isV2ProvisionPayload = (payload) => (
-    V2_KIOSK_TYPES.has(String(payload?.hardware?.type || '').trim().toUpperCase()) ||
-    /^(CA|FR|US)8\d{3}$/.test(normalizeStationId(payload?.stationid))
-);
-
 const getCountryPrefix = (country) => {
     return normalizeCountryOption(country);
 };
@@ -213,7 +204,6 @@ const applyAiBoothHardwareDefaults = (data) => {
 const withCountryDefaults = (data, countryValue) => {
     const country = normalizeCountryOption(countryValue);
     const nextData = JSON.parse(JSON.stringify(data));
-    const previousCountry = normalizeCountryOption(nextData.info?.country);
     const defaults = HQ_INFO_BY_COUNTRY[country] || HQ_INFO_BY_COUNTRY.US;
     nextData.info = {
         ...(nextData.info || {}),
@@ -222,7 +212,6 @@ const withCountryDefaults = (data, countryValue) => {
 
     HQ_DEFAULT_FIELDS.forEach((field) => {
         if (
-            previousCountry !== country ||
             !nextData.info[field] ||
             isKnownHqDefault(field, nextData.info[field])
         ) {
@@ -235,12 +224,42 @@ const withCountryDefaults = (data, countryValue) => {
 
 const createInitialFormData = () => withCountryDefaults(initialFormData, initialFormData.info.country);
 
-const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, onCommand, allStationsData, lastProvisionedId, commandStatus, setCommandStatus }) => {
+const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, onCommand, allStationsData, lastProvisionedId, commandStatus, setCommandStatus, provisioningApi = callFunctionWithAuth }) => {
     const [formData, setFormData] = useState(createInitialFormData);
     const [showConfirmation, setShowConfirmation] = useState(false);
+    const [confirmationPayload, setConfirmationPayload] = useState(null);
     const [missingFields, setMissingFields] = useState([]);
     const [validationPopupFields, setValidationPopupFields] = useState([]);
     const [stationIdOffset, setStationIdOffset] = useState(0);
+    const [profileJob, setProfileJob] = useState(() => {
+        try {
+            const attemptId = window.sessionStorage.getItem('v1ProvisioningAttempt');
+            return attemptId ? {attemptId, status: 'checking', message: 'Checking the kiosk confirmation…'} : null;
+        } catch { return null; }
+    });
+    const [profileBusy, setProfileBusy] = useState(false);
+    const [profileError, setProfileError] = useState('');
+    useEffect(() => {
+        if (!profileJob || profileJob.status === 'prepared') return;
+        try { window.sessionStorage.setItem('v1ProvisioningAttempt', profileJob.attemptId); } catch { /* Storage can be disabled. */ }
+    }, [profileJob?.attemptId, profileJob?.status]);
+    const profileRunning = profileJob && !['prepared', 'ready', 'error', 'expired'].includes(profileJob.status);
+
+    useEffect(() => {
+        if (!profileJob?.attemptId || profileJob.status === 'prepared' || profileJob.status === 'ready') return;
+        let disposed = false;
+        const poll = async () => {
+            try {
+                const result = await provisioningApi('v1Provisioning_httpStatus', {attemptId: profileJob.attemptId});
+                if (!disposed && result) { setProfileJob(result); setProfileError(''); }
+            } catch (error) {
+                if (!disposed) setProfileError(`Device confirmation unavailable: ${error.message}`);
+            }
+        };
+        poll();
+        const timer = setInterval(poll, 3000);
+        return () => { disposed = true; clearInterval(timer); };
+    }, [profileJob?.attemptId, profileJob?.status]);
 
     const pendingStations = useMemo(() => {
         return (allStationsData || []).filter(k => k.status === 'pending-provision');
@@ -282,7 +301,7 @@ const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, 
     }, [stationIdCandidates.length, stationIdOffset]);
 
     useEffect(() => {
-        if (lastProvisionedId && lastProvisionedId === formData.provisionid) {
+        if (!profileJob && lastProvisionedId && lastProvisionedId === formData.provisionid) {
             setFormData(createInitialFormData());
             setStationIdOffset(0);
         }
@@ -290,7 +309,7 @@ const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, 
 
     useEffect(() => {
         if (
-            commandStatus &&
+            !profileJob && commandStatus &&
             ['kiosk provisioned on server', 'AI booth provisioned on server'].includes(commandStatus.message)
         ) {
             setFormData(createInitialFormData());
@@ -299,6 +318,9 @@ const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, 
     }, [commandStatus]);
 
     const handleProvisionIdChange = (section, name, value) => {
+        if (profileRunning) return;
+        setProfileJob(null); setProfileError('');
+        try { window.sessionStorage.removeItem('v1ProvisioningAttempt'); } catch { /* Storage can be disabled. */ }
         const provisionId = value.split(' ')[0];
         const selectedStation = pendingStations.find(s => s.provisionid === provisionId);
         if (selectedStation) {
@@ -322,7 +344,12 @@ const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, 
             if (isAiBoothProvision(selectedStation)) {
                 applyAiBoothHardwareDefaults(newFormData);
             }
-            const withDefaults = withCountryDefaults(newFormData, newFormData.info?.country);
+            const pendingCountry = selectedStation.info?.country || /^(US|CA|FR)\d+$/i.exec(selectedStation.stationid || '')?.[1] || newFormData.info?.country;
+            const withDefaults = withCountryDefaults(newFormData, pendingCountry);
+            withDefaults.ui.mode = normalizeProvisionFieldValue('ui', 'mode', withDefaults.ui.mode);
+            withDefaults.hardware.audio = normalizeProvisionFieldValue('hardware', 'audio', withDefaults.hardware.audio);
+            withDefaults.hardware.quarantine.unit = normalizeProvisionFieldValue('hardware', 'quarantine.unit', withDefaults.hardware.quarantine.unit);
+            if (!selectedStation.pricing?.currency) Object.assign(withDefaults.pricing, provisionCurrencyForCountry(pendingCountry));
             delete withDefaults.stationid;
 
             setFormData(withDefaults);
@@ -334,7 +361,11 @@ const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, 
     };
 
     const handleCountryChange = useCallback((_section, _name, value) => {
-        setFormData((previous) => withCountryDefaults(previous, value));
+        setFormData((previous) => {
+            const next = withCountryDefaults(previous, value);
+            Object.assign(next.pricing, provisionCurrencyForCountry(value));
+            return next;
+        });
     }, []);
 
     const onDataChange = useCallback((section, path, value) => {
@@ -347,10 +378,7 @@ const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, 
                 current = current[keys[i]] = current[keys[i]] || {};
             }
 
-            // Convert to uppercase if it's a string
-            if (typeof value === 'string' && path !== 'stationBrand' && !(section === 'hardware' && ['vendor', 'checkoutExecution', 'serialPort', 'billingOwner'].includes(path))) {
-                value = value.toUpperCase();
-            }
+            value = normalizeProvisionFieldValue(section, path, value);
             current[keys[keys.length - 1]] = value;
 
             // Add logic to update modules based on hardware type
@@ -403,7 +431,8 @@ const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, 
         onDataChange(section, 'symbol', symbolMap[value] || '');
     };
 
-    const handleProvision = () => {
+    const handleProvision = async () => {
+        if (profileBusy || profileRunning) return;
         const { provisionid, info } = formData;
         const missing = [];
         if (!provisionid) {
@@ -454,7 +483,22 @@ const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, 
 
         if (missing.length === 0) {
             setValidationPopupFields([]);
-            setShowConfirmation(true);
+            const payload = buildProvisionPayload(formData, selectedPendingStation, assignedStationId);
+            setProfileError('');
+            if (!selectedIsAiBooth && !selectedIsV2Kiosk && payload.hardware.checkoutExecution !== 'local') {
+                setProfileBusy(true);
+                try {
+                    const result = await provisioningApi('v1Provisioning_httpPrepare', {kiosk: payload});
+                    setProfileJob(result);
+                    setConfirmationPayload(result.kiosk);
+                    setShowConfirmation(true);
+                } catch (error) { setProfileError(error.message || 'Client screen profile could not be loaded'); }
+                finally { setProfileBusy(false); }
+            } else {
+                setProfileJob(null);
+                setConfirmationPayload(payload);
+                setShowConfirmation(true);
+            }
         } else {
             setValidationPopupFields(missing);
         }
@@ -462,25 +506,8 @@ const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, 
 
     const confirmProvision = async () => {
         setShowConfirmation(false);
-        let payload = JSON.parse(JSON.stringify(formData));
-        payload.stationBrand = stationBrand(payload.stationBrand).value;
-        
-        // Add rate array to pricing
-        payload.pricing.rate = calculateRateArray(payload.pricing);
-        
-        // Add empty modules object
-        payload.modules = {};
-        delete payload.hardware.modversion;
-
-        payload = applyDashboardAssignedStationId(
-            payload,
-            selectedPendingStation,
-            assignedStationId,
-        );
-
-        if (isV2ProvisionPayload(payload)) {
-            payload.wifi = { ...V2_DEFAULT_WIFI };
-        }
+        const payload = confirmationPayload;
+        if (!payload) return;
 
         if (selectedIsAiBooth) {
             setCommandStatus?.({ state: 'sending', message: t('sending_command') });
@@ -488,7 +515,7 @@ const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, 
             try {
                 const result = await callFunctionWithAuth('aiBooths_provisionPendingKiosk', {
                     provisionid: payload.provisionid,
-                    stationid: assignedStationId,
+                    stationid: payload.stationid,
                     country: payload.info?.country,
                     kiosk: payload,
                 });
@@ -518,7 +545,21 @@ const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, 
             } catch (error) { setCommandStatus?.({state: 'error', message: error.message || t('command_failed')}); }
             return;
         }
+        if (profileJob?.attemptId) {
+            try {
+                const started = await provisioningApi('v1Provisioning_httpStart', {attemptId: profileJob.attemptId});
+                setProfileJob(started);
+            } catch (error) { setProfileError(error.message); return; }
+        }
         onCommand(null, 'provision', null, payload.provisionid, null, { kiosk: payload });
+    };
+
+    const retryProfileSetup = async () => {
+        if (profileBusy) return;
+        setProfileBusy(true); setProfileError('');
+        try { setProfileJob(await provisioningApi('v1Provisioning_httpRetry', {attemptId: profileJob.attemptId})); }
+        catch (error) { setProfileError(error.message); }
+        finally { setProfileBusy(false); }
     };
 
     const SectionTitle = ({ title }) => (
@@ -551,18 +592,13 @@ const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, 
                             section="" 
                             onDataChange={handleProvisionIdChange} 
                             options={['', ...pendingStations.map(formatPendingStationOption)]} isInvalid={missingFields.includes('provisionid')} />
+                        {formData.provisionid && <div className="mt-4">
+                            <FormMultiSwitch label="Country" name="country" options={COUNTRY_OPTIONS}
+                                value={formatCountryOption(formData.info?.country)} section="info" onDataChange={handleCountryChange} />
+                            {!selectedIsAiBooth && <p className="mt-2 text-sm text-gray-600">The server assigns the next available {getCountryPrefix(formData.info?.country)} station ID when provisioning succeeds.</p>}
+                        </div>}
                         {selectedIsAiBooth && (
                         <div className={`mt-4 rounded-lg border p-4 ${missingFields.includes('stationid') ? 'border-red-500 bg-red-50' : 'border-gray-200 bg-gray-50'}`}>
-                            <div className="mb-4">
-                                <FormMultiSwitch
-                                    label="Country"
-                                    name="country"
-                                    options={COUNTRY_OPTIONS}
-                                    value={formatCountryOption(formData.info?.country)}
-                                    section="info"
-                                    onDataChange={handleCountryChange}
-                                />
-                            </div>
                             <div className="mb-3 flex items-center justify-between gap-3">
                                 <div>
                                     <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Assigned Station ID</p>
@@ -701,7 +737,7 @@ const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, 
                                     <FormColorPicker label="Background Color 2" name="colors.bcolor2" value={formData.ui.colors?.bcolor2} section="ui" onDataChange={onDataChange} isInvalid={missingFields.includes('ui.colors.bcolor2')} />
                                     <FormInput label="Idle Time (seconds)" name="idletime" type="number" value={formData.ui.idletime} section="ui" onDataChange={onDataChange} isInvalid={missingFields.includes('ui.idletime')} />
                                     <FormMultiSwitch label="Default Language" name="defaultlanguage" options={['EN', 'FR', 'ES']} value={{'ENGLISH': 'EN', 'FRENCH': 'FR', 'SPANISH': 'ES'}[formData.ui.defaultlanguage] || formData.ui.defaultlanguage} section="ui" onDataChange={(sec, name, val) => handleMultiSwitchChange(sec, name, val, {'EN': 'ENGLISH', 'FR': 'FRENCH', 'ES': 'SPANISH'})} />
-                                    <FormMultiSwitch label="Mode" name="mode" options={['media', 'ui']} value={formData.ui.mode} section="ui" onDataChange={onDataChange} />
+                                    <FormMultiSwitch label="Mode" name="mode" options={['MEDIA', 'UI']} value={formData.ui.mode} section="ui" onDataChange={onDataChange} />
                                 </div>
                                 <div className="grid grid-cols-2 md:grid-cols-3 gap-4 mt-4 pt-4 border-t">
                                     <FormToggle label="Screensaver" name="screensaver.active" checked={formData.ui.screensaver?.active} section="ui" onDataChange={onDataChange} />
@@ -720,9 +756,10 @@ const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, 
                             <div className="flex justify-end mt-6">
                                 <button
                                     onClick={handleProvision}
+                                    disabled={profileBusy || profileJob?.status === 'ready' || Boolean(profileRunning) || Boolean(profileJob?.stationid && ['error', 'expired'].includes(profileJob.status))}
                                     className="bg-blue-600 text-white font-bold py-3 px-8 rounded-lg shadow-md hover:bg-blue-700 transition-all duration-200"
                                 >
-                                    Provision Kiosk
+                                    {profileBusy ? 'Loading client profile…' : profileRunning ? 'Waiting for kiosk confirmation…' : 'Provision Kiosk'}
                                 </button>
                             </div>
                         </>
@@ -736,15 +773,22 @@ const ProvisionPage = ({ onNavigateToDashboard, onNavigateToAdmin, onLogout, t, 
                 details={{
                     title: t('confirm_provisioning'),
                     confirmationText: t('provisioning_confirmation_message'),
-                    data: applyDashboardAssignedStationId(
-                        formData,
-                        selectedPendingStation,
-                        assignedStationId,
-                    )
+                    data: confirmationPayload,
                 }}
                 t={t}
             />
-            <CommandStatusToast status={commandStatus} onDismiss={() => setCommandStatus && setCommandStatus(null)} />
+            {profileJob && profileJob.status !== 'prepared' && (
+                <div role="status" aria-live="polite" className="mx-auto max-w-7xl bg-white p-6 rounded-lg shadow-md mb-6">
+                    <h3 className="text-lg font-semibold">{profileJob.status === 'ready' ? 'Ready' : ['error', 'expired'].includes(profileJob.status) ? 'Setup incomplete' : 'Setting up kiosk'}</h3>
+                    <p>{profileJob.message}</p>
+                    <p>{profileJob.stationid || profileJob.provisionid} · {profileJob.expected?.profileId} v{profileJob.expected?.profileVersion}</p>
+                    {profileJob.status === 'ready' && <p>Client profile, language data and screen initialization acknowledged by the kiosk.</p>}
+                    {profileJob.error && <p className="text-red-600">{profileJob.error}</p>}
+                    {['error', 'expired'].includes(profileJob.status) && <button type="button" onClick={retryProfileSetup} disabled={profileBusy} className="mt-4 bg-blue-600 text-white font-bold py-2 px-4 rounded-lg">Retry screen setup</button>}
+                </div>
+            )}
+            {profileError && <div role="alert" className="mx-auto max-w-7xl p-6 text-red-600">{profileError}</div>}
+            <CommandStatusToast status={profileJob ? null : commandStatus} onDismiss={() => setCommandStatus && setCommandStatus(null)} />
             {validationPopupFields.length > 0 && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 p-4">
                     <div className="w-full max-w-md rounded-lg bg-white p-6 shadow-xl">

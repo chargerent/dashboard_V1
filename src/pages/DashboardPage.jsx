@@ -1,4 +1,5 @@
 import {isClientWorkspaceStation} from '../utils/clientStationWorkspace.js';
+import EventChargingAffiliate from '../components/profiles/EventChargingAffiliate.jsx';
 // src/pages/DashboardPage.jsx
 import { useState, useEffect, useMemo, useCallback, useRef, useLayoutEffect } from 'react';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
@@ -370,13 +371,15 @@ export default function DashboardPage({ _token, onLogout, clientInfo, t, languag
                 : 'healthy';
     const StatusButtonIcon = stationStatusSeverity === 'healthy' ? CheckCircleIcon : ExclamationTriangleIcon;
     
+    const normalizedSearchTerm = debouncedSearchTerm.trim().toLowerCase();
+    const isSearchActive = !!normalizedSearchTerm && (clientInfo.features.search || isAdminUser || !!statusFocusedKioskId || !!initialSearch);
+
     const preFilteredKiosks = useMemo(() => {
         let kiosks = clientStations;
 
-        // Search narrows the same station set as the other controls. It must not bypass
-        // Active, kiosk-generation, country, or operational-status filters.
-        if (debouncedSearchTerm && (clientInfo.features.search || isAdminUser || !!statusFocusedKioskId || !!initialSearch)) {
-            const lowercasedSearch = debouncedSearchTerm.toLowerCase();
+        // Search all stations this user can access, independently of display filters.
+        if (isSearchActive) {
+            const lowercasedSearch = normalizedSearchTerm;
 
             // Navigation from another page passes a station ID and should resolve to that kiosk only.
             if (initialSearch && lowercasedSearch === String(initialSearch).trim().toLowerCase()) {
@@ -390,6 +393,7 @@ export default function DashboardPage({ _token, onLogout, clientInfo, t, languag
                     k.info.locationtype?.toLowerCase().includes(lowercasedSearch)
                 );
             }
+            return kiosks;
         }
 
         if (showActiveOnly) {
@@ -425,7 +429,7 @@ export default function DashboardPage({ _token, onLogout, clientInfo, t, languag
         }
 
         return kiosks;
-    }, [clientStations, debouncedSearchTerm, showActiveOnly, showV1, showV2, activeFilters, latestTimestamp, clientInfo, statusFocusedKioskId, isAdminUser, initialSearch]);
+    }, [clientStations, isSearchActive, normalizedSearchTerm, showActiveOnly, showV1, showV2, activeFilters, latestTimestamp, initialSearch]);
     
     const alertEligibleKiosks = useMemo(() => (
         preFilteredKiosks.filter(isStationProvisioned)
@@ -458,9 +462,8 @@ export default function DashboardPage({ _token, onLogout, clientInfo, t, languag
 
         let allEntries = Object.entries(locations);
 
-        // This logic should apply to any user with filter panel access, not just 'chargerent'.
-        // It is also independent of the search term.
-        const statusFilters = Object.keys(activeFilters).filter(key => activeFilters[key] && (key === 'offline' || key === 'soldout' || key === 'disconnected'));
+        // Operational filters apply when the search box is empty.
+        const statusFilters = isSearchActive ? [] : Object.keys(activeFilters).filter(key => activeFilters[key] && (key === 'offline' || key === 'soldout' || key === 'disconnected'));
         if (statusFilters.length > 0) {
             allEntries = allEntries.filter(([_location, kiosks]) => {
                 return statusFilters.every(filter => {
@@ -490,7 +493,7 @@ export default function DashboardPage({ _token, onLogout, clientInfo, t, languag
 
         return allEntries;
 
-    }, [preFilteredKiosks, activeFilters, latestTimestamp]);
+    }, [preFilteredKiosks, activeFilters, latestTimestamp, isSearchActive]);
 
     // Reset page to 1 if filters change and current page becomes invalid
     useEffect(() => {
@@ -534,7 +537,6 @@ export default function DashboardPage({ _token, onLogout, clientInfo, t, languag
     };
 
     const handleFilterChange = (filterKey) => {
-        setSearchTerm(''); // Clear search when a filter is clicked
         setStatusFocusedKioskId('');
         const countryFilters = ['us', 'ca', 'fr']; // Disney is handled separately
         const statusFilters = ['offline', 'soldout', 'disconnected'];
@@ -823,7 +825,7 @@ return (
                     {canUseCustomerSupport && (
                         <button
                             onClick={onNavigateToCustomerSupport}
-                            className="relative hidden items-center justify-center rounded-md bg-sky-100 p-2 text-sky-700 transition-colors hover:bg-sky-200 lg:inline-flex"
+                            className="relative inline-flex items-center justify-center rounded-md bg-sky-100 p-2 text-sky-700 transition-colors hover:bg-sky-200"
                             title={`Customer Service · ${unresolvedSupportCount} unresolved`}
                             aria-label={`Customer Service, ${unresolvedSupportCount} unresolved cases`}
                             data-testid="customer-service-button"
@@ -874,6 +876,7 @@ return (
                 </div>
             </header>
             <main className="max-w-screen-2xl mx-auto py-6 sm:px-4 lg:px-6">
+                {(clientInfo?.role === 'partner' || clientInfo?.partner === true) && <div className="mb-4 rounded-lg bg-white shadow-sm"><EventChargingAffiliate key={clientInfo.uid} client={clientInfo} /></div>}
                 {loading && visibleStationsData.length === 0 ? (
                     <LoadingSpinner t={t} />
                 ) : (

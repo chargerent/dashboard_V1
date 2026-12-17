@@ -9,6 +9,7 @@ import WorkspaceMailboxPanel from '../components/WorkspaceMailboxPanel.jsx';
 import CommandStatusToast from '../components/UI/CommandStatusToast.jsx';
 import DashboardPageActions, { DashboardLanguageToggle } from '../components/UI/DashboardPageActions.jsx';
 import { callFunctionWithAuth } from '../utils/callableRequest.js';
+import { canAccessAccounting } from '../utils/accountingAccess.js';
 import { receiptLogoUploadInput } from '../utils/receiptLogo.js';
 
 import { auth, db } from '../firebase-config';
@@ -16,7 +17,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { collection, getDocs } from 'firebase/firestore';
 
 // permission keys
-const featuresList = ['rentals', 'details', 'stationid', 'address', 'status', 'reporting', 'lease_revenue', 'rental_counts', 'rental_revenue', 'client_commission', 'rep_commission', 'search', 'media', 'campaign_manager', 'ui_editor', 'phone_control', 'demos', 'binding', 'testing'];
+const featuresList = ['rentals', 'details', 'stationid', 'location', 'place', 'address', 'status', 'reporting', 'lease_revenue', 'rental_counts', 'rental_revenue', 'client_commission', 'rep_commission', 'search', 'media', 'campaign_manager', 'ui_editor', 'phone_control', 'demos', 'binding', 'testing'];
 const commandsList = ['edit', 'lock', 'eject', 'eject_0e', 'eject_multiple', 'updates', 'connectivity', 'reboot', 'reload', 'audio', 'disable', 'refund', 'client edit'];
 const paymentAdminEmails = {
   arthur: 'arthur@charge.rent',
@@ -47,6 +48,7 @@ function AdminPage({
   onNavigateToChargeDropsClientSetup,
   onNavigateToRegionalPartnerOnboarding,
   currentUser,
+  allStationsData = [],
   language,
   setLanguage,
 }) {
@@ -618,7 +620,7 @@ function AdminPage({
               </button>
             )}
 
-            {isAdmin && (
+            {canAccessAccounting(currentUser) && (
               <button onClick={onNavigateToAccounting} className="p-2 rounded-md bg-violet-100 text-violet-700 hover:bg-violet-200" title="Accounting">
                 <CalculatorIcon className="h-6 w-6" />
               </button>
@@ -714,8 +716,14 @@ function AdminPage({
                         const usernameKey = String(client.username || '').trim().toLowerCase();
                         return (
                         <ClientAdminCard
+                          onAffiliateUpdate={settings => {
+                            const update = values => values.map(value => value.uid === client.uid ? { ...value, eventChargingAffiliate: settings } : value);
+                            setClients(update);
+                            setOriginalClients(update);
+                          }}
                           key={client.uid}
                           client={client}
+                          allStationsData={allStationsData}
                           onLoginMfaUpdate={loginMfa => {
                             const update = list => list.map(account => account.uid === client.uid ? { ...account, loginMfa } : account);
                             setClients(update);

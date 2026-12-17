@@ -13,6 +13,7 @@ import { canEditTerminalSerial, canUseApolloScannerOnly, toGatewayOption, toStor
 import { calculateRateArray, eventCompPricing } from '../../utils/kioskPricing.js';
 import {pricingStructureExample} from '../../utils/kioskPricingExamples.js';
 import PricingCheckoutCards from '../profiles/PricingCheckoutCards.jsx';
+import QrCheckoutCustomizer from '../profiles/QrCheckoutCustomizer.jsx';
 import PricingOnlineSection from '../profiles/PricingOnlineSection.jsx';
 import PricingStructureCards from '../profiles/PricingStructureCards.jsx';
 import {checkoutPricingDisabled, normalizePricingUids} from '../../utils/checkoutMethods.js';
@@ -61,7 +62,7 @@ const DEFAULT_ANALYTICS_OPTIONS = { active: false };
 const GATEWAYS = ['P68', 'SWIPE', 'SCAN', 'RFID', 'STRIPE', 'APO', 'TOUCH'];
 const V1_GATEWAY_OPTIONS = ['INITIAL', 'FULL', 'OPEN', 'CLOSED', 'RES', 'UID'];
 const V2_GATEWAY_OPTIONS = V1_GATEWAY_OPTIONS.filter((option) => option !== 'UID');
-const PRICING_NUMERIC_FIELDS = ['taxrate', 'buyprice', 'dailyprice', 'authamount', 'initialperiod', 'overdue'];
+const PRICING_NUMERIC_FIELDS = ['taxrate', 'buyprice', 'dailyprice', 'hourlyprice', 'authamount', 'initialperiod', 'overdue'];
 const isPlainObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 const normalizePricingOnline = (value) => {
     if (value == null || value === '') {
@@ -166,7 +167,7 @@ export const Section = ({ title, sectionKey, children, isOpen, onToggle, onSave,
 
 // --- Main Edit Panel Component ---
 
-function KioskEditPanel({ kiosk, onSave, _onCommand, clientInfo, t, _serverUiVersion, _serverFlowVersion, tabbed = false, draftState, onDraftStateChange, onDirtyChange, hardwareExtra, barcodeIntegrationControl, sharedClientId, addressDefaultsEnabled = true, saveDisabled = false }) {
+function KioskEditPanel({ kiosk, onSave, _onCommand, clientInfo, t, _serverUiVersion, _serverFlowVersion, tabbed = false, draftState, onDraftStateChange, onDirtyChange, hardwareExtra, barcodeIntegrationControl, qrProfileRequest, sharedClientId, addressDefaultsEnabled = true, saveDisabled = false }) {
     const isNewBoundKiosk = isNewBoundKioskStation(kiosk?.stationid);
     const usesNewSchemaInfo = isV2Kiosk(kiosk) || tabbed;
     const addressFieldName = usesNewSchemaInfo ? 'address' : 'stationaddress';
@@ -237,7 +238,7 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, clientInfo, t, _serverUiVer
         onDirtyChange?.(JSON.stringify(formData) !== JSON.stringify(originalData));
     }, [formData, originalData]);
     const stationTabs = [
-        ['info', 'Info'], ...(!sharedClientId ? [['wifi', 'Wi-Fi']] : []), ['hardware', 'Hardware'], ['pricing', 'Pricing'],
+        ['info', 'Info'], ...(!sharedClientId && !usesNewSchemaInfo ? [['wifi', 'Wi-Fi']] : []), ['hardware', 'Hardware'], ['pricing', 'Pricing'],
         ...(usesNewSchemaInfo ? [['formoptions', 'Forms'], ['marketingoptions', 'Marketing'], ['analyticsoptions', 'Analytics']] : []),
     ];
     const onDataChange = (section, path, value, process = true) => {
@@ -358,7 +359,7 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, clientInfo, t, _serverUiVer
         } else onSave(kiosk.stationid, section, nextFormData, nextFormData.info.autoGeocode);
     };
 
-    const pricingExample = pricingStructureExample(formData.pricing, formData.pricing?.text, formData.hardware);
+    const pricingExample = pricingStructureExample(formData.pricing, formData.pricing?.text, formData.hardware, kiosk.mobileCheckout);
     const pricingHelp = name => `${pricingExample.sampleFields.includes(name) ? 'Sample' : 'Example'}: ${pricingExample.fields[name]}`;
     const gatewayControls = <>
                     <FormMultiSwitch
@@ -397,7 +398,7 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, clientInfo, t, _serverUiVer
             <div className="p-4 bg-gray-100 rounded-b-lg border-t border-gray-200">
                 <h3 className="text-lg font-bold mb-2 text-gray-800">{tabbed ? `${sharedClientId || kiosk.stationid} settings` : `Edit Kiosk: ${kiosk.stationid}`}</h3>
                 {tabbed && <>
-                    <p className="mb-4 text-sm text-slate-500">Client defaults apply to V2 and app-controlled stations. Station pricing overrides are preserved. Edit each station’s address, Place and Wi-Fi on its card.</p>
+                    <p className="mb-4 text-sm text-slate-500">Client defaults apply to V2 and app-controlled stations. Station pricing overrides are preserved. Edit each station’s address and Place on its card. Change module Wi-Fi from its dashboard module card.</p>
                     <nav aria-label="Station settings sections" className="mb-4 flex flex-wrap gap-1 rounded-xl bg-white p-1">
                         {stationTabs.map(([key, label]) => <button type="button" key={key} aria-pressed={openSection === key} onClick={() => setOpenSection(key)} className={`rounded-lg px-3 py-2 text-sm font-semibold ${openSection === key ? 'bg-cyan-700 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>{label}</button>)}
                     </nav>
@@ -428,15 +429,16 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, clientInfo, t, _serverUiVer
                     </div>
                     <FormInput label="Group" name="group" value={formData.info?.group} section="info" onDataChange={onDataChange} />
                     <div className="grid grid-cols-2 gap-4">
-                        <FormInput label="Rep" name="rep" value={formData.info?.rep} section="info" onDataChange={onDataChange} disabled={tabbed && !clientInfo?.isAdmin} />
-                        <FormInput label="Rep %" name="reppercent" value={formData.info?.reppercent} section="info" type="number" onDataChange={onDataChange} />
+                        <FormInput label="Rep" name="rep" value={formData.info?.rep} section="info" onDataChange={onDataChange} disabled />
+                        <FormInput label="Rep %" name="reppercent" value={formData.info?.reppercent} section="info" type="number" onDataChange={onDataChange} disabled />
+                        <p className="col-span-2 text-xs text-slate-600">Manage all partners and their shares from Partners &amp; revenue share on the dashboard location.</p>
                     </div>
                 </Section>
 
-                <Section tabbed={tabbed} saveDisabled={saveDisabled} title="WiFi" sectionKey="wifi" isOpen={openSection === 'wifi'} onToggle={handleToggleSection} onSave={handleSave} data={formData.wifi} isChanged={JSON.stringify(formData.wifi) !== JSON.stringify(originalData.wifi)}>
+                {!usesNewSchemaInfo && <Section tabbed={tabbed} saveDisabled={saveDisabled} title="WiFi" sectionKey="wifi" isOpen={openSection === 'wifi'} onToggle={handleToggleSection} onSave={handleSave} data={formData.wifi} isChanged={JSON.stringify(formData.wifi) !== JSON.stringify(originalData.wifi)}>
                     <FormInput label="WiFi Name" name="name" value={formData.wifi?.name} section="wifi" onDataChange={onDataChange} />
                     <FormInput label="WiFi Password" type={tabbed ? 'password' : 'text'} name="password" value={formData.wifi?.password} section="wifi" onDataChange={onDataChange} />
-                </Section>
+                </Section>}
                 {usesNewSchemaInfo && (
                     <Section tabbed={tabbed} saveDisabled={saveDisabled} title="Form Options" sectionKey="formoptions" isOpen={openSection === 'formoptions'} onToggle={handleToggleSection} onSave={handleSave} data={formData.formoptions} isChanged={JSON.stringify(formData.formoptions) !== JSON.stringify(originalData.formoptions)}>
                         <FormToggle label="Active" name="active" checked={formData.formoptions?.active} section="formoptions" onDataChange={onDataChange} />
@@ -549,7 +551,7 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, clientInfo, t, _serverUiVer
                 
                 <Section tabbed={tabbed} saveDisabled={saveDisabled || (formData.pricing?.text === 'EVENT - COMP' && (formData.hardware?.checkoutExecution !== 'local' || formData.hardware?.billingOwner !== 'local_station_v1'))} title="Pricing" sectionKey="pricing" isOpen={openSection === 'pricing'} onToggle={handleToggleSection} onSave={handleSave} data={formData.pricing} isChanged={JSON.stringify(formData.pricing) !== JSON.stringify(originalData.pricing)}>
                     <PricingOnlineSection pricing={formData.pricing} disabled={saveDisabled} onChange={pricing => setFormData(previous => ({...previous, pricing}))} />
-                    {(sharedClientId || formData.hardware?.checkoutExecution === 'local' && formData.hardware?.billingOwner === 'local_station_v1') && <PricingCheckoutCards pricing={formData.pricing} hardware={formData.hardware} paymentTerminal={kiosk.paymentTerminal} disabled={saveDisabled} barcodeIntegrationControl={<>{barcodeIntegrationControl}{canUseApolloScannerOnly(formData.hardware?.gateway) && scannerControl}</>} onChange={pricing => setFormData(previous => ({...previous, pricing, hardware: hardwareForCardTerminal(previous.hardware, pricing)}))} />}
+                    {(sharedClientId || /^(US|CA)8\d{3}$/.test(kiosk.stationid || '') || formData.hardware?.checkoutExecution === 'local' && formData.hardware?.billingOwner === 'local_station_v1') && <PricingCheckoutCards pricing={formData.pricing} hardware={formData.hardware} paymentTerminal={kiosk.paymentTerminal} disabled={saveDisabled} barcodeIntegrationControl={<>{barcodeIntegrationControl}{canUseApolloScannerOnly(formData.hardware?.gateway) && scannerControl}</>} qrCustomizationControl={<QrCheckoutCustomizer currentUser={clientInfo} scope={sharedClientId ? 'client' : 'station'} targetId={sharedClientId || kiosk.stationid} defaultCountry={kiosk.info?.country} request={qrProfileRequest}/>} onChange={pricing => setFormData(previous => ({...previous, pricing, hardware: hardwareForCardTerminal(previous.hardware, pricing)}))} />}
                     <fieldset aria-label="Rental pricing" disabled={checkoutPricingDisabled(formData.pricing, formData.hardware)} className={`min-w-0 rounded-xl border border-slate-200 p-4 ${checkoutPricingDisabled(formData.pricing, formData.hardware) ? 'bg-slate-50 opacity-50' : 'bg-white'}`} >
                         <legend className="px-1 text-sm font-bold text-slate-900">Pricing</legend>
                     <div className="mb-4 grid gap-4 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
@@ -565,6 +567,7 @@ function KioskEditPanel({ kiosk, onSave, _onCommand, clientInfo, t, _serverUiVer
                         </div>
                         <FormInput label="Symbol" name="symbol" value={formData.pricing?.symbol} section="pricing" onDataChange={onDataChange} disabled />
                         <FormInput label="Auth Amount" name="authamount" value={formData.pricing?.authamount} section="pricing" onDataChange={onDataChange} helpText={pricingHelp('authamount')} />
+                        {formData.pricing?.text === 'PURCHASE - HOURLY' && <FormInput label="Hourly Price" name="hourlyprice" value={formData.pricing?.hourlyprice} section="pricing" type="number" onDataChange={onDataChange} helpText={pricingHelp('hourlyprice')} />}
                         <FormInput label="Daily Price" name="dailyprice" value={formData.pricing?.dailyprice} section="pricing" type="number" onDataChange={onDataChange} helpText={pricingHelp('dailyprice')} />
                         <FormInput label="Buy Price" name="buyprice" value={formData.pricing?.buyprice} section="pricing" type="number" onDataChange={onDataChange} helpText={pricingHelp('buyprice')} />
                         <FormInput label={t('lease_amount')} name="leaseamount" value={formData.pricing?.leaseamount} section="pricing" type="number" onDataChange={onDataChange} disabled={formData.pricing?.kioskmode === 'PURCHASE'} helpText={pricingHelp('leaseamount')} />

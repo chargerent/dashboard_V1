@@ -27,8 +27,10 @@ test('Customer Service inbox navigation is admin-only and desktop-only', async (
   assert.match(dashboard, /if \(!canUseCustomerSupport\) \{/);
   assert.match(dashboard, /\}, \[canUseCustomerSupport\]\);/);
   assert.match(dashboard, /\{canUseCustomerSupport && \(/);
-  assert.match(dashboard, /data-testid="customer-service-button"/);
-  assert.match(dashboard, /hidden items-center justify-center[^"]*lg:inline-flex/);
+  const supportButton = dashboard.match(/<button\s+onClick=\{onNavigateToCustomerSupport\}[\s\S]*?data-testid="customer-service-button"\s*>/)?.[0];
+  assert.ok(supportButton, 'Customer Service has a toolbar button');
+  assert.match(supportButton, /className="relative inline-flex\b/);
+  assert.doesNotMatch(supportButton, /\bhidden\b/);
 });
 
 test('a linked inquiry requires an administrator and loads by document ID', async () => {

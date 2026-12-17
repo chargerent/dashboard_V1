@@ -69,6 +69,7 @@ export default defineConfig(({ command }) => ({
       input: {
         portal: resolve(dirname(fileURLToPath(import.meta.url)), 'index.html'),
         salesLead: resolve(dirname(fileURLToPath(import.meta.url)), 'sales-lead.html'),
+        partnerPassword: resolve(dirname(fileURLToPath(import.meta.url)), 'partner-password.html'),
       },
       output: {
         manualChunks(id) {

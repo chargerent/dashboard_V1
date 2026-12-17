@@ -1,6 +1,6 @@
 /* eslint-env node */
 const {createHash} = require('node:crypto');
-const {buildKioskAccessRecord} = require('./kioskAccessScope');
+const {buildCurrentKioskAccessRecord} = require('./kioskAccessScope');
 const SECTIONS = ['info', 'wifi', 'hardware', 'pricing', 'formoptions', 'marketingoptions', 'analyticsoptions'];
 const clean = value => String(value || '').trim().toUpperCase();
 const owner = kiosk => clean(kiosk?.info?.client || kiosk?.info?.clientId);
@@ -167,11 +167,12 @@ function createClientStationWorkspace({db, HttpsError, isV2, canEdit, prepareSha
           next.clientSettingsOverrides = item.kiosk.clientSettingsOverrides || {};
           if (next.clientSettingsOverrides.pricing) next = await prepareShared(state.contract.applySharedSections(next, {pricing: value}), [section], false, item.kiosk);
         }
-        updated.push({...item, kiosk: next});
+        const access = section === 'info' ? await buildCurrentKioskAccessRecord(tx, db, item.doc.id, next) : null;
+        updated.push({...item, kiosk: next, access});
       }
       const normalized = value;
       const template = {...state.template, clientId: id, ...(section === 'info' ? {locationDefaultsVersion: 1} : {}), sections: {...state.template.sections, [section]: normalized}, updatedAt: now(), updatedBy: auth.uid || ''};
-      for (const {doc, kiosk} of updated) {
+      for (const {doc, kiosk, access} of updated) {
         const patch = {[section]: kiosk[section]};
         if (section === 'pricing') patch.hardware = kiosk.hardware;
         if (section === 'info') patch.clientSettingsOverrides = kiosk.clientSettingsOverrides;
@@ -179,7 +180,7 @@ function createClientStationWorkspace({db, HttpsError, isV2, canEdit, prepareSha
           if (kiosk[field] !== undefined) patch[field] = kiosk[field];
         }
         tx.update(doc.ref, patch);
-        if (section === 'info') tx.set(db.collection('kioskAccess').doc(clean(kiosk.stationid)), buildKioskAccessRecord(doc.id, kiosk));
+        if (section === 'info') tx.set(db.collection('kioskAccess').doc(clean(kiosk.stationid)), access);
       }
       tx.set(state.ref, template);
       return {...describeClient({...state, stations: updated, template}), kiosks: updated.map(item => item.kiosk)};
@@ -227,8 +228,9 @@ function createClientStationWorkspace({db, HttpsError, isV2, canEdit, prepareSha
       if (Object.hasOwn(info, 'stationaddress')) info.stationaddress = info.address ?? info.stationaddress;
       const next = await prepareShared({...kiosk, info}, ['info'], info.autoGeocode !== false, kiosk);
       next.clientSettingsOverrides = {...kiosk.clientSettingsOverrides, location: data.useClientDefaults === true ? null : contract.readAddress(next.info)};
+      const access = await buildCurrentKioskAccessRecord(tx, db, doc.id, next);
       tx.update(doc.ref, {info: next.info, clientSettingsOverrides: next.clientSettingsOverrides});
-      tx.set(db.collection('kioskAccess').doc(clean(kiosk.stationid)), buildKioskAccessRecord(doc.id, next));
+      tx.set(db.collection('kioskAccess').doc(clean(kiosk.stationid)), access);
       return {...describe(next), clientLocation: {defaults, defaultsHash: sectionHash(defaults), overridden: data.useClientDefaults !== true, overrideHash: locationOverrideHash(next)}};
     });
   }
@@ -270,6 +272,7 @@ function createClientStationWorkspace({db, HttpsError, isV2, canEdit, prepareSha
       }
       // The owner projection changes in the same transaction, without waiting
       // for a trigger. No old-client access window and no device reassignment.
+      const access = await buildCurrentKioskAccessRecord(tx, db, doc.id, next);
       tx.set(historyRef, {stationid: clean(kiosk.stationid), history: [...history, {
         changedAt, info: kiosk.info || {},
         ui: kiosk.ui?.profileSections?.chargerentApp ? {profileSections: {chargerentApp: kiosk.ui.profileSections.chargerentApp}} : {},
@@ -278,7 +281,7 @@ function createClientStationWorkspace({db, HttpsError, isV2, canEdit, prepareSha
       tx.update(doc.ref, {info: next.info, ui, uiProfileId: '', clientAssignment: next.clientAssignment,
         ...(next.clientSettingsOverrides ? {clientSettingsOverrides: next.clientSettingsOverrides} : {}),
         ...Object.fromEntries(SECTIONS.filter(key => key !== 'info' && next[key] !== undefined).map(key => [key, next[key]]))});
-      tx.set(db.collection('kioskAccess').doc(clean(kiosk.stationid)), buildKioskAccessRecord(doc.id, next));
+      tx.set(db.collection('kioskAccess').doc(clean(kiosk.stationid)), access);
       return {...describe(next), previousClientId: owner(kiosk)};
     });
   }

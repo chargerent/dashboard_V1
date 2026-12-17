@@ -7,7 +7,7 @@ class FakeDb {
   collection(name) {
     const db = this;
     return {doc(id = `auto-${db.sequence++}`) {
-      const ref = {path: `${name}/${id}`, id}; ref.get = async () => db.snapshot(ref); return ref;
+      const ref = {path: `${name}/${id}`, id}; ref.get = async () => db.snapshot(ref); ref.collection = child => db.collection(`${name}/${id}/${child}`); return ref;
     },
     where(field, operator, value) { return {limit() { return this; }, get: async () => {
       const docs = [...db.rows.keys()].filter(key => {

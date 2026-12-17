@@ -688,3 +688,9 @@ test('campaign device capability survives inventory normalization without trusti
   assert.equal(normalize('true').inventory.media.supportsStationBackground,false);
   assert.equal(normalize(undefined).inventory.media.supportsStationBackground,false);
 });
+
+test('synchronized media capability is retained only when explicitly reported by an enrolled app',()=>{
+ const normalize=flag=>normalizePhoneDevice({deviceKind:'integrated_kiosk',inventory:{media:{supportsSynchronizedMedia:flag}}});
+ assert.equal(normalize(true).inventory.media.supportsSynchronizedMedia,true);
+ for(const value of [false,undefined,'true',1])assert.equal(normalize(value).inventory.media.supportsSynchronizedMedia,false);
+});

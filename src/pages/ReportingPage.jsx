@@ -1,3 +1,4 @@
+import {hasPartner, partnerPercent} from '../../functions/locationPartnerShares.mjs';
 // src/pages/ReportingPage.jsx
 import { useState, useMemo, useRef, useEffect } from 'react';
 import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, PointElement, LineElement, Title, Tooltip, Legend, ArcElement } from 'chart.js';
@@ -297,7 +298,7 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
             return allStationsData;
         }
         if (clientInfo.role === 'partner') {
-            return allStationsData.filter(kiosk => kiosk.info.rep?.toLowerCase() === clientInfo.clientId?.toLowerCase());
+            return allStationsData.filter(kiosk => hasPartner(kiosk.info, clientInfo.clientId));
         } else {
             return allStationsData.filter(kiosk => kiosk.info.client === clientInfo.clientId);
         }
@@ -449,7 +450,9 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
         return { totalRevenue: total, currencySymbol: symbol };
     }, [filteredRentals]);
 
-    const userRevenue = totalRevenue * (commission / 100);
+    const partnerMode = clientInfo.role === 'partner' || clientInfo.partner === true;
+    const stationInfoById = new Map(clientKiosks.map(kiosk => [kiosk.stationid, kiosk.info]));
+    const userRevenue = partnerMode ? filteredRentals.reduce((sum, rental) => sum + (Number(rental.totalCharged) || 0) * partnerPercent(stationInfoById.get(rental.rentalStationid), clientInfo.clientId, commission) / 100, 0) : totalRevenue * (commission / 100);
 
     const _reportClientName = useMemo(() => {
         if (!clientInfo.isAdmin) {
@@ -928,7 +931,7 @@ const ReportingPage = ({ onNavigateToDashboard, onNavigateToAdmin, onNavigateToA
                                         <p className={`font-bold text-green-600 ${isExporting ? 'text-2xl' : 'text-3xl'}`}>{currencySymbol}{totalRevenue.toFixed(2)}</p>
                                     </div>
                                     <div className="p-1">
-                                        <p className="text-sm text-gray-500">Your Share ({commission}%)</p>
+                                        <p className="text-sm text-gray-500">Your Share {partnerMode ? '(location rates)' : `(${commission}%)`}</p>
                                         <p className={`font-bold text-green-700 ${isExporting ? 'text-2xl' : 'text-3xl'}`}>{currencySymbol}{userRevenue.toFixed(2)}</p>
                                     </div>
                                 </>

@@ -12,7 +12,7 @@ const options = [
   {key: 'qr', label: 'QR code', description: 'Guests scan the station’s QR code with their phone.', Icon: QrCodeIcon},
   {key: 'button', label: 'Button', description: 'Release a charger without payment or verification.', Icon: CursorArrowRaysIcon},
 ];
-export default function PricingCheckoutCards({pricing, hardware, paymentTerminal, onChange, barcodeIntegrationControl, disabled = false}) {
+export default function PricingCheckoutCards({pricing, hardware, paymentTerminal, onChange, barcodeIntegrationControl, qrCustomizationControl, disabled = false}) {
   const terminalGroup = useId();
   let selected, error = '';
   let selectedTerminal = '';
@@ -42,7 +42,8 @@ export default function PricingCheckoutCards({pricing, hardware, paymentTerminal
             }} className="mt-1 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-2 font-mono text-xs text-slate-900" /></label>)}</div>
             <p className="mt-2 text-[11px] leading-5 text-slate-600">Enter approved card or tag UIDs. Leading zeroes are preserved. RFID checkout requires a supported reader.</p>
           </fieldset>}
-          {key === 'qr' && checked && <p className="mt-3 text-xs leading-5 text-slate-600">The selection is saved with pricing. QR checkout needs the station’s mobile checkout flow; current direct-control apps do not yet offer it.</p>}
+          {key === 'qr' && checked && <p className="mt-3 text-xs leading-5 text-slate-600">The selection is saved with pricing. US QR checkout opens the saved guest page. Payment activation follows the station’s verified checkout service.</p>}
+          {key === 'qr' && checked && qrCustomizationControl}
         </div>;
       })}
     </div>

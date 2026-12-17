@@ -1,5 +1,44 @@
 # Chargerent chatbot support integration
 
+## Disney live availability
+
+The public availability endpoint is deployed independently of support-case intake:
+
+```text
+GET https://us-central1-node-red-alerts.cloudfunctions.net/support_disneyAvailability
+GET https://us-central1-node-red-alerts.cloudfunctions.net/support_disneyAvailability?station=S01
+```
+
+Replace the chatbot's direct Firestore `kiosks` query with this HTTP request. The
+endpoint reads through the server SDK and returns only guest-facing availability;
+it does not require a Firebase login or the support webhook token. Full kiosk
+documents continue to require authenticated, scoped access.
+
+An omitted `station` returns the Disney fleet. Acceptable station selectors are
+`S01`–`S30` or the corresponding `FR1001`–`FR1030`; a station must currently belong
+to `DISNEYPARIS` to appear. Unknown stations return HTTP 404. Other query
+parameters are rejected.
+
+The response contains `ok`, `checkedAt`, and `stations`. Each station has
+`stationId`, `stationCode`, `location`, `name`, `online`, `enabled`, `status`,
+`availableChargers`, `occupiedChargers`, and `lastUpdated`. `occupiedChargers`
+counts all occupied bays, including chargers still charging. The Disney kiosks
+have 30 physical bays, so empty return bays are `30 - occupiedChargers`.
+Unknown or stale occupied inventory is `null`; it must not imply empty bays.
+A report older than ten minutes is
+`offline` with zero available chargers; disabled stations also report zero.
+Missing or invalid counts return `status: "unknown"` and
+`availableChargers: null`. Do not present these states as available. On HTTP 503,
+show availability as temporarily unavailable and retry later.
+
+Refresh when the guest asks about availability. The endpoint uses `no-store` and
+does not publish Wi-Fi settings, customer or payment data, device identifiers,
+or administrative configuration. Browser requests are supported through CORS.
+
+The Firebase endpoint was verified live on December 16, 2026. Updating the
+chatbot's caller still requires access to its deployment; the chatbot frontend
+was not located on the inspected `chargerent.io` Amazon host.
+
 ## Instructions for the chatbot/server partner
 
 Send actionable chatbot support cases to Chargerent using a server-to-server HTTPS request. Do not publish customer conversations to the kiosk MQTT broker, and do not call this endpoint directly from browser JavaScript.

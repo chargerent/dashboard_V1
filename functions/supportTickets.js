@@ -2,7 +2,7 @@
 const crypto = require("node:crypto");
 const {classifyInboundSupportEmail} = require("./supportEmailIntake");
 
-const SUPPORT_CATEGORIES = new Set(["customer_support", "sales", "partnership", "general"]);
+const SUPPORT_CATEGORIES = new Set(["customer_support", "sales", "partnership"]);
 const SUPPORT_STATUSES = new Set(["new", "in_progress", "waiting_customer", "resolved", "closed"]);
 const SUPPORT_PRIORITIES = new Set(["low", "normal", "high", "urgent"]);
 const SUPPORT_SOURCES = new Set(["website", "email", "chatbot", "sms", "phone", "quo", "manual"]);
@@ -314,8 +314,9 @@ function normalizeChatbotEvent(payload, {createdAt = null, createdAtIso = new Da
   const subject = cleanText(eventPayload.subject, 300);
   const intent = cleanText(eventPayload.intent, 80);
   const requestedCategory = cleanText(eventPayload.category, 50);
-  const category = SUPPORT_CATEGORIES.has(requestedCategory) ?
-    requestedCategory : inferChatbotCategory(intent, subject, body);
+  const inferredCategory = inferChatbotCategory(intent, subject, body);
+  const category = SUPPORT_CATEGORIES.has(requestedCategory) ? requestedCategory :
+    SUPPORT_CATEGORIES.has(inferredCategory) ? inferredCategory : "customer_support";
   const customerName = cleanText(rawCustomer.name, 100) || "Chatbot customer";
   const rentalLocation = cleanText(rawRental.location || rawRental.rentalLocation, 150);
   const receivedAtIso = cleanIsoTimestamp(eventPayload.occurredAt || eventPayload.receivedAt, createdAtIso);
@@ -644,6 +645,7 @@ function normalizeTicketChanges(changes) {
   }
   if (Object.prototype.hasOwnProperty.call(changes, "assignedTo")) {
     next.assignedTo = cleanText(changes.assignedTo, 160);
+    next.assignedToUid = "";
   }
   if (Object.prototype.hasOwnProperty.call(changes, "unread")) {
     next.unread = changes.unread === true;
@@ -1095,8 +1097,7 @@ function createSupportTicketService({db, admin, sendEmail = null, clock = () => 
       const status = cleanText(document.data()?.status, 40);
       return !["resolved", "closed"].includes(status);
     });
-    if (openTickets.length === 1 &&
-        (category === "general" || openTickets[0].data()?.category === category)) {
+    if (openTickets.length === 1 && openTickets[0].data()?.category === category) {
       return {ticketId: openTickets[0].id, matchMethod: "unique_open_customer"};
     }
     return null;
@@ -1211,8 +1212,15 @@ function createSupportTicketService({db, admin, sendEmail = null, clock = () => 
     }
     const {category, skipReason} = classifyInboundSupportEmail(data.subject, data.body);
     const match = await findInboundEmailTicket(data, category);
-    if (!match && skipReason) return {ok: true, skipped: true, reason: skipReason};
     const emailReceiptRef = db.collection("supportInboundEmailReceipts").doc(inboundEmailReceiptId(data));
+    if (!match && !category) {
+      // A second mailbox may assign an already imported reply a different thread ID.
+      if (isInboundEmailReply(data)) {
+        const receipt = await emailReceiptRef.get();
+        if (receipt.exists) return {ok: true, ticketId: receipt.data().ticketId, duplicate: true};
+      }
+      return {ok: true, skipped: true, reason: skipReason};
+    }
     if (!match) return createInboundEmailTicket(data, category, emailReceiptRef);
     return importMessage({
       ...data,

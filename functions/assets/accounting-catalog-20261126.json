@@ -1,0 +1,246 @@
+{
+  "version": 1,
+  "reviewDate": "2026-11-26",
+  "products": [
+    {
+      "sku": "CT3",
+      "name": "CT3 charging station",
+      "kind": "station",
+      "description": "CT3 charging station",
+      "oneTimeCents": null,
+      "monthlyLeaseCents": null,
+      "pricingNotes": "Flat event price covers events lasting 1\u20137 days. Monthly lease has not been set.",
+      "active": true,
+      "currency": "USD",
+      "pricingSource": "Prices supplied by George, 2026-11-26",
+      "sourceItemNames": [],
+      "eventPriceCents": 20000
+    },
+    {
+      "sku": "CT12",
+      "name": "CT12 charging station",
+      "kind": "station",
+      "description": "CT12 charging station",
+      "oneTimeCents": null,
+      "monthlyLeaseCents": null,
+      "pricingNotes": "Monthly lease and flat event price (1\u20137 days) need to be set.",
+      "active": true,
+      "currency": "USD",
+      "pricingSource": "Station list supplied by George, 2026-11-26",
+      "sourceItemNames": [],
+      "eventPriceCents": null
+    },
+    {
+      "sku": "CTS6",
+      "name": "CTS6 charging station",
+      "kind": "station",
+      "description": "CTS6 charging station",
+      "oneTimeCents": null,
+      "monthlyLeaseCents": null,
+      "pricingNotes": "Monthly lease and flat event price (1\u20137 days) need to be set.",
+      "active": true,
+      "currency": "USD",
+      "pricingSource": "Station list supplied by George, 2026-11-26",
+      "sourceItemNames": [],
+      "eventPriceCents": null
+    },
+    {
+      "sku": "CTS12",
+      "name": "CTS12 charging station",
+      "kind": "station",
+      "description": "CTS12 charging station",
+      "oneTimeCents": null,
+      "monthlyLeaseCents": 20000,
+      "pricingNotes": "Flat event price covers events lasting 1\u20137 days. Monthly lease is billed per month.",
+      "active": true,
+      "currency": "USD",
+      "pricingSource": "Prices supplied by George, 2026-11-26",
+      "sourceItemNames": [],
+      "eventPriceCents": 69500
+    },
+    {
+      "sku": "CTS18",
+      "name": "CTS18 charging station",
+      "kind": "station",
+      "description": "CTS18 charging station",
+      "oneTimeCents": null,
+      "monthlyLeaseCents": null,
+      "pricingNotes": "Monthly lease and flat event price (1\u20137 days) need to be set.",
+      "active": true,
+      "currency": "USD",
+      "pricingSource": "Station list supplied by George, 2026-11-26",
+      "sourceItemNames": [],
+      "eventPriceCents": null
+    },
+    {
+      "sku": "CK24",
+      "name": "CK24 charging kiosk",
+      "kind": "station",
+      "description": "CK24 charging kiosk",
+      "oneTimeCents": null,
+      "monthlyLeaseCents": 40000,
+      "pricingNotes": "Flat event price covers events lasting 1\u20137 days. Monthly lease is billed per month.",
+      "active": true,
+      "currency": "USD",
+      "pricingSource": "Prices supplied by George, 2026-11-26",
+      "sourceItemNames": [],
+      "eventPriceCents": 200000
+    },
+    {
+      "sku": "CK40",
+      "name": "CK40 charging kiosk",
+      "kind": "station",
+      "description": "CK40 charging kiosk",
+      "oneTimeCents": null,
+      "monthlyLeaseCents": 55000,
+      "pricingNotes": "Flat event price covers events lasting 1\u20137 days. Monthly lease is billed per month.",
+      "active": true,
+      "currency": "USD",
+      "pricingSource": "Prices supplied by George, 2026-11-26",
+      "sourceItemNames": [],
+      "eventPriceCents": 500000
+    },
+    {
+      "sku": "CK48",
+      "name": "CK48 charging kiosk",
+      "kind": "station",
+      "description": "CK48 charging kiosk",
+      "oneTimeCents": null,
+      "monthlyLeaseCents": 55000,
+      "pricingNotes": "One $3,000 flat event price for 1\u20137 days, as clarified by George. Historical QuickBooks CK48 event package covered 3\u20137 days. Monthly lease is $550 per month.",
+      "active": true,
+      "currency": "USD",
+      "pricingSource": "Prices supplied by George, 2026-11-26",
+      "sourceItemNames": [
+        "Events:CK48 Event Lease"
+      ],
+      "eventPriceCents": 300000
+    },
+    {
+      "sku": "CK100",
+      "name": "CK100 charging kiosk",
+      "kind": "station",
+      "description": "CK100 charging kiosk",
+      "oneTimeCents": null,
+      "monthlyLeaseCents": null,
+      "pricingNotes": "Monthly lease and flat event price (1\u20137 days) need to be set.",
+      "active": true,
+      "currency": "USD",
+      "pricingSource": "Station list supplied by George, 2026-11-26",
+      "sourceItemNames": [],
+      "eventPriceCents": null
+    },
+    {
+      "sku": "PB20000-100W",
+      "name": "20,000 mAh / 100W power bank",
+      "kind": "equipment",
+      "description": "20,000 mAh 100W power bank",
+      "oneTimeCents": 5600,
+      "monthlyLeaseCents": null,
+      "pricingNotes": "",
+      "active": true,
+      "currency": "USD",
+      "pricingSource": "QuickBooks catalog / invoice history, reviewed 2026-11-26",
+      "sourceItemNames": [
+        "charger:20000 mah charger"
+      ],
+      "eventPriceCents": null
+    },
+    {
+      "sku": "PS600-512WH",
+      "name": "600W / 512Wh portable power station",
+      "kind": "equipment",
+      "description": "600W portable power station, 512Wh, standard grounded three-prong AC outlet",
+      "oneTimeCents": 29500,
+      "monthlyLeaseCents": null,
+      "pricingNotes": "Unit price from QuickBooks invoice 3645, October 17, 2026.",
+      "active": true,
+      "currency": "USD",
+      "pricingSource": "QuickBooks catalog / invoice history, reviewed 2026-11-26",
+      "sourceItemNames": [
+        "Sales"
+      ],
+      "eventPriceCents": null
+    },
+    {
+      "sku": "EVENT-SERVICES",
+      "name": "Delivery, setup & branding",
+      "kind": "service",
+      "description": "Delivery to venue, setup, branding, and on-site event support",
+      "oneTimeCents": 600000,
+      "monthlyLeaseCents": null,
+      "pricingNotes": "QuickBooks catalog default; actual event quotes vary. Confirm the scope and adjust the invoice rate as needed.",
+      "active": true,
+      "currency": "USD",
+      "pricingSource": "QuickBooks catalog / invoice history, reviewed 2026-11-26",
+      "sourceItemNames": [
+        "Events:Delivery + Setup + Branding"
+      ],
+      "eventPriceCents": null
+    },
+    {
+      "sku": "SHIPPING",
+      "name": "Miscellaneous shipping",
+      "kind": "service",
+      "description": "Shipping",
+      "oneTimeCents": null,
+      "monthlyLeaseCents": null,
+      "pricingNotes": "Shipping varies by shipment; enter the quoted or actual amount.",
+      "active": true,
+      "currency": "USD",
+      "pricingSource": "QuickBooks catalog / invoice history, reviewed 2026-11-26",
+      "sourceItemNames": [
+        "Misc Shipping"
+      ],
+      "eventPriceCents": null
+    },
+    {
+      "sku": "CARD-FEE",
+      "name": "Credit card processing fee",
+      "kind": "service",
+      "description": "Credit card processing fee",
+      "oneTimeCents": null,
+      "monthlyLeaseCents": null,
+      "pricingNotes": "Enter the actual processor fee. Historical invoice fees are not a universal rate.",
+      "active": true,
+      "currency": "USD",
+      "pricingSource": "QuickBooks catalog / invoice history, reviewed 2026-11-26",
+      "sourceItemNames": [
+        "Credit Card Fee"
+      ],
+      "eventPriceCents": null
+    },
+    {
+      "sku": "CONSULTING",
+      "name": "Consulting fee",
+      "kind": "service",
+      "description": "Consulting services",
+      "oneTimeCents": null,
+      "monthlyLeaseCents": null,
+      "pricingNotes": "Project-specific fee; enter the agreed amount.",
+      "active": true,
+      "currency": "USD",
+      "pricingSource": "QuickBooks catalog / invoice history, reviewed 2026-11-26",
+      "sourceItemNames": [
+        "Kiosks:Consulting Fee"
+      ],
+      "eventPriceCents": null
+    },
+    {
+      "sku": "PARTNER-FEE",
+      "name": "Partnership / revenue-share fee",
+      "kind": "service",
+      "description": "Partner revenue-share fee",
+      "oneTimeCents": null,
+      "monthlyLeaseCents": null,
+      "pricingNotes": "QuickBooks describes a 20% revenue share, not a $20 flat fee. Enter the calculated dollar fee under the applicable agreement.",
+      "active": true,
+      "currency": "USD",
+      "pricingSource": "QuickBooks catalog / invoice history, reviewed 2026-11-26",
+      "sourceItemNames": [
+        "Partnership Fee:Chargerent partnership fee"
+      ],
+      "eventPriceCents": null
+    }
+  ]
+}

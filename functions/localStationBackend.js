@@ -1,3 +1,4 @@
+const {isSupportBillingClose, isManuallyClosedRental, physicalReturnTime} = require('./supportRentalClose');
 const {stationAtRentalTime} = require('./clientStationWorkspace');
 /* eslint-env node */
 // The station owns checkout and the motor. This service only accepts durable
@@ -553,6 +554,11 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
       const rental = (await tx.get(ref)).data(), currentEvent = (await tx.get(eventRef)).data();
       if (currentEvent.state !== 'pending' || rental.billingOwner !== OWNER) return;
       if (libraryOnly && (rental.barcodeProvider !== 'library_sierra' || !rental.barcodeAuthorizationId)) return;
+      if (isManuallyClosedRental(rental)) {
+        tx.set(eventRef, {...currentEvent, state:'ignored_closed_rental', rentalId:candidate.id,
+          ignoredAt:new Date(now()).toISOString()});
+        return;
+      }
       const replacesEstimate = rental.returnTimeEstimated === true && rental.returnRecovery?.type === 'rented_again' &&
         millis(event.occurredAt) <= millis(rental.returnTime);
       if (rental.returnTime && !replacesEstimate) {
@@ -654,7 +660,7 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
     const receipt = rental && receiptService && rental.billingOwner === OWNER &&
       rental.stripeMode === installation.stripeMode && rental.stripeAccountCountry === installation.stripeAccountCountry &&
       scopeAllowed(rental.rentalStationid, rental.stripeMode) && rental.chargerid === doc.event.chargerId &&
-      rental.returnTime === doc.event.occurredAt && rental.returnProvisionid === installation.provisionId ?
+      (rental.returnTime === doc.event.occurredAt || physicalReturnTime(rental) === doc.event.occurredAt) && rental.returnProvisionid === installation.provisionId ?
       receiptService.link({rentalId: doc.rentalId, rental}) : null;
     return {ack: eventId, state: doc.state, receipt, noMatchingRental: !receipt && doc.state === 'pending'};
   }
@@ -1033,7 +1039,7 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
         const returnedLate = purchased && Boolean(current.returnTime) && current.returnTimeEstimated !== true;
         tx.set(ref, {...current, finalPaymentIntentId, status: purchased ? 'purchased' : current.returnTime ? 'returned' : comp ? 'rented' : 'purchased', ...rental.charge, currency: rental.currency,
           returnedAfterPurchaseCutoff: returnedLate,
-          ...(current.returnTime ? {physicalReturnStatus: current.returnTimeEstimated === true ? 'inferred' : 'returned'} : {}),
+          ...(current.returnTime ? {physicalReturnStatus: isSupportBillingClose(current) && !physicalReturnTime(current) ? 'outstanding' : current.returnTimeEstimated === true ? 'inferred' : 'returned'} : {}),
           ...(purchased ? {purchaseTime: current.purchaseTime || settledAt,
             purchaseCutoffAt: new Date(cutoff).toISOString(),
             purchaseCharge: {state: 'captured', amountCents: gross, currency: rental.currency,

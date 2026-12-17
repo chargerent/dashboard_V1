@@ -1,6 +1,8 @@
 import { app, auth, FUNCTIONS_REGION } from '../firebase-config';
 
 const HTTP_FUNCTION_NAME_MAP = {
+  qrCheckout_getProfile: 'qrCheckout_httpGetProfile',
+  qrCheckout_saveProfile: 'qrCheckout_httpSaveProfile',
   librarySierra_settings: 'librarySierra_httpSettings',
   rentals_stripeRefund: 'rentals_httpStripeRefund',
   rentalSms_getClientPolicy: 'rentalSms_httpGetClientPolicy',
@@ -12,6 +14,7 @@ const HTTP_FUNCTION_NAME_MAP = {
   admin_listUsers: 'admin_httpListUsers',
   admin_deleteUser: 'admin_httpDeleteUser',
   admin_upsertUserProfile: 'admin_httpUpsertUserProfile',
+  admin_saveEventChargingAffiliate: 'admin_httpSaveEventChargingAffiliate',
   admin_createAuthUserAndProfile: 'admin_httpCreateAuthUserAndProfile',
   admin_workspaceStatus: 'admin_httpWorkspaceStatus',
   admin_workspaceCheckEmail: 'admin_httpWorkspaceCheckEmail',

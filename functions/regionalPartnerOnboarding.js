@@ -210,6 +210,9 @@ function createRegionalPartnerOnboarding({
       throw failure("permission-denied", "This onboarding link is invalid.");
     }
     const invite = snapshot.data() || {};
+    if (invite.flow === "us_existing_agreement_v1") {
+      throw failure("failed-precondition", "Use the US partner onboarding flow for this invitation.");
+    }
     if (!allowExpired && timestampMillis(invite.expiresAt) < now().getTime()) {
       throw failure(
           "failed-precondition",
@@ -466,11 +469,16 @@ function createRegionalPartnerOnboarding({
       throw failure("permission-denied", "Only an administrator can view partner onboarding.");
     }
     const snapshot = await db.collection(INVITES_COLLECTION).get();
-    const invitations = snapshot.docs.map((doc) => {
+    const invitations = snapshot.docs.filter((doc) => !doc.data()?.revokedAt).map((doc) => {
       const value = doc.data() || {};
       return {
         id: doc.id,
         uid: text(value.uid, 160),
+        flow: text(value.flow, 80),
+        countryCode: text(value.countryCode, 2) || "CA",
+        profileStatus: text(value.profileStatus, 40),
+        payoutReady: value.payout?.ready === true,
+        payoutStatus: text(value.payout?.status, 40) || "not_started",
         contactName: text(value.contactName, 160),
         contactEmail: text(value.contactEmail, 254),
         clientId: text(value.clientId, 24),

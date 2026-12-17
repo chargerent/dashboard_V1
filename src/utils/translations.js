@@ -25,6 +25,8 @@ export const translations = {
         master_kiosks: "Master Kiosks",
         show_active_only: "Show Active Only",
         // Location Summary
+        location: "Location",
+        place: "Place",
         assets_deployed: "Assets Deployed",
         online: "Online",
         chargers_in_system: "Chargers in System",
@@ -621,6 +623,8 @@ export const translations = {
         master_kiosks: "Kiosques Maîtres",
         show_active_only: "Afficher actifs seulement",
         // Location Summary
+        location: "Lieu",
+        place: "Emplacement",
         assets_deployed: "Actifs déployés",
         online: "En ligne",
         chargers_in_system: "Chargeurs en service",
