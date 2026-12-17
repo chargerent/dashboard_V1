@@ -8,7 +8,7 @@ import { subscribeUserToPush } from './push';
 import { translations } from './utils/translations';
 import LoginPage from './pages/LoginPage';
 import DashboardPage from './pages/DashboardPage.jsx';
-import { acceptTunnelCheck } from './utils/tunnelVerification.js';
+import { acceptTunnelCheck, tunnelIsUp } from './utils/tunnelVerification.js';
 import { isKioskOnline, isNewSchemaKiosk, isV2Kiosk, normalizeKioskData, normalizeKioskInfoForSchema } from './utils/helpers.js';
 import { callFunctionWithAuth } from './utils/callableRequest.js';
 import { canAccessAccounting } from './utils/accountingAccess.js';
@@ -2799,6 +2799,7 @@ function App() {
       ws.current = socket;
 
       socket.onmessage = (event) => {
+        if (ws.current !== socket) return;
         try {
           const data = JSON.parse(event.data);
           console.log('[WS Receive]', data);
@@ -2897,7 +2898,7 @@ function App() {
             if (!acceptTunnelCheck(tunnelChecks.current, data, responseStationId)) return;
             if (responseStationId) {
               const activeSessions = Math.max(0, Number(data.activeSessions || 0));
-              const tunnelConnected = data.tunnelConnected === true || data.connected === true || data.ssh === true;
+              const tunnelConnected = tunnelIsUp(data);
               setSshConnectivityByStation((previous) => ({
                 ...previous,
                 [responseStationId]: {
@@ -2918,7 +2919,7 @@ function App() {
             const responseStationId = String(data.kiosk || data.stationid || '').trim();
             if (!acceptTunnelCheck(tunnelChecks.current, data, responseStationId)) return;
             if (responseStationId) {
-              const tunnelConnected = data.tunnelConnected === true || data.connected === true || data.ngrok === true;
+              const tunnelConnected = tunnelIsUp(data);
               setNgrokConnectivityByStation((previous) => {
                 const next = { ...previous };
                 if (tunnelConnected) {
@@ -3277,6 +3278,9 @@ function App() {
       };
       socket.onclose = () => {
         if (ws.current === socket) {
+          tunnelChecks.current.clear();
+          setSshConnectivityByStation({});
+          setNgrokConnectivityByStation({});
           ws.current = null;
         }
         if (!isCleaningUp) {
@@ -3297,6 +3301,9 @@ function App() {
         socket.close();
       }
       if (ws.current === socket) {
+        tunnelChecks.current.clear();
+        setSshConnectivityByStation({});
+        setNgrokConnectivityByStation({});
         ws.current = null;
       }
     };

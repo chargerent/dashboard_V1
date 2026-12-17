@@ -6,6 +6,7 @@ import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import FilterPanel from '../components/Dashboard/FilterPanel';
 import SshConnectivityPanel from '../components/Dashboard/SshConnectivityPanel';
+import PortalUpdateNotice from '../components/Dashboard/PortalUpdateNotice';
 import KioskPanel from '../components/kiosk/kioskPanel';
 import { resolveKioskManagedDevice } from '../utils/kioskManagedDevice.js';
 import KioskDetailPanel from '../components/kiosk/KioskDetailPanel';
@@ -327,6 +328,21 @@ export default function DashboardPage({ _token, onLogout, clientInfo, t, languag
     ), [clientStations]);
 
     const [latestTimestamp, setLatestTimestamp] = useState(() => new Date().toISOString());
+
+    // Admin probes are already scheduled by the Remote Connections panel.
+    const detail = !isAdminUser && clientInfo.commands?.connectivity && expandedKioskId
+        ? allStationsData.find(station => station.stationid === expandedKioskId) : null;
+    const {stationid, provisionid, ssh, ngrok} = detail || {};
+    useEffect(() => {
+        if (!stationid || (!ssh && !ngrok)) return;
+        const refresh = () => {
+            if (ssh && provisionid) onCommand(stationid, 'ssh status', null, provisionid);
+            if (ngrok) onCommand(stationid, 'ngrok status');
+        };
+        refresh();
+        const timer = setInterval(refresh, 60_000);
+        return () => clearInterval(timer);
+    }, [stationid, provisionid, ssh, ngrok, onCommand]);
 
     useEffect(() => {
         const updateReferenceTime = () => setLatestTimestamp(new Date().toISOString());
@@ -893,6 +909,7 @@ return (
                                 Reconnecting… showing the last successfully loaded dashboard data.
                             </div>
                         )}
+                        <PortalUpdateNotice />
                         {error && <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative mb-4" role="alert">{error}</div>}
                         {(clientInfo.features.rentals || clientInfo.features.search || isAdminUser || !!statusFocusedKioskId) && (
                             <FilterPanel
@@ -1000,7 +1017,7 @@ return (
                                                     {isEditing && kioskToEdit ? (
                                                         <KioskEditPanel kiosk={kioskToEdit} onSave={handleKioskSave} clientInfo={clientInfo} isVisible={editingKioskId === kiosk.stationid} t={t} onCommand={handleGeneralCommand} />
                                                     ) : (
-                                                        clientInfo.features.details && isExpanded && <KioskDetailPanel kiosk={kiosk} managedDevice={managedDevice} isVisible={true} onSlotClick={handleSlotClick} onLockSlot={handleLockSlotClick} pendingSlots={pendingSlots} ejectingSlots={ejectingSlots} failedEjectSlots={failedEjectSlots} lockingSlots={lockingSlots} t={t} onCommand={handleGeneralCommand} onNavigateToChargers={onNavigateToChargers} clientInfo={clientInfo} mockNow={latestTimestamp} serverFlowVersion={serverFlowVersion} serverUiVersion={serverUiVersion} />
+                                                        clientInfo.features.details && isExpanded && <KioskDetailPanel kiosk={{...kiosk, sshCheck: sshConnectivityByStation[kiosk.stationid], ngrokCheck: ngrokConnectivityByStation[kiosk.stationid]}} managedDevice={managedDevice} isVisible={true} onSlotClick={handleSlotClick} onLockSlot={handleLockSlotClick} pendingSlots={pendingSlots} ejectingSlots={ejectingSlots} failedEjectSlots={failedEjectSlots} lockingSlots={lockingSlots} t={t} onCommand={handleGeneralCommand} onNavigateToChargers={onNavigateToChargers} clientInfo={clientInfo} mockNow={latestTimestamp} serverFlowVersion={serverFlowVersion} serverUiVersion={serverUiVersion} />
                                                     )}
                                                 </div>
                                             )})}

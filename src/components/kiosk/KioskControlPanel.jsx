@@ -1,6 +1,7 @@
 // src/components/kiosk/KioskControlPanel.jsx
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { verifiedTunnel } from '../../utils/tunnelVerification.js';
 import { CameraIcon, SpeakerXMarkIcon } from '@heroicons/react/24/outline';
 import { getKioskPowerThreshold } from '../../utils/helpers';
 import { logKioskInteraction } from '../../utils/kioskInteractionDebug';
@@ -154,6 +155,17 @@ function KioskControlPanel({ kiosk, t, onCommand, serverUiVersion, serverFlowVer
     const isV2 = V2_TYPES.includes(kiosk.hardware?.type) || kiosk.hardware?.type === 'CTF7';
     const canControlAudio = isV2 && clientInfo.commands.audio;
     const persistentSshUnavailable = !String(kiosk.provisionid || '').trim();
+    const [now, setNow] = useState(Date.now);
+    const {sshCheck, ngrokCheck} = kiosk;
+    useEffect(() => {
+        if (!sshCheck?.checkedAt && !ngrokCheck?.checkedAt) return;
+        const tick = () => setNow(Date.now());
+        tick();
+        const timer = setInterval(tick, 1000);
+        return () => clearInterval(timer);
+    }, [sshCheck, ngrokCheck]);
+    const sshUp = kiosk.ssh === true && verifiedTunnel(sshCheck, now);
+    const ngrokUp = kiosk.ngrok === true && verifiedTunnel(ngrokCheck, now);
     const debugContext = { stationid: kiosk.stationid, source: 'KioskControlPanel' };
     const flowSubLabel = () => formatVersionSubLabel(kiosk.fversion, serverFlowVersion);
 
@@ -300,8 +312,8 @@ function KioskControlPanel({ kiosk, t, onCommand, serverUiVersion, serverFlowVer
                 
                 {clientInfo.commands.connectivity && !isV2 && (
                     <>
-                        <ControlButton debugAction={kiosk.ngrok ? 'ngrok disconnect' : 'ngrok connect'} debugContext={debugContext} onClick={() => onCommand(kiosk.stationid, kiosk.ngrok ? 'ngrok disconnect' : 'ngrok connect')} disabled={disabled} status={kiosk.ngrok} label={t('ngrok')} className="bg-yellow-100 hover:bg-yellow-200 text-yellow-800" icon={<svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" /></svg>} />
-                        <ControlButton debugAction={kiosk.ssh ? 'ssh disconnect' : 'ssh connect'} debugContext={debugContext} onClick={() => onCommand(kiosk.stationid, kiosk.ssh ? 'ssh disconnect' : 'ssh connect', null, kiosk.provisionid)} disabled={persistentSshUnavailable} status={kiosk.ssh} label={t('ssh')} className="bg-yellow-100 hover:bg-yellow-200 text-yellow-800" icon={<svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 9l4-4 4 4m0 6l-4 4-4-4" /></svg>} />
+                        <ControlButton debugAction={ngrokUp ? 'ngrok disconnect' : 'ngrok connect'} debugContext={debugContext} onClick={() => onCommand(kiosk.stationid, ngrokUp ? 'ngrok disconnect' : 'ngrok connect')} disabled={disabled} status={ngrokUp} label={t('ngrok')} className="bg-yellow-100 hover:bg-yellow-200 text-yellow-800" icon={<svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" /></svg>} />
+                        <ControlButton debugAction={sshUp ? 'ssh disconnect' : 'ssh connect'} debugContext={debugContext} onClick={() => onCommand(kiosk.stationid, sshUp ? 'ssh disconnect' : 'ssh connect', null, kiosk.provisionid)} disabled={persistentSshUnavailable} status={sshUp} label={t('ssh')} className="bg-yellow-100 hover:bg-yellow-200 text-yellow-800" icon={<svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 9l4-4 4 4m0 6l-4 4-4-4" /></svg>} />
                         <ControlButton
                             onClick={() => onCommand(kiosk.stationid, 'hotspot')}
                             debugAction="hotspot"
