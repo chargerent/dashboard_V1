@@ -98,6 +98,10 @@ test('client switching hides unsupported tabs despite saved app drafts and hides
   await expect(tabs(page).getByRole('button', {name: 'Chargerent app', exact: true})).toHaveCount(0);
   await expect(page.getByRole('button', {name: /^Publish /})).toHaveCount(0);
   expect(await page.evaluate(() => window.profileWrites)).toEqual([]);
+  await tabs(page).getByRole('button', {name: 'Enrollment', exact: true}).click();
+  await tabs(page).getByRole('button', {name: 'Chargerent app', exact: true}).click();
+  await expect(page.getByRole('button', {name: 'Save draft', exact: true})).toBeVisible();
+  await expect(page.getByRole('button', {name: /^Publish /})).toHaveCount(0);
 });
 
 test('fresh assignment capabilities override stale station flags for visibility and targeting @desktop', async ({page}) => {

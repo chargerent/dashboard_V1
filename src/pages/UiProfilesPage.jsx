@@ -640,11 +640,14 @@ export default function UiProfilesPage({
     available: !previewMode && capabilities.librarySierraSettings === 1 && canUseProfileEditor && (isAdmin || profileClientId === userClientId),
     request: profileRequest, onBusy: setStationBusy});
   const barcodeIntegrationControl = <SierraIntegrationToggle integration={libraryIntegration} clientId={profileClientId} disabled={stationBusy || loading} />;
+  // Admins can prepare the app draft from Enrollment before the client has an app kiosk.
+  const preparingAppProfile = isAdmin && capabilities.chargerentAppProfiles === 1 &&
+    ['enrollment', 'chargerentApp'].includes(deviceSection);
   const deviceSections = [
     ...(canUseStationEditor && editableKiosks.length ? [{key: 'stationSettings', label: 'Station settings'}] : []),
     ...(canUseProfileEditor && (isAdmin || profileClientId === userClientId) ? PROFILE_SECTIONS.filter(({key}) => (
       isProfileDeviceSectionAvailable(key, capabilities, matchingKiosks) ||
-      key === 'chargerentApp' && isAdmin && capabilities.chargerentAppProfiles === 1
+      key === 'chargerentApp' && preparingAppProfile
     )) : []), ...(canManageCampaigns ? [{key:'campaigns',label:'Campaigns'}] : []),
     ...(canUseProfileEditor && (isAdmin || profileClientId === userClientId) ? [{key: 'branding', label: 'Brand'}] : []),
     ...(isAdmin && !previewMode && savedProfile?.version > 0 ? [{key: 'enrollment', label: 'Enrollment'}] : []),
@@ -1071,8 +1074,10 @@ export default function UiProfilesPage({
               </div>
               {isProfileSection && <div className="flex flex-wrap gap-2">
                 <button type="button" onClick={saveProfile} disabled={!canSave || busy || !dirty || Boolean(apolloFlowError)} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 disabled:opacity-40">{saving ? 'Saving…' : 'Save draft'}</button>
-                {activeDevice === 'chargerentApp' && appKioskPublishing && <button type="button" onClick={() => publishProfile('', true)} disabled={!canPublish || busy || !selectedPublishKiosks.length} className="rounded-xl bg-cyan-700 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40">{publishingAll ? 'Publishing…' : `Publish selected (${selectedPublishKiosks.length})`}</button>}
-                <button type="button" onClick={() => publishProfile()} disabled={!canPublish || busy} className="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40">{publishingAll || publishingStationId ? 'Publishing…' : activeDevice === 'chargerentApp' ? `Publish all (${targetKiosks.length})` : `Publish ${deviceLabel} (${targetKiosks.length})`}</button>
+                {targetKiosks.length > 0 && <>
+                  {activeDevice === 'chargerentApp' && appKioskPublishing && <button type="button" onClick={() => publishProfile('', true)} disabled={!canPublish || busy || !selectedPublishKiosks.length} className="rounded-xl bg-cyan-700 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40">{publishingAll ? 'Publishing…' : `Publish selected (${selectedPublishKiosks.length})`}</button>}
+                  <button type="button" onClick={() => publishProfile()} disabled={!canPublish || busy} className="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40">{publishingAll || publishingStationId ? 'Publishing…' : activeDevice === 'chargerentApp' ? `Publish all (${targetKiosks.length})` : `Publish ${deviceLabel} (${targetKiosks.length})`}</button>
+                </>}
               </div>}
             </div>
             {deviceSections.length > 0 && <nav className="mt-5 flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1" aria-label="Profile device sections">
