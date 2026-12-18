@@ -1,18 +1,19 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const {createHmac} = require('node:crypto');
+const {createHash,createHmac,generateKeyPairSync} = require('node:crypto');
 const {test} = require('node:test');
 const {FakeDb} = require('./testsupport/ctf7FakeDb');
 const {database} = require('./testHelpers/kioskSetupDatabase');
 const {createProfileEnrollment} = require('./kioskProfileEnrollment');
+const {deviceIdFromPublicKey,encryptCommandSecret} = require('./phoneControl');
 
 const campaignId = '7b6d364e-d677-4367-8bc0-239ccb7bb736';
 const pricing = {profile:'OCHARGELLC',text:'PURCHASE - MIXED DAY',kioskmode:'PURCHASE',currency:'CAN',symbol:'$',
   authamount:3,buyprice:26,dailyprice:8,initialperiod:2,overdue:1,taxrate:13,
   rate:[{time:120,price:3},{time:1440,price:8}]};
 
-async function fixture(storage) {
+async function fixture(storage,privateKeyPem='test-signing-key',admin) {
   const {createDefaultKioskUiProfile} = await import('../src/utils/kioskUiProfiles.js');
   const db = storage?.db || new FakeDb();
   const rows = storage?.docs || db.rows;
@@ -20,7 +21,7 @@ async function fixture(storage) {
   profile.enrollmentStationDefaults = {market:'CA',account:'SDI',group:'YYZ',rep:'SDI',authamount:35,dailyprice:35,
     address:'100 Virtual Terminal Way',address2:'Unit 2',city:'Mississauga',state:'ON',zip:'L5P 1A2'};
   rows.set('uiProfiles/'+profile.id,profile);
-  const service = createProfileEnrollment({db,privateKeyPem:'test-signing-key',verifyCampaign:async id=>({
+  const service = createProfileEnrollment({db,admin,privateKeyPem,verifyCampaign:async id=>({
     id,clientId:'SDI',name:'YYZ',revision:84,publishedAt:'2026-12-17T18:42:15.763Z',
   })});
   return {db,rows,profile,service,manage:(action,data)=>service.manage({action,profileId:profile.id,...data},{isAdmin:true,uid:'admin'})};
@@ -44,7 +45,7 @@ test('code generation uses the saved client rate tiers and ignores duplicate enr
   assert.deepEqual(plan.hardwareDefaults,{vendor:'lita',checkoutExecution:'local'});
 });
 
-test('a vendor default rejects incompatible new models and preserves an existing kiosk’s layout',async()=>{
+test('a vendor default rejects incompatible new models and existing cabinets',async()=>{
   const {db,manage,service}=await fixture();
   db.rows.set('clientStationSettings/SDI',{sections:{hardware:{vendor:'lita'},pricing:{pricing}}});
   const {record}=await manage('create',{name:'YYZ',campaignId,settings:{model:'CTS6'}});
@@ -56,10 +57,8 @@ test('a vendor default rejects incompatible new models and preserves an existing
     billingOwner:'local_station_v1',checkoutExecution:'local',boardCount:10,slotsPerBoard:4},
     modules:[{id:'virtual-existing',slots:Array.from({length:40},(_,i)=>({position:i+1}))}]};
   db.rows.set('kiosks/virtual',station);
-  const selected=await service.kiosk({action:'profileSelect',sessionId,kind:'existing',stationId:'CA8999'},identity);
-  assert.equal(selected.model,'CK40');
-  assert.equal(selected.vendor,'besiter');
-  assert.equal(selected.boardCount,10);
+  await assert.rejects(service.kiosk({action:'profileSelect',sessionId,kind:'existing',stationId:'CA8999'},identity),
+    /does not match the installed vendor/);
   assert.deepEqual(db.rows.get('kiosks/virtual'),station);
 });
 
@@ -73,7 +72,7 @@ test('code generation requires saved client pricing in the enrollment country’
   await assert.rejects(manage('create',create),/currency must match/);
 });
 
-test('a Remote default is saved, while existing kiosks keep their own controller',async()=>{
+test('a Remote default is saved and incompatible checkout changes are rejected',async()=>{
   const {db,profile,manage,service}=await fixture();
   db.rows.set('clientStationSettings/SDI',{sections:{pricing:{pricing}}});
   const defaults={...profile.enrollmentStationDefaults,checkoutExecution:'backend'};
@@ -93,9 +92,77 @@ test('a Remote default is saved, while existing kiosks keep their own controller
     billingOwner:'local_station_v1',checkoutExecution:'local',boardCount:10,slotsPerBoard:4},
     modules:[{id:'virtual-existing',slots:Array.from({length:40},(_,i)=>({position:i+1}))}]};
   db.rows.set('kiosks/virtual',station);
-  const selected=await service.kiosk({action:'profileSelect',sessionId,kind:'existing',stationId:'CA8999'},identity);
-  assert.equal(selected.connectionMode,'direct');
+  await assert.rejects(service.kiosk({action:'profileSelect',sessionId,kind:'existing',stationId:'CA8999'},identity),
+    /different controller mode/);
   assert.deepEqual(db.rows.get('kiosks/virtual'),station);
+});
+
+test('the YYZ profile switches an existing backend QR cabinet to Android serial without rerouting checkout',async()=>{
+  const keyPair=()=>generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+  const serverKeys=keyPair();
+  const publicKey=keyPair().publicKey.export({type:'spki',format:'der'}).toString('base64');
+  const deviceId=deviceIdFromPublicKey(publicKey);
+  const identity={deviceId,publicKey};
+  const admin={firestore:{FieldValue:{serverTimestamp:()=>Date.now()}}};
+  const {rows,manage,service}=await fixture(database(),serverKeys.privateKey.export({type:'pkcs8',format:'pem'}),admin);
+  rows.set('clientStationSettings/SDI',{sections:{pricing:{pricing}}});
+  const {code}=await manage('create',{name:'YYZ',campaignId,settings:{
+    model:'CK48',location:'YYZ virtual enrollment',group:'YYZ profile',hardware:{power:85},
+  }});
+  const moduleId='123456789012345', provisionId='id-1000000000',kioskPath='kiosks/'+provisionId;
+  const modules=[{id:moduleId,slots:Array.from({length:48},(_,i)=>({position:i+1,present:i===0}))}];
+  const existing={stationid:'CA8000',provisionid:provisionId,info:{client:'SDI',country:'CA',location:'Previous',account:'EXISTING'},
+    hardware:{type:'CK48',vendor:'besiter',power:50},modules,active:true,enabled:true,pricing:{authamount:99}};
+  rows.set(kioskPath,existing);
+  const {sessionId}=await service.kiosk({action:'profileCheckCode',code},identity,{ip:'virtual'});
+  const select={action:'profileSelect',sessionId,kind:'existing',stationId:'CA8000'};
+  const options=await service.kiosk({action:'profileOptions',sessionId},identity);
+  assert.equal(options.stations[0].connectionMode,'direct');
+  await assert.rejects(service.kiosk(select,identity),/updated kiosk app/);
+  const rsa=generateKeyPairSync('rsa',{modulusLength:3072});
+  const commandEncryptionPublicKey=rsa.publicKey.export({type:'spki',format:'der'}).toString('base64');
+  const prepared=await service.kiosk({...select,directQrSetup:true,commandEncryptionPublicKey},identity);
+  assert.equal(prepared.connectionMode,'direct');
+  assert.equal(prepared.directQr,true);
+  assert.deepEqual(prepared.moduleIds,[moduleId]);
+  assert.equal(rows.get('kioskSetupGrants/'+sessionId).setup.connectionMode,'remote');
+  assert.deepEqual(rows.get(kioskPath),existing);
+  const grantPath='kioskSetupControllerGrants/CA8000';
+  const inventory={deviceKind:'media_kiosk',packageName:'com.chargerent.media.lab',commandEncryptionPublicKey};
+  const finish={action:'profileFinish',sessionId,inventory};
+  const connection={action:'profileControllerConnection',sessionId};
+  await assert.rejects(service.kiosk(connection,identity),/Apply the Direct/);
+  await assert.rejects(service.kiosk(finish,identity),/Waiting for the automatic controller settings/);
+  assert.deepEqual(rows.get(kioskPath),existing);
+  const grant={stationId:'CA8000',deviceId,provisionId,moduleId,boardCount:12,expiresAt:Date.now()+600_000,
+    brokerUri:'ssl://mqtt.chargerent.ca:8883',
+    commandKeyHash:createHash('sha256').update(commandEncryptionPublicKey).digest('hex'),
+    encryptedCredentials:encryptCommandSecret({stationId:'CA8000',deviceId,moduleId,username:'fixture',password:'fixture'},
+      commandEncryptionPublicKey)};
+  rows.set(grantPath,{...grant,moduleId:'123456789999999'});
+  await assert.rejects(service.kiosk(finish,identity),/Waiting for the automatic controller settings/);
+  rows.set(grantPath,grant);
+  await service.kiosk(finish,identity);
+  const updated=rows.get(kioskPath);
+  assert.deepEqual(updated.modules,modules);
+  assert.equal(updated.hardware.checkoutExecution,undefined);
+  assert.equal(updated.hardware.billingOwner,undefined);
+  assert.equal(updated.hardware.power,85);
+  assert.equal(updated.info.location,'YYZ virtual enrollment');
+  assert.equal(updated.info.account,'SDI');
+  assert.equal(updated.info.address,'100 Virtual Terminal Way');
+  assert.deepEqual(updated.pricing.checkoutMethods,['qr']);
+  assert.equal(updated.enrollmentCampaign.id,campaignId);
+  const device=rows.get('phoneDevices/'+deviceId);
+  await assert.rejects(service.kiosk(connection,identity),/no-terminal status/);
+  device.inventory={...inventory,agentStationId:'CA8000',stripeTerminal:{configured:false}};
+  device.inventoryAt=Date.now()-200_000;
+  await assert.rejects(service.kiosk(connection,identity),/no-terminal status/);
+  device.inventoryAt=Date.now();
+  await assert.rejects(service.kiosk(connection,{...identity,deviceId:'other-device'}),/Check the enrollment code again/);
+  const settings=await service.kiosk(connection,identity);
+  assert.deepEqual(settings.encryptedCredentials,grant.encryptedCredentials);
+  assert.equal(settings.moduleId,moduleId);
 });
 
 test('each saved code keeps its own kiosk type, new kiosk location and station settings',async()=>{

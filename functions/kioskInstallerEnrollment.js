@@ -8,6 +8,7 @@ const {deviceIdFromPublicKey, enrollDeviceFromGrant, assignDevice} = require('./
 const {localHardware, localTopology, OWNER} = require('./localStationBackend');
 const directory = require('./config/kioskSetupInstallers.json');
 const {normalizeSetupPricing} = require('./kioskSetupPricing');
+const {normalizeCheckoutMethods, pricingWithCheckoutMethods} = require('./checkoutMethods.mjs');
 const {createProfileEnrollment} = require('./kioskProfileEnrollment');
 const fail = (code, message) => {throw new HttpsError(code, message);};
 const hash = value => crypto.createHash('sha256').update(String(value)).digest('hex');
@@ -70,7 +71,7 @@ function stationDraft(input, setup, existingModel = '') {
   if (!Number.isInteger(boardCount) || boardCount < 1 || boardCount > 12 || !Number.isInteger(slotsPerBoard) || slotsPerBoard < 1 || slotsPerBoard > 48 ||
       (setup.hardwareVendor === 'besiter' && slotsPerBoard !== 4)) fail('invalid-argument', 'Check the cabinet board and slot counts. Besiter boards have four slots.');
   const model = text(input?.model, 20).toUpperCase();
-  if (!['CT3', 'CT4', 'CT8', 'CT10', 'CT12', 'CTS12', 'CTS18', 'CK24', 'CK40', 'CK48'].includes(model) && (!existingModel || model !== text(existingModel, 20).toUpperCase())) fail('invalid-argument', 'Choose the machine model.');
+  if (!['CT3', 'CT4', 'CT8', 'CT10', 'CT12', 'CTS6', 'CTS12', 'CTS18', 'CK24', 'CK40', 'CK48'].includes(model) && (!existingModel || model !== text(existingModel, 20).toUpperCase())) fail('invalid-argument', 'Choose the machine model.');
   const hardware = {type: model, vendor: setup.hardwareVendor,
     checkoutExecution: setup.connectionMode === 'direct' ? 'local' : 'backend', gateway: 'STRIPE', gatewayoptions: extended?.gatewayOption || 'FULLPRICE',
     screen: '10', audio: 'on', mode: 'LIVE', power: 80, modules: 1, boardCount, slotsPerBoard,
@@ -123,13 +124,13 @@ function existingStationDraft(original, input, setup, provisionId) {
 }
 // App setup for an existing station only changes the selected app/controller
 // settings. Its business record and rental plan are authoritative as saved.
-function existingStationAppSetup(original, setup, provisionId) {
+function existingStationAppSetup(original, setup, provisionId, checkoutSelection) {
   const h = original.hardware || {}, modules = original.modules || [];
   const selected = {...original, hardware: {...h, vendor: setup.hardwareVendor,
     checkoutExecution: setup.connectionMode === 'direct' ? 'local' : 'backend'}};
   if (setup.connectionMode === 'direct') {
     const total = modules.reduce((n, m) => n + (m.slots?.length || 0), 0);
-    const capacity = {CT3: 3, CT4: 4, CT8: 8, CT10: 10, CT12: 12, CK24: 24, CK40: 40, CK48: 48}[h.type];
+    const capacity = {CT3: 3, CT4: 4, CT8: 8, CT10: 10, CT12: 12, CTS6: 6, CTS12: 12, CTS18: 18, CK24: 24, CK40: 40, CK48: 48}[h.type];
     const slotsPerBoard = Number(h.slotsPerBoard || (setup.hardwareVendor === 'besiter' ? 4 : modules[0]?.slots?.length || capacity));
     const boardCount = Number(h.boardCount || (total ? total / slotsPerBoard : capacity ? capacity / slotsPerBoard : 0));
     const ports = setup.hardwareVendor === 'lita' ? ['/dev/ttyS1', '/dev/ttyS0'] : ['/dev/ttySMT7', '/dev/ttyS7'];
@@ -146,6 +147,18 @@ function existingStationAppSetup(original, setup, provisionId) {
   } else {
     delete selected.hardware.billingOwner;
     if (!modules.some(m => m.id || m.moduleid || m.moduleId)) fail('failed-precondition', 'This station has no saved module connection. Check its station record.');
+  }
+  if (checkoutSelection) {
+    const pricing = {...selected.pricing,
+      ...(checkoutSelection.touch === undefined ? {} : {touch: checkoutSelection.touch})};
+    if (checkoutSelection.methods) {
+      selected.pricing = pricingWithCheckoutMethods(pricing, checkoutSelection.methods);
+    } else {
+      if (pricing.touch === false && ['phoneCheckout', 'barcodeCheckout', 'rfidCheckout', 'offline'].some(key => pricing[key] === true)) {
+        fail('invalid-argument', 'The saved checkout methods require touchscreen checkout.');
+      }
+      selected.pricing = pricing;
+    }
   }
   if (!['nayax', 'none'].includes(setup.paymentTerminal)) {
     selected.hardware.gateway = 'STRIPE';
@@ -250,7 +263,9 @@ function createInstallerEnrollment({db, admin, privateKeyPem, getStripeClient, v
     return {challengeId: ref.id, sessionToken: token(ref.id, identity.deviceId), expiresAt: current.expiresAt, installer: contact.accountName, resume};
   }
   async function options(s, identity) {
-    const [kiosks, assignments] = await Promise.all([db.collection('kiosks').get(), db.collection('phoneKioskAssignments').get()]);
+    const [kiosks, assignments, reserved] = await Promise.all([
+      db.collection('kiosks').get(), db.collection('phoneKioskAssignments').get(), db.collection('stationIdReservations').get(),
+    ]);
     const occupied = new Map(assignments.docs.map(doc => [doc.id, doc.data()]));
     const counts = new Map();
     kiosks.docs.forEach(doc => {const id = doc.data().stationid; counts.set(id, (counts.get(id) || 0) + 1);});
@@ -268,7 +283,8 @@ function createInstallerEnrollment({db, admin, privateKeyPem, getStripeClient, v
         hardwareVendor: k.hardware?.vendor || 'besiter', connectionMode: k.hardware?.checkoutExecution === 'local' ? 'direct' : 'remote',
         hardwareConfigured: Boolean(k.hardware?.vendor), connectionConfigured: Boolean(k.hardware?.checkoutExecution), available: !unavailableReason, unavailableReason};
     }).sort((a, b) => a.stationId.localeCompare(b.stationId, 'en', {numeric: true}));
-    return {stations, saved: s.value.stationId ? {stationId: s.value.stationId, setup: s.value.setup} : null};
+    const reservedStationIds = reserved.docs.filter(doc => doc.data().active !== false && /^(US|CA|FR)8\d{3}$/.test(doc.id)).map(doc => doc.id);
+    return {stations, reservedStationIds, saved: s.value.stationId ? {stationId: s.value.stationId, setup: s.value.setup} : null};
   }
   async function stationDetails(data, identity) {
     const stationId = text(data.stationId, 20).toUpperCase();
@@ -285,7 +301,14 @@ function createInstallerEnrollment({db, admin, privateKeyPem, getStripeClient, v
     const slotsPerBoard = h.slotsPerBoard || (vendor === 'besiter' ? 4 : k.modules?.[0]?.slots?.length || 12);
     const info = Object.fromEntries(['country', 'location', 'address', 'city', 'state', 'zip', 'client', 'account', 'group', 'rep'].map(field => [field, k.info?.[field] || (field === 'country' ? stationId.slice(0, 2) : '')]));
     const pricing = Object.fromEntries(['authamount', 'dailyprice', 'buyprice', 'initialperiod', 'overdue', 'taxrate'].map(field => [field, k.pricing?.[field] ?? '']));
+    let checkoutMethods;
+    try {checkoutMethods = normalizeCheckoutMethods(k.pricing?.checkoutMethods);} catch { /* Infer legacy methods below. */ }
+    checkoutMethods ||= k.pricing?.offline === true ? ['button'] :
+      [k.pricing?.cardCheckout !== false ? 'card' : null, k.pricing?.qrCheckout === true ? 'qr' : null,
+        k.pricing?.phoneCheckout === true ? 'phone' : null, k.pricing?.barcodeCheckout === true ? 'barcode' : null,
+        k.pricing?.rfidCheckout === true ? 'rfid' : null].filter(Boolean);
     return {configurationVersion: configurationVersion(k), station: {stationId, info, pricing,
+      checkoutMethods, touch: k.pricing?.touch !== false,
       keepSavedPricing: Boolean(k.pricing?.text), pricingPlan: text(k.pricing?.text), model: h.type || '',
       boardCount: h.boardCount || (total ? Math.ceil(total / slotsPerBoard) : 1), slotsPerBoard,
       serialPort: h.serialPort || (vendor === 'lita' ? '/dev/ttyS1' : '/dev/ttySMT7'),
@@ -345,7 +368,23 @@ function createInstallerEnrollment({db, admin, privateKeyPem, getStripeClient, v
       fail('failed-precondition', 'Load the station details and review the setup before saving.');
     }
     const useSavedStationData = configureExisting && data.useSavedStationData === true;
-    const draftHash = configureExisting ? hash(JSON.stringify(canonical(useSavedStationData ? {setup, useSavedStationData: true} : {setup, station: data.station}))) : '';
+    let checkoutSelection;
+    if (useSavedStationData && data.checkoutSelection !== undefined) {
+      const choice = data.checkoutSelection;
+      if (!choice || typeof choice !== 'object' || (choice.touch !== undefined && typeof choice.touch !== 'boolean')) {
+        fail('invalid-argument', 'Choose valid checkout settings.');
+      }
+      let methods;
+      try {methods = normalizeCheckoutMethods(choice.methods);} catch (error) {fail('invalid-argument', error.message);}
+      if (methods && (methods.some(method => ['qr', 'rfid'].includes(method)) ||
+          methods.includes('card') !== (setup.paymentTerminal !== 'none') ||
+          setup.connectionMode !== 'direct' && methods.some(method => method !== 'card'))) {
+        fail('invalid-argument', 'Checkout methods must match the station controller and payment terminal.');
+      }
+      checkoutSelection = {methods, touch: choice.touch};
+    }
+    const draftHash = configureExisting ? hash(JSON.stringify(canonical(useSavedStationData ? {setup, useSavedStationData: true,
+      ...(checkoutSelection ? {checkoutSelection} : {})} : {setup, station: data.station}))) : '';
     const stationId = kiosk?.stationid || text(data.stationId, 20).toUpperCase();
     if (!/^(US|CA|FR)\d{4}$/.test(stationId)) fail('invalid-argument', 'Select a station.');
     const provisionId = s.value.provisionId || `id-${crypto.randomInt(1000000000, 9999999999)}`;
@@ -423,7 +462,7 @@ function createInstallerEnrollment({db, admin, privateKeyPem, getStripeClient, v
               fail('failed-precondition', 'This module is not in the discovered, unassigned module list. Check its backend connection.');
             }
             const hadModules = Boolean(selected.modules?.length);
-            selected = useSavedStationData ? existingStationAppSetup(selected, setup, found.docs[0].id) :
+            selected = useSavedStationData ? existingStationAppSetup(selected, setup, found.docs[0].id, checkoutSelection) :
               existingStationDraft(selected, data.station, setup, found.docs[0].id);
             tx.update(found.docs[0].ref, {...selected, setupConfiguration: {sessionId: s.ref.id, installerUid: s.contact.uid, deviceId: identity.deviceId, expiresAt: current.expiresAt,
               reviewedVersion: version, appliedVersion: configurationVersion(selected), updatedAt: new Date(now()).toISOString()}});
@@ -492,7 +531,7 @@ function createInstallerEnrollment({db, admin, privateKeyPem, getStripeClient, v
     }
     if (data.action === 'requestCode') return requestCode(data, identity, req);
     if (data.action === 'verifyCode') return verifyCode(data, identity);
-    if (['profileCheckCode', 'profileOptions', 'profileSelect', 'profileFinish'].includes(data.action))
+    if (['profileCheckCode', 'profileOptions', 'profileSelect', 'profileFinish', 'profileControllerConnection'].includes(data.action))
       return profileEnrollment.kiosk(data, identity, req);
     const s = await session(data, identity);
     if (data.action === 'options') return options(s, identity);

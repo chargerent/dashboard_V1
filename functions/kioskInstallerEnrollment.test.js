@@ -228,6 +228,25 @@ test('existing app setup uses saved records without collecting or changing owner
   const enrolled = await f.call({...session, action: 'enroll', inventory}); assert.equal(enrolled.stationId, 'US8010');
   await f.call(request);
 });
+test('manual Checkout updates reader touch without changing a saved rental plan or business record', async () => {
+  const {f, original, save} = await existingSetupFixture();
+  await f.call({...save, useSavedStationData: true, checkoutSelection: {methods: ['card'], touch: false}});
+  const saved = f.docs.get('kiosks/existing');
+  assert.deepEqual(saved.info, original.info);
+  assert.deepEqual(saved.modules, original.modules);
+  for (const key of ['text', 'authamount', 'buyprice', 'dailyprice', 'rate']) {
+    assert.deepEqual(saved.pricing[key], original.pricing[key]);
+  }
+  assert.equal(saved.pricing.touch, false);
+  assert.deepEqual(saved.pricing.checkoutMethods, ['card']);
+});
+test('native setup returns active station reservations for the proposed 8000-series ID', async () => {
+  const f = fixture(), session = await f.verify();
+  f.docs.set('stationIdReservations/CA8001', {active: true});
+  f.docs.set('stationIdReservations/CA8002', {active: false});
+  const options = await f.call({...session, action: 'options'});
+  assert.deepEqual(options.reservedStationIds, ['CA8001']);
+});
 test('saved-data app setup ignores client attempts to overwrite business fields or rental prices', async () => {
   const {f, original, save} = await existingSetupFixture();
   await f.call({...save, useSavedStationData: true, station: {stationId: 'US9999', info: {client: 'Changed', address: 'Changed'},

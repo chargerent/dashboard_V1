@@ -22,6 +22,8 @@ const CONTROLLERS = Object.freeze({
 const MARKET_CURRENCIES = {US:'usd',CA:'cad',FR:'eur'};
 const VENDORS = ['besiter','lita'];
 const EXECUTION = ['local','backend'];
+const CANADIAN_BROKER = 'ssl://mqtt.chargerent.ca:8883';
+const YYZ_QR_STATIONS = new Set(['CA8000','CA8001','CA8003','CA8004','CA8005','CA8006','CA8007','CA8008']);
 const INFO_FIELDS = ['location','place','locationtype','address','address2','city','state','zip','account','group','rep'];
 const INFO_NUMBERS = [
   {name:'accountpercent',label:'Account percentage',min:0,max:100,step:0.01},
@@ -156,6 +158,58 @@ function stationController(station) {
   return {connectionMode:'remote',vendor,boardCount,slotsPerBoard,moduleIds};
 }
 
+/** Apply the profile to compatible hardware without transferring a cabinet's module or billing ownership. */
+function existingProfileConfiguration(station, plan) {
+  const saved=stationController(station);
+  const model=station.hardware.type;
+  if(!Object.hasOwn(CONTROLLERS,model)||!modelFits(CONTROLLERS[model],plan.hardwareDefaults))
+    fail('failed-precondition','This profile does not match the installed vendor or module layout. Choose a compatible profile.');
+  const configured=hardwareFor(model,plan.hardwareDefaults,plan.hardwareSettings);
+  if(configured.vendor!==saved.vendor||configured.boardCount!==saved.boardCount||configured.slotsPerBoard!==saved.slotsPerBoard)
+    fail('failed-precondition','This profile does not match the installed vendor or module layout. Choose a compatible profile.');
+  const direct=configured.checkoutExecution==='local';
+  // The Canadian QR service owns checkout. Serial module ownership is independent.
+  const directQr=direct&&saved.connectionMode==='remote'&&model==='CK48'&&
+    YYZ_QR_STATIONS.has(stationIdOf(station))&&saved.moduleIds.length===1&&/^\d{15}$/.test(saved.moduleIds[0]);
+  if(!directQr&&direct!==(saved.connectionMode==='direct'))
+    fail('failed-precondition','This profile requires a different controller mode. Verify the station’s controller and checkout service first.');
+  const {serialPort,...hardwareSettings}=stationHardwareSettings(plan.hardwareSettings||{});
+  const hardware={...station.hardware,...hardwareSettings,type:model,vendor:configured.vendor,
+    boardCount:configured.boardCount,slotsPerBoard:configured.slotsPerBoard,
+    ...(serialPort&&saved.connectionMode==='direct'?{serialPort}:{})};
+  return {model,hardware,saved,controller:{...saved,...(directQr?{connectionMode:'direct',directQr:true}:{})}};
+}
+
+function enrollmentCommandKey(value) {
+  if(typeof value!=='string'||value.length>1024) fail('invalid-argument','This screen did not supply an enrollment encryption key.');
+  const key=Buffer.from(value,'base64');
+  let parsed;
+  try {parsed=crypto.createPublicKey({key,format:'der',type:'spki'});}
+  catch {fail('invalid-argument','The enrollment encryption key was not accepted.');}
+  if(parsed.asymmetricKeyType!=='rsa'||parsed.asymmetricKeyDetails?.modulusLength!==3072||key.toString('base64')!==value)
+    fail('invalid-argument','The enrollment encryption key was not accepted.');
+  return value;
+}
+
+function controllerGrant(grant, prepared, identity, key, now) {
+  const {stationId,provisionId,moduleIds}=prepared;
+  if(!key||!grant||grant.revokedAt||grant.deviceId!==identity.deviceId||grant.stationId!==stationId||
+    grant.provisionId!==provisionId||grant.moduleId!==moduleIds?.[0]||grant.boardCount!==12||
+    !Number.isSafeInteger(grant.expiresAt)||grant.expiresAt<=now||grant.brokerUri!==CANADIAN_BROKER||
+    grant.commandKeyHash!==crypto.createHash('sha256').update(key).digest('hex')||
+    grant.encryptedCredentials?.algorithm!=='RSA-OAEP-256-MGF1-SHA1'||
+    !/^[A-Za-z0-9+/]{512}$/.test(grant.encryptedCredentials?.ciphertext||''))
+    fail('failed-precondition','Waiting for the automatic controller settings for this kiosk. Try again when they are ready.');
+  return grant;
+}
+
+function existingProfileInfo(info, source) {
+  const settings=Object.fromEntries(INFO_FIELDS.filter(key=>typeof source?.[key]==='string').map(key=>[key,clean(source[key],160)]));
+  return {...info,...settings,...infoNumbers(source||{}),
+    ...(settings.address?{stationaddress:source.stationaddress||[settings.address,settings.address2].filter(Boolean).join(', ')}:{}),
+    ...(source?.lat!==undefined?{autoGeocode:false}:{})};
+}
+
 function createProfileEnrollment({db, admin, privateKeyPem, verifyCampaign, now = Date.now, createStationBase = () => ({})}) {
   const records = db.collection('kioskProfileEnrollmentCodes');
   const codes = db.collection('kioskProfileEnrollmentLookup');
@@ -165,6 +219,7 @@ function createProfileEnrollment({db, admin, privateKeyPem, verifyCampaign, now 
   const devices = db.collection('phoneDevices');
   const reservations = db.collection('stationIdReservations');
   const grants = db.collection('kioskSetupGrants');
+  const controllerGrants = db.collection('kioskSetupControllerGrants');
   const releases = db.collection('uiProfileAppReleases');
   const mac = (...parts) => crypto.createHmac('sha256', privateKeyPem).update(JSON.stringify(parts)).digest('hex');
   // Authorised admins can retrieve the same code without storing plaintext.
@@ -387,8 +442,8 @@ function createProfileEnrollment({db, admin, privateKeyPem, verifyCampaign, now 
     return '';
   }
 
-  function checkSession(session,plan,identity) {
-    if(!session || session.deviceId!==identity.deviceId || session.expiresAt<=now())
+  function checkSession(session,plan,identity,allowCompleted=false) {
+    if(!session || session.deviceId!==identity.deviceId || (session.expiresAt<=now()&&!(allowCompleted&&session.completedAt)))
       fail('unauthenticated','Check the enrollment code again.');
     if(!plan?.active) fail('permission-denied','This code has been disabled.');
     if(!plan.profileBased) fail('failed-precondition','Create a new code using the profile’s shared station settings.');
@@ -413,16 +468,57 @@ function createProfileEnrollment({db, admin, privateKeyPem, verifyCampaign, now 
     const session=(await sessionRef.get()).data();
     if(session?.deviceId!==identity.deviceId) fail('unauthenticated','Check the enrollment code again.');
     const ref=records.doc(session.id), record=(await ref.get()).data();
-    checkSession(session,record,identity);
+    checkSession(session,record,identity,data.action==='profileControllerConnection');
     const plan=session.plan||record;
+    if(data.action==='profileControllerConnection') {
+      const prepared=session.prepared||{};
+      const {stationId,provisionId,moduleIds}=prepared;
+      if(!prepared.directQr||!YYZ_QR_STATIONS.has(stationId)||!session.completedAt)
+        fail('failed-precondition','Apply the Direct enrollment profile on this screen first.');
+      return db.runTransaction(async tx=>{
+        const read=(collection,id)=>tx.get(db.collection(collection).doc(id)).then(snap=>snap.data());
+        const [fresh,livePlan,device,binding,station,grant]=await Promise.all([
+          tx.get(sessionRef).then(snap=>snap.data()),
+          tx.get(ref).then(snap=>snap.data()),
+          read('phoneDevices',identity.deviceId),read('phoneKioskAssignments',stationId),
+          read('kiosks',provisionId),read('kioskSetupControllerGrants',stationId),
+        ]);
+        checkSession(fresh,livePlan,identity,true);
+        const inventory=device?.inventory, terminal=inventory?.stripeTerminal||inventory?.m2Terminal;
+        const inventoryAt=device?.inventoryAt?.toMillis?.()||new Date(device?.inventoryAt||0).getTime();
+        const key=fresh.commandEncryptionPublicKey;
+        if(!fresh.completedAt||fresh.prepared?.provisionId!==provisionId||device?.enrollmentId!==sessionRef.id||
+          device.publicKey!==identity.publicKey||device.stationId!==stationId||device.deviceKind!=='integrated_kiosk'||
+          device.enrollmentState!=='enrolled'||device.disabled===true||device.enabled===false||device.pendingAssignment||
+          device.terminal?.enabled===true||device.terminal?.installationId||inventory?.agentStationId!==stationId||
+          inventoryAt<=now()-90_000||inventory?.commandEncryptionPublicKey!==key||terminal?.configured!==false||inventory?.media?.checkoutBusy===true||
+          binding?.deviceId!==identity.deviceId||binding.stationId!==stationId||binding.pendingDeviceId||
+          !compatible(station,plan)||!existingProfileConfiguration(station,plan).controller.directQr)
+          fail('failed-precondition','Wait for this screen’s assigned station and no-terminal status to be confirmed.');
+        const moduleId=moduleIds[0];
+        if(!station.modules.some(module=>moduleIdOf(module)===moduleId&&module.slots?.length===48))
+          fail('failed-precondition','The kiosk’s module binding changed. Check the cabinet before continuing.');
+        controllerGrant(grant,prepared,identity,key,now());
+        return {stationId,deviceId:identity.deviceId,moduleId,boardCount:12,brokerUri:grant.brokerUri,
+          expiresAt:grant.expiresAt,encryptedCredentials:grant.encryptedCredentials};
+      });
+    }
     if(data.action==='profileOptions') {
       const matches=await Promise.all(['info.client','info.clientId'].map(field=>kiosks.where(field,'==',plan.clientId).get()));
       const candidates=new Map(matches.flatMap(result=>result.docs.map(doc=>[doc.id,doc])));
       const stations=await Promise.all([...candidates.values()].filter(doc=>compatible(doc.data(),plan)).map(async doc=>{
         const target=doc.data(),stationId=stationIdOf(target),match=(await assignments.doc(stationId).get()).data();
         if(match?.deviceId||match?.pendingDeviceId)return null;
-        const {connectionMode,vendor,boardCount,slotsPerBoard}=stationController(target);
-        return {stationId,name:clean(target.info?.location),model:target.hardware.type,connectionMode,vendor,boardCount,slotsPerBoard};
+        const saved=stationController(target);
+        try {
+          const {model,controller}=existingProfileConfiguration(target,plan);
+          const {connectionMode,vendor,boardCount,slotsPerBoard}=controller;
+          return {stationId,name:clean(target.info?.location),model,connectionMode,vendor,boardCount,slotsPerBoard};
+        } catch(error) {
+          const {connectionMode,vendor,boardCount,slotsPerBoard}=saved;
+          return {stationId,name:clean(target.info?.location),model:target.hardware.type,connectionMode,vendor,
+            boardCount,slotsPerBoard,unavailableReason:clean(error.message,180)};
+        }
       }));
       return {stations:stations.filter(Boolean).sort((a,b)=>a.stationId.localeCompare(b.stationId))};
     }
@@ -489,14 +585,19 @@ function createProfileEnrollment({db, admin, privateKeyPem, verifyCampaign, now 
             installations.docs.some(doc=>doc.data().active===true))
             fail('failed-precondition','Choose an available station with a configured controller in this client and country.');
           provisionId=found.docs[0].id;
-          stationLocation=clean(station.info?.location)||stationId;
+          stationLocation=clean(plan.info?.location)||clean(station.info?.location)||stationId;
         }
-        const controller=stationController(station);
-        const setup={connectionMode:controller.connectionMode,hardwareVendor:controller.vendor,paymentTerminal:'none',stripeMode:'live'};
-        const prepared={newStation,stationId,provisionId,location:stationLocation,model:station.hardware.type,...controller};
+        const configuration=newStation?null:existingProfileConfiguration(station,plan);
+        const controller=configuration?.controller||stationController(station);
+        if(controller.directQr&&data.directQrSetup!==true)
+          fail('failed-precondition','Install the updated kiosk app to apply this profile’s Direct controller setting.');
+        const setup={connectionMode:configuration?.saved.connectionMode||controller.connectionMode,
+          hardwareVendor:controller.vendor,paymentTerminal:'none',stripeMode:'live'};
+        const prepared={newStation,stationId,provisionId,location:stationLocation,
+          model:configuration?.model||station.hardware.type,...controller};
         tx.create(grants.doc(sessionRef.id),{state:'pending',stationId,market:plan.market,deviceKind:'integrated_kiosk',setup,
           setupProvisionId:provisionId,boundPublicKey:identity.publicKey,expiresAt:current.expiresAt,deleteAfter:new Date(now()+86400000)});
-        tx.update(sessionRef,{prepared});
+        tx.update(sessionRef,{prepared,...(controller.directQr?{commandEncryptionPublicKey:enrollmentCommandKey(data.commandEncryptionPublicKey)}:{})});
         return prepared;
       });
     }
@@ -506,22 +607,27 @@ function createProfileEnrollment({db, admin, privateKeyPem, verifyCampaign, now 
       async (tx,target)=>{
         const [fresh,code]=await Promise.all([tx.get(sessionRef),tx.get(ref)]);
         checkSession(fresh.data(),code.data(),identity);
-        if(target.stationId!==stationId||target.deviceId!==identity.deviceId||!compatible(target.kiosk,plan)||
-          target.kiosk.hardware.type!==session.prepared.model)
+        if(target.stationId!==stationId||target.deviceId!==identity.deviceId||!compatible(target.kiosk,plan))
           fail('failed-precondition','The station changed before setup finished.');
-        const controller=stationController(target.kiosk),previous=session.prepared;
-        if(controller.vendor!==previous.vendor||controller.connectionMode!==(previous.connectionMode||'direct')||
+        const previous=session.prepared;
+        const configuration=previous.newStation?null:existingProfileConfiguration(target.kiosk,plan);
+        const controller=configuration?.controller||stationController(target.kiosk);
+        if((configuration?.model||target.kiosk.hardware.type)!==previous.model||
+          controller.vendor!==previous.vendor||controller.connectionMode!==(previous.connectionMode||'direct')||
           controller.boardCount!==previous.boardCount||controller.slotsPerBoard!==previous.slotsPerBoard||
           previous.moduleIds&&!isDeepStrictEqual(controller.moduleIds,previous.moduleIds))
-          fail('failed-precondition','The controller layout changed before setup finished.');
+          fail('failed-precondition','The profile’s controller settings changed. Check the enrollment code again.');
         if(fresh.data().completedAt) return null;
+        if(previous.directQr) {
+          const grant=(await tx.get(controllerGrants.doc(stationId))).data();
+          controllerGrant(grant,previous,identity,fresh.data().commandEncryptionPublicKey,now());
+        }
         const appProfile={profileId:plan.profileId,profileVersion:plan.profileVersion,releaseId:plan.releaseId,source:'profile-enrollment',
           appliedAt:new Date(now()).toISOString()};
         return ()=>{
           const ui=target.kiosk.ui;
-          const {account,group,rep,accountpercent,reppercent}=plan.info;
           tx.update(kiosks.doc(provisionId),{
-            info:{...target.kiosk.info,account,group,rep,...(accountpercent===undefined?{}:{accountpercent}),...(reppercent===undefined?{}:{reppercent})},
+            ...(configuration?{hardware:configuration.hardware,info:existingProfileInfo(target.kiosk.info,plan.info)}:{}),
             pricing:plan.pricing,
             ui:{...ui,profileSections:{...ui?.profileSections,chargerentApp:appProfile}},
             enrollmentCampaign:{...plan.campaign,clientId:plan.clientId,deviceId:identity.deviceId},
