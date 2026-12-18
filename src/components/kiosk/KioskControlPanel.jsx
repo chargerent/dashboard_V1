@@ -303,7 +303,7 @@ function KioskControlPanel({ kiosk, t, onCommand, serverUiVersion, serverFlowVer
                         onClick={() => onCommand(kiosk.stationid, kiosk.disabled ? 'enable' : 'disable')}
                         debugAction={kiosk.disabled ? 'enable' : 'disable'}
                         debugContext={debugContext}
-                        disabled={disabled && kiosk.hardware?.checkoutExecution !== 'local'}
+                        disabled={disabled && kiosk.hardware?.checkoutExecution !== 'local' && !kiosk.canadaControllerActive}
                         label={kiosk.disabled ? t('enable') : t('disable')}
                         status={kiosk.disabled} statusColor="red"
                         className="bg-red-100 hover:bg-red-200 text-red-800" 
@@ -328,7 +328,7 @@ function KioskControlPanel({ kiosk, t, onCommand, serverUiVersion, serverFlowVer
 
                 {clientInfo.features.rentals && (
                         <ControlButton debugAction="rent" debugContext={debugContext} onClick={() => onCommand(kiosk.stationid, 'rent')} disabled={disabled || (kiosk.hardware?.checkoutExecution === 'local' && kiosk.localController?.staffEjectSelection !== true)}
-                            label={t('rent')} subLabel={kiosk.hardware?.checkoutExecution === 'local' ? 'Dispense the highest-charge charger' : null}
+                            label={t('rent')} subLabel={kiosk.hardware?.checkoutExecution === 'local' || kiosk.canadaControllerActive ? 'Dispense the highest-charge charger' : null}
                             className="col-span-2 bg-sky-100 hover:bg-sky-200 text-sky-800" />
                 )}
 

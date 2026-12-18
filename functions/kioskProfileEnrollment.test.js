@@ -13,7 +13,7 @@ const pricing = {profile:'OCHARGELLC',text:'PURCHASE - MIXED DAY',kioskmode:'PUR
   authamount:3,buyprice:26,dailyprice:8,initialperiod:2,overdue:1,taxrate:13,
   rate:[{time:120,price:3},{time:1440,price:8}]};
 
-async function fixture(storage,privateKeyPem='test-signing-key',admin) {
+async function fixture(storage,privateKeyPem='test-signing-key',admin,issueControllerSettings) {
   const {createDefaultKioskUiProfile} = await import('../src/utils/kioskUiProfiles.js');
   const db = storage?.db || new FakeDb();
   const rows = storage?.docs || db.rows;
@@ -21,11 +21,58 @@ async function fixture(storage,privateKeyPem='test-signing-key',admin) {
   profile.enrollmentStationDefaults = {market:'CA',account:'SDI',group:'YYZ',rep:'SDI',authamount:35,dailyprice:35,
     address:'100 Virtual Terminal Way',address2:'Unit 2',city:'Mississauga',state:'ON',zip:'L5P 1A2'};
   rows.set('uiProfiles/'+profile.id,profile);
-  const service = createProfileEnrollment({db,admin,privateKeyPem,verifyCampaign:async id=>({
+  const service = createProfileEnrollment({db,admin,privateKeyPem,issueControllerSettings,verifyCampaign:async id=>({
     id,clientId:'SDI',name:'YYZ',revision:84,publishedAt:'2026-12-17T18:42:15.763Z',
   })});
   return {db,rows,profile,service,manage:(action,data)=>service.manage({action,profileId:profile.id,...data},{isAdmin:true,uid:'admin'})};
 }
+
+test('selecting a YYZ kiosk loads its controller settings without a manually staged grant',async()=>{
+  const keyPair=()=>generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+  const signer=keyPair().privateKey.export({type:'pkcs8',format:'pem'});
+  const publicKey=keyPair().publicKey.export({type:'spki',format:'der'}).toString('base64');
+  const identity={deviceId:deviceIdFromPublicKey(publicKey),publicKey};
+  const admin={firestore:{FieldValue:{serverTimestamp:()=>Date.now()}}};
+  const moduleId='123456789012345',provisionId='id-1000000006',stationId='CA8006';
+  let grantsIssued=0;
+  const {rows,manage,service}=await fixture(database(),signer,admin,async request=>{
+    grantsIssued++;
+    const {encryptionKey, ...binding}=request;
+    assert.deepEqual(binding,{stationId,provisionId,moduleId,deviceId:identity.deviceId});
+    const expiresAt=Date.now()+60_000;
+    return {...binding,expiresAt,boardCount:12,brokerUri:'ssl://mqtt.chargerent.ca:8883',
+      commandKeyHash:createHash('sha256').update(encryptionKey).digest('hex'),
+      encryptedCredentials:encryptCommandSecret({...binding,expiresAt,username:'virtual-controller',password:'fixture'},encryptionKey)};
+  });
+  rows.set('clientStationSettings/SDI',{sections:{pricing:{pricing}}});
+  const {code}=await manage('create',{name:'YYZ',campaignId,settings:{model:'CK48'}});
+  const station={stationid:stationId,provisionid:provisionId,info:{client:'SDI',country:'CA',location:'YYZ'},
+    hardware:{type:'CK48',vendor:'besiter'},modules:[{id:moduleId,slots:Array.from({length:48},(_,i)=>({position:i+1}))}],
+    active:true,enabled:true};
+  rows.set('kiosks/'+provisionId,station);
+  const {sessionId}=await service.kiosk({action:'profileCheckCode',code},identity,{ip:'virtual'});
+  const rsa=generateKeyPairSync('rsa',{modulusLength:3072});
+  const commandEncryptionPublicKey=rsa.publicKey.export({type:'spki',format:'der'}).toString('base64');
+  const connection={action:'profileControllerConnection',sessionId};
+  const selection={action:'profileSelect',sessionId,kind:'existing',stationId,directQrSetup:true,commandEncryptionPublicKey};
+  assert.equal((await service.kiosk(selection,identity)).encryptedCredentials,undefined);
+  await service.kiosk(selection,identity);
+  assert.equal(grantsIssued,1);
+  assert.equal(rows.has('kioskSetupControllerGrants/'+stationId),false);
+  await assert.rejects(service.kiosk(connection,identity),/Apply the Direct/);
+  const inventory={deviceKind:'media_kiosk',packageName:'com.chargerent.media.lab',commandEncryptionPublicKey};
+  await service.kiosk({action:'profileFinish',sessionId,inventory},identity);
+  const device=rows.get('phoneDevices/'+identity.deviceId);
+  device.inventory={...inventory,agentStationId:stationId,stripeTerminal:{configured:false}};
+  device.inventoryAt=Date.now();
+  const session=rows.get('kioskProfileEnrollmentSessions/'+sessionId);
+  const delivered=await service.kiosk(connection,identity);
+  assert.equal(delivered.encryptedCredentials.ciphertext,session.automaticControllerGrant.encryptedCredentials.ciphertext);
+  session.automaticControllerGrant.expiresAt=Date.now()-1;
+  const refreshed=await service.kiosk(connection,identity);
+  assert.equal(grantsIssued,2);
+  assert.notEqual(refreshed.encryptedCredentials.ciphertext,delivered.encryptedCredentials.ciphertext);
+});
 
 test('code generation uses the saved client rate tiers and ignores duplicate enrollment prices and hardware',async()=>{
   const {db,profile,manage}=await fixture();

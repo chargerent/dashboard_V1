@@ -122,7 +122,8 @@ export default function useKioskCommandFlow({
       manageIgnoredKiosk(stationid, false);
     }
 
-    if (action.startsWith('eject') || action === 'rent' || action === 'vend') {
+    const regionalController = stationsRef.current.find(kiosk => kiosk.stationid === stationid)?.canadaControllerActive;
+    if (!regionalController && (action.startsWith('eject') || action === 'rent' || action === 'vend')) {
       const targetKiosk = stationsRef.current.find((kiosk) => kiosk.stationid === stationid);
       if (!targetKiosk) {
         return;
@@ -347,7 +348,8 @@ export default function useKioskCommandFlow({
     } else if (action === 'enable') {
       confirmationText = t(targetKiosk?.hardware?.checkoutExecution === 'local' ? 'enable_rentals_confirmation' : 'enable_confirmation');
     } else if (action === 'disable') {
-      confirmationText = t(targetKiosk?.hardware?.checkoutExecution === 'local' ? 'disable_rentals_confirmation' : 'disable_confirmation');
+      confirmationText = t(targetKiosk?.hardware?.checkoutExecution === 'local' || targetKiosk?.canadaControllerActive ?
+        'disable_rentals_confirmation' : 'disable_confirmation');
     } else if (action === 'eject module') {
       confirmationText = `${t('eject_module_confirmation')}?`;
       commandDetailsPayload.slotid = moduleid;

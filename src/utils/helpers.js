@@ -591,6 +591,8 @@ export const normalizeKioskData = (kiosks) => {
             localCheckout: kiosk.localCheckout || null,
             localController: kiosk.localController || null,
             localHeartbeatAt: kiosk.localHeartbeatAt || null,
+            canadaControllerActive: kiosk.regionalBackend === 'canada' &&
+                kiosk.mobileCheckout?.controlOwner === 'canada_checkout_v1',
             lastUpdated,
             lastSeen: kiosk.lastSeen || null,
             active: kiosk.active !== false,

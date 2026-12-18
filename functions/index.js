@@ -13664,6 +13664,7 @@ exports.kioskSetup_action = handleHttpFunction(async (data, req) => {
     privateKeyPem: PHONE_CONTROL_SIGNING_PRIVATE_KEY.value(),
     getStripeClient: getStripeTerminalClient,
     createStationBase: createBoundKioskDocument,
+    issueControllerSettings: require('./canadaControllerEnrollment.cjs'),
     verify: {
       send: to => service.verifications.create({to, channel: "sms"}),
       check: (verificationSid, code) => service.verificationChecks.create({verificationSid, code}),
@@ -15098,6 +15099,17 @@ exports.kiosk_httpLocalStationCommand = handleHttpFunction(async (data, req) => 
   return localStationService.commands.queue(data, await getAuthorizedProfileFromRequest(req, data)); });
 exports.kiosk_httpLocalStationCommandStatus = handleHttpFunction(async (data, req) => {
   return localStationService.commands.status(data.requestId, await getAuthorizedProfileFromRequest(req, data)); });
+
+const canadaStationOperator = require('./canadaStationOperator.cjs').createCanadaStationOperator({
+  db, HttpsError: functions.https.HttpsError,
+  sendCommand: (data, auth, expectedIntegratedStation, expectedStationProvisionId) => sendPhoneCommand(data, auth, {
+    db, admin, expectedIntegratedStation, expectedStationProvisionId,
+    privateKeyPem: PHONE_CONTROL_SIGNING_PRIVATE_KEY.value(),
+  }),
+});
+exports.kiosk_httpCanadaStationCommand = handleHttpFunction(async (data, req) =>
+  canadaStationOperator(data, await getAuthorizedProfileFromRequest(req, data)),
+{secrets: [PHONE_CONTROL_SIGNING_PRIVATE_KEY]}, {noStore: true});
 
 // V1 provisioning pins the client snapshot and waits for a fresh device acknowledgement.
 const v1ProvisioningService = require('./v1ProvisioningService').createService({db, HttpsError: functions.https.HttpsError});

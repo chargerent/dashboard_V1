@@ -11,6 +11,7 @@ const HTTP_FUNCTION_NAME_MAP = {
   kiosk_provisionLocalStation: 'kiosk_httpProvisionLocalStation',
   kiosk_localStationCommand: 'kiosk_httpLocalStationCommand',
   kiosk_localStationCommandStatus: 'kiosk_httpLocalStationCommandStatus',
+  kiosk_canadaStationCommand: 'kiosk_httpCanadaStationCommand',
   admin_listUsers: 'admin_httpListUsers',
   admin_deleteUser: 'admin_httpDeleteUser',
   admin_upsertUserProfile: 'admin_httpUpsertUserProfile',

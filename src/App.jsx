@@ -441,6 +441,15 @@ const FIREBASE_SAVE_ACTIONS = {
   uichange: 'ui',
   moduleorderchange: 'hardware',
 };
+const CANADIAN_CONTROLLER_ACTIONS = new Set([
+  'check', 'rent', 'eject specific', 'vend', 'eject module', 'eject count', 'eject all', 'eject full',
+  'eject empty', 'eject locked manual', 'eject locked auto', 'enable', 'disable', 'reload ui',
+  'set volume', 'screenshot',
+]);
+const LEGACY_CONTROLLER_ACTIONS = new Set([
+  'update module', 'update flow', 'update ui', 'reboot module', 'start charge module', 'stop charge module',
+  'enable module', 'disable module', 'lock module', 'unlock module', 'eject 0e',
+]);
 
 const COMMAND_SOCKET_OPEN_TIMEOUT_MS = 3000;
 const COMMAND_RESPONSE_SCOPE_TTL_MS = 10 * 60 * 1000;
@@ -2362,6 +2371,59 @@ function App() {
       : null;
     const targetIsV2Kiosk = isV2Kiosk(targetKiosk);
     const kioskType = String(targetKiosk?.hardware?.type || '').trim();
+    if (targetKiosk?.canadaControllerActive && CANADIAN_CONTROLLER_ACTIONS.has(action)) {
+      const requestId = createCommandRequestId(action, stationid, moduleid);
+      const command = {stationid, requestId, action: action === 'vend' ? 'eject specific' : action};
+      if (isScreenshotRequest) setKioskScreenshot(previous => ({...previous, requestId}));
+      const reportScreenshotError = error => setKioskScreenshot(previous =>
+        previous.isOpen && previous.requestId === requestId ?
+          {...previous, state: 'error', error} : previous);
+      setCommandStatus({state: 'sending', message: t('sending_command')});
+      try {
+        let receipt = await callFunctionWithAuth('kiosk_canadaStationCommand', {
+          ...command, moduleid, slotid: details?.slotid, chargerid: details?.chargerid,
+          volume: details?.volume,
+        });
+        const bankAction = action.startsWith('eject') || action === 'vend' || action === 'rent';
+        const deadline = Date.now() + (bankAction ? 35 * 60 * 1000 : 125000);
+        while (['queued', 'running', 'delivered'].includes(receipt.state) && Date.now() < deadline) {
+          setCommandStatus({state: 'pending', message: receipt.message || `Waiting for ${stationid} to confirm the command…`});
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          receipt = await callFunctionWithAuth('kiosk_canadaStationCommand', {...command, status: true});
+        }
+        if (receipt.state === 'completed') {
+          if (isScreenshotRequest) {
+            const imageUrl = normalizeKioskScreenshotDataUrl(receipt.result?.dataUrl);
+            if (!imageUrl) throw new Error('The kiosk did not return an image.');
+            setKioskScreenshot(previous => previous.isOpen && previous.requestId === requestId ?
+              {...previous, state: 'received', imageUrl, capturedAt: receipt.result.capturedAt} : previous);
+          }
+          if (action === 'set volume' && Number.isFinite(receipt.result?.volume)) {
+            setAllStationsData(stations => stations.map(station => station.stationid === stationid ?
+              withAudioHardwareState(station, receipt.result.volume) : station));
+          }
+          if (receipt.kiosk) {
+            setAllStationsData(stations => stations.map(station => station.stationid === stationid ?
+              {...station, ...receipt.kiosk} : station));
+          }
+        } else if (isScreenshotRequest) {
+          reportScreenshotError(receipt.message || 'The kiosk did not confirm the screenshot.');
+        }
+        const state = receipt.state === 'completed' ? 'success' :
+          ['failed', 'rejected', 'expired'].includes(receipt.state) ? 'error' : 'pending';
+        setCommandStatus({state, message: receipt.message || (state === 'success' ? t('command_success') :
+          state === 'error' ? t('command_failed') : 'The kiosk result still needs verification.')});
+      } catch (error) {
+        const message = error?.message || t('command_failed');
+        setCommandStatus({state: 'error', message});
+        if (isScreenshotRequest) reportScreenshotError(message);
+      }
+      return;
+    }
+    if (targetKiosk?.canadaControllerActive && LEGACY_CONTROLLER_ACTIONS.has(action)) {
+      setCommandStatus({state: 'error', message: 'The Android serial controller does not support this command.'});
+      return;
+    }
     if (targetKiosk?.hardware?.checkoutExecution === 'local' && (action.startsWith('eject') || action === 'rent' || action === 'check' || action === 'reload ui' || action === 'recover reader' || action === 'exit app' || action === 'enable' || action === 'disable')) {
       const requestId = createCommandRequestId(action, stationid, moduleid);
       setCommandStatus({ state: 'sending', message: t('sending_command') });

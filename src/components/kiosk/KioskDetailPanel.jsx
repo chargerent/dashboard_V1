@@ -212,7 +212,8 @@ function KioskDetailPanel({ kiosk, managedDevice, isVisible, onSlotClick, onLock
         ? 'CTS12' : hardwareType;
     const isCK50Kiosk = hardwareType === 'CK50';
     const hasAnyCommands = Object.values(clientInfo.commands).some(v => v === true) || clientInfo.features.rentals;
-    const canUpdateModules = clientInfo.commands.updates && isV2Kiosk && hardwareType !== 'CTF7';
+    const canUpdateModules = clientInfo.commands.updates && isV2Kiosk &&
+        hardwareType !== 'CTF7' && !kiosk.canadaControllerActive;
     const showModuleFirmwareMetadata = isV2Kiosk;
     const showInlineModuleIds = ['CT3', 'CT4', 'CT8', 'CT12', 'CTS12', 'CK24', 'CK40', 'CK48'].includes(slotLayoutType);
     const chargeReadyThreshold = getKioskPowerThreshold(kiosk);

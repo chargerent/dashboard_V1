@@ -85,6 +85,9 @@ const ALLOWED_OPERATIONS = new Set([
   "UI_GLOBAL_ACTION",
   "UI_SET_FOCUSED_TEXT",
   "CAPTURE_SCREEN",
+  "MEDIA_RELOAD",
+  "MEDIA_SET_VOLUME",
+  "MEDIA_CAPTURE_KIOSK",
   "START_LIVE_SCREEN",
   "STOP_LIVE_SCREEN",
   "START_WEBRTC_SCREEN",
@@ -2213,8 +2216,13 @@ async function listAvailableKiosksForAgent(data, req, dependencies) {
 }
 
 async function sendCommand(data, authState, dependencies) {
-  const {db, admin, privateKeyPem} = dependencies;
-  assertPhoneControlAccess(authState);
+  const {db, admin, privateKeyPem, expectedIntegratedStation, expectedStationProvisionId} = dependencies;
+  const kioskMediaOperation = ["MEDIA_RELOAD", "MEDIA_SET_VOLUME", "MEDIA_CAPTURE_KIOSK"]
+      .includes(String(data?.operation || "").trim().toUpperCase());
+  if (expectedIntegratedStation ? !kioskMediaOperation : kioskMediaOperation) {
+    throw new HttpsError("permission-denied", "Send this operation from the kiosk dashboard.");
+  }
+  if (!expectedIntegratedStation) assertPhoneControlAccess(authState);
   const deviceId = normalizeDeviceId(data?.deviceId);
   const requestId = normalizeRequestId(data?.requestId);
   const operation = normalizeOperation(data?.operation);
@@ -2241,10 +2249,23 @@ async function sendCommand(data, authState, dependencies) {
   }
 
   const deviceRef = db.collection(DEVICES_COLLECTION).doc(deviceId);
-  const authorizedDeviceSnapshot = await assertDeviceAccess(db, authState, deviceId);
+  const authorizedDeviceSnapshot = expectedIntegratedStation ?
+    await deviceRef.get() : await assertDeviceAccess(db, authState, deviceId);
   const maxArgumentBytes = operation === "START_WEBRTC_SCREEN" ? 128 * 1024 : 16 * 1024;
   let commandArguments;
-  if (operation === "INSTALL_APP_UPDATE") {
+  if (expectedIntegratedStation) {
+    const device = authorizedDeviceSnapshot.data();
+    const capability = device?.inventory?.capabilities?.[operation];
+    if (device?.stationId !== expectedIntegratedStation || device.deviceKind !== DEVICE_KIND_KIOSK) {
+      throw new HttpsError("failed-precondition", "The Android screen assignment changed.");
+    }
+    if (capability?.supported !== true) {
+      throw new HttpsError("failed-precondition",
+          capability?.reason || "Update the kiosk app to use this command.");
+    }
+    commandArguments = {expectedStationId: expectedIntegratedStation, expectedProvisionId: expectedStationProvisionId};
+    if (operation === "MEDIA_SET_VOLUME") commandArguments.volume = data.arguments.volume;
+  } else if (operation === "INSTALL_APP_UPDATE") {
     commandArguments = normalizeAppUpdateArguments(
         data?.arguments,
         authorizedDeviceSnapshot.data(),
@@ -2319,6 +2340,13 @@ async function sendCommand(data, authState, dependencies) {
     const stationId = String(deviceSnapshot.data()?.stationId || "").trim().toUpperCase();
     if (stationId !== authorizedStationId) {
       throw new HttpsError("permission-denied", "The phone kiosk assignment changed.");
+    }
+    if (expectedIntegratedStation) {
+      const assignment = (await transaction.get(db.collection(ASSIGNMENTS_COLLECTION).doc(stationId))).data();
+      if (assignment?.deviceId !== deviceId || assignment.pendingDeviceId ||
+          deviceSnapshot.data()?.pendingAssignment || deviceSnapshot.data()?.deviceKind !== DEVICE_KIND_KIOSK) {
+        throw new HttpsError("failed-precondition", "The Android screen assignment is changing.");
+      }
     }
     if (!stationId && !canControlUnassignedPhone(operation, authState)) {
       throw new HttpsError(
@@ -2885,6 +2913,17 @@ async function pollDeviceCommand(_data, req, dependencies) {
     }
 
     const data = commandSnapshot.data() || {};
+    if (data.arguments?.expectedStationId && data.operation?.startsWith("MEDIA_") &&
+        (deviceSnapshot.data()?.stationId !== data.arguments.expectedStationId ||
+          deviceSnapshot.data()?.pendingAssignment)) {
+      transaction.set(commandRef, {
+        status: "rejected",
+        error: "The Android screen assignment changed.",
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, {merge: true});
+      transaction.set(authState.deviceRef, {activeCommandId: null}, {merge: true});
+      return;
+    }
     const pending = deviceSnapshot.data()?.pendingAssignment;
     const currentPending = pending?.commandId === commandSnapshot.id ? pending : null;
     if (Number(data.expiresAt || 0) < Date.now()) {
@@ -3020,6 +3059,19 @@ async function recordCommandResult(data, req, dependencies) {
           commandData.operation,
           commandData.arguments,
       );
+    }
+    if (status === "completed" && commandData.operation === "MEDIA_SET_VOLUME" &&
+        Number.isInteger(result.volume) && result.volume >= 0 && result.volume <= 100 &&
+        commandData.stationId === deviceSnapshot.data()?.stationId && !deviceSnapshot.data()?.pendingAssignment) {
+      const stationRef = db.collection("kiosks").doc(commandData.arguments.expectedProvisionId);
+      const kiosk = (await transaction.get(stationRef)).data();
+      if (kiosk?.stationid === commandData.stationId && kiosk.regionalBackend === "canada" &&
+          kiosk.mobileCheckout?.controlOwner === "canada_checkout_v1") {
+        transaction.update(stationRef, {
+          "hardware.volume": result.volume,
+          "hardware.audio": result.volume === 0 ? "off" : "on",
+        });
+      }
     }
     transaction.set(commandRef, commandUpdate, {merge: true});
 

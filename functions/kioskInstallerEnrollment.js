@@ -170,9 +170,9 @@ function existingStationAppSetup(original, setup, provisionId, checkoutSelection
   return selected;
 }
 function createInstallerEnrollment({db, admin, privateKeyPem, getStripeClient, verify, now = Date.now,
-  installers = directory.contacts, createStationBase = () => ({})}) {
+  installers = directory.contacts, createStationBase = () => ({}), issueControllerSettings}) {
   const sessions = db.collection('kioskSetupSessions');
-  const profileEnrollment = createProfileEnrollment({db, admin, privateKeyPem, now, createStationBase});
+  const profileEnrollment = createProfileEnrollment({db, admin, privateKeyPem, now, createStationBase, issueControllerSettings});
   const token = (id, deviceId) => crypto.createHmac('sha256', privateKeyPem).update(`kiosk-setup-v1:${id}:${deviceId}`).digest('base64url');
   const put = (ref, values) => db.runTransaction(async tx => {tx.set(ref, values, {merge: true});});
   async function installer(id) {

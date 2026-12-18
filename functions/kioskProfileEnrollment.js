@@ -210,7 +210,8 @@ function existingProfileInfo(info, source) {
     ...(source?.lat!==undefined?{autoGeocode:false}:{})};
 }
 
-function createProfileEnrollment({db, admin, privateKeyPem, verifyCampaign, now = Date.now, createStationBase = () => ({})}) {
+function createProfileEnrollment({db, admin, privateKeyPem, verifyCampaign, now = Date.now,
+  createStationBase = () => ({}), issueControllerSettings}) {
   const records = db.collection('kioskProfileEnrollmentCodes');
   const codes = db.collection('kioskProfileEnrollmentLookup');
   const sessions = db.collection('kioskProfileEnrollmentSessions');
@@ -461,6 +462,41 @@ function createProfileEnrollment({db, admin, privateKeyPem, verifyCampaign, now 
     }
   }
 
+  function availableGrant(session, manualGrant, identity) {
+    for(const grant of [session.automaticControllerGrant,manualGrant]) {
+      if(!grant) continue;
+      try {
+        return controllerGrant(grant,session.prepared,identity,session.commandEncryptionPublicKey,now());
+      } catch(error) {
+        if(error.code!=='failed-precondition') throw error;
+      }
+    }
+    return null;
+  }
+
+  async function prepareAutomaticController(sessionRef, codeRef, identity, allowCompleted=false) {
+    if(!issueControllerSettings)return;
+    const [sessionSnapshot,codeSnapshot]=await Promise.all([sessionRef.get(),codeRef.get()]);
+    const session=sessionSnapshot.data();
+    checkSession(session,codeSnapshot.data(),identity,allowCompleted);
+    if(!session.prepared?.directQr||availableGrant(session,null,identity))return;
+    const {stationId,provisionId,moduleIds}=session.prepared;
+    const manualGrant=(await controllerGrants.doc(stationId).get()).data();
+    if(availableGrant(session,manualGrant,identity))return;
+    const key=session.commandEncryptionPublicKey;
+    const grant=await issueControllerSettings({stationId,provisionId,moduleId:moduleIds[0],
+      deviceId:identity.deviceId,encryptionKey:key});
+    controllerGrant(grant,session.prepared,identity,key,now());
+    await db.runTransaction(async tx=>{
+      const [fresh,code]=await Promise.all([tx.get(sessionRef),tx.get(codeRef)]);
+      const current=fresh.data();
+      checkSession(current,code.data(),identity,allowCompleted);
+      if(!isDeepStrictEqual(current.prepared,session.prepared)||current.commandEncryptionPublicKey!==key)
+        fail('aborted','The selected kiosk changed. Continue with the current station.');
+      tx.update(sessionRef,{automaticControllerGrant:grant});
+    });
+  }
+
   async function kiosk(data,identity,request) {
     if(data.action==='profileCheckCode') return checkCode(data,identity,request);
     if(!UUID.test(data.sessionId||'')) fail('unauthenticated','Check the enrollment code again.');
@@ -475,7 +511,7 @@ function createProfileEnrollment({db, admin, privateKeyPem, verifyCampaign, now 
       const {stationId,provisionId,moduleIds}=prepared;
       if(!prepared.directQr||!YYZ_QR_STATIONS.has(stationId)||!session.completedAt)
         fail('failed-precondition','Apply the Direct enrollment profile on this screen first.');
-      return db.runTransaction(async tx=>{
+      const connection=()=>db.runTransaction(async tx=>{
         const read=(collection,id)=>tx.get(db.collection(collection).doc(id)).then(snap=>snap.data());
         const [fresh,livePlan,device,binding,station,grant]=await Promise.all([
           tx.get(sessionRef).then(snap=>snap.data()),
@@ -498,10 +534,16 @@ function createProfileEnrollment({db, admin, privateKeyPem, verifyCampaign, now 
         const moduleId=moduleIds[0];
         if(!station.modules.some(module=>moduleIdOf(module)===moduleId&&module.slots?.length===48))
           fail('failed-precondition','The kiosk’s module binding changed. Check the cabinet before continuing.');
-        controllerGrant(grant,prepared,identity,key,now());
-        return {stationId,deviceId:identity.deviceId,moduleId,boardCount:12,brokerUri:grant.brokerUri,
-          expiresAt:grant.expiresAt,encryptedCredentials:grant.encryptedCredentials};
+        const settings=availableGrant(fresh,grant,identity);
+        return settings ? {stationId,deviceId:identity.deviceId,moduleId,boardCount:12,
+          brokerUri:settings.brokerUri,expiresAt:settings.expiresAt,encryptedCredentials:settings.encryptedCredentials} : null;
       });
+      const cached=await connection();
+      if(cached)return cached;
+      await prepareAutomaticController(sessionRef,ref,identity,true);
+      const settings=await connection();
+      if(!settings)fail('failed-precondition','Waiting for the automatic controller settings for this kiosk. Try again when they are ready.');
+      return settings;
     }
     if(data.action==='profileOptions') {
       const matches=await Promise.all(['info.client','info.clientId'].map(field=>kiosks.where(field,'==',plan.clientId).get()));
@@ -535,7 +577,7 @@ function createProfileEnrollment({db, admin, privateKeyPem, verifyCampaign, now 
       if(newStation?!location:data.kind!=='existing'||!STATION.test(requested))
         fail('invalid-argument','Choose an existing station or enter a new station location.');
       const newProvision='id-'+crypto.randomInt(1000000000,9999999999);
-      return db.runTransaction(async tx=>{
+      const preparedStation=await db.runTransaction(async tx=>{
         const [fresh, code, assignedDevice]=await Promise.all([tx.get(sessionRef),tx.get(ref),tx.get(devices.doc(identity.deviceId))]);
         const current=fresh.data();
         checkSession(current,code.data(),identity);
@@ -600,9 +642,12 @@ function createProfileEnrollment({db, admin, privateKeyPem, verifyCampaign, now 
         tx.update(sessionRef,{prepared,...(controller.directQr?{commandEncryptionPublicKey:enrollmentCommandKey(data.commandEncryptionPublicKey)}:{})});
         return prepared;
       });
+      if(preparedStation.directQr)await prepareAutomaticController(sessionRef,ref,identity);
+      return preparedStation;
     }
     if(data.action!=='profileFinish'||!session.prepared) fail('failed-precondition','Prepare a station before finishing.');
     const {stationId,provisionId}=session.prepared;
+    if(session.prepared.directQr&&!session.completedAt)await prepareAutomaticController(sessionRef,ref,identity);
     return enrollDeviceFromGrant({publicKey:identity.publicKey,inventory:data.inventory},{db,admin,privateKeyPem},grants.doc(sessionRef.id),
       async (tx,target)=>{
         const [fresh,code]=await Promise.all([tx.get(sessionRef),tx.get(ref)]);
@@ -620,7 +665,7 @@ function createProfileEnrollment({db, admin, privateKeyPem, verifyCampaign, now 
         if(fresh.data().completedAt) return null;
         if(previous.directQr) {
           const grant=(await tx.get(controllerGrants.doc(stationId))).data();
-          controllerGrant(grant,previous,identity,fresh.data().commandEncryptionPublicKey,now());
+          if(!availableGrant(fresh.data(),grant,identity))controllerGrant(grant,previous,identity,fresh.data().commandEncryptionPublicKey,now());
         }
         const appProfile={profileId:plan.profileId,profileVersion:plan.profileVersion,releaseId:plan.releaseId,source:'profile-enrollment',
           appliedAt:new Date(now()).toISOString()};
