@@ -142,6 +142,18 @@ const {createV2AmazonGateway} = require("./v2AmazonGateway");
 const {createInstallerEnrollment, pruneInstallerSetup} = require("./kioskInstallerEnrollment");
 const kioskSetupDirectory = require("./config/kioskSetupInstallers.json");
 
+const functions = {
+  https: buildHttpsCompat(),
+  region(region) {
+    return {https: buildHttpsCompat({region})};
+  },
+  runWith(runtimeOptions) {
+    return {
+      https: buildHttpsCompat(runtimeOptions),
+    };
+  },
+};
+
 admin.initializeApp();
 const db = admin.firestore();
 const {createLocationPartners, locationPartnerDocumentId} = require('./locationPartners');
@@ -817,15 +829,6 @@ function buildHttpsCompat(runtimeOptions = null) {
     },
   };
 }
-
-const functions = {
-  https: buildHttpsCompat(),
-  runWith(runtimeOptions) {
-    return {
-      https: buildHttpsCompat(runtimeOptions),
-    };
-  },
-};
 
 const stripeTerminalClients = new Map();
 const stripeConnectClients = new Map();
