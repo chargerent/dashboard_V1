@@ -1,12 +1,19 @@
 /* eslint-env node */
 
 const crypto = require("node:crypto");
+const {createClientOnboardingRecipients} = require("./clientOnboardingRecipients");
 const {isCompanyManagedChargeDrops} = require("./chargeDropsRevenue");
 
 const NOTIFICATIONS_COLLECTION = "chargeDropsPartnerNotifications";
-const TEMPLATE_VERSION = "chargedrops-partner-onboarding-v1";
+const TEMPLATE_VERSION = "client-onboarding-stakeholders-v2";
 
 const EVENT_DEFINITIONS = {
+  onboarding_complete: {stage:"Client onboarding complete",summary:"The client onboarding steps have been completed.",nextStep:"Assigned partners can monitor their client in the Chargerent dashboard."},
+  profile_complete: {
+    stage: "Client profile complete",
+    summary: "The client profile details are complete.",
+    nextStep: "The client reviews the agreement and confirms its signing details.",
+  },
   onboarding_started: {
     stage: "Client onboarding started",
     summary: "The ChargeDrops client account and location profile were created.",
@@ -120,12 +127,12 @@ function safeDeliveryError(error) {
 function buildPartnerMessage({
   eventType,
   clientProfile,
-  partnerProfile,
   dashboardBaseUrl,
   details = {},
 }) {
-  const definition = EVENT_DEFINITIONS[eventType];
-  if (!definition) throw new Error("Unsupported ChargeDrops onboarding event.");
+  const brand = clientProfile?.product === "chargedrops" || clientProfile?.portalBrand === "chargedrops" || clientProfile?.products?.chargedrops || clientProfile?.revShareModel === "chargedrops" ? "ChargeDrops" : "Chargerent";
+  const definition = EVENT_DEFINITIONS[eventType] && Object.fromEntries(Object.entries(EVENT_DEFINITIONS[eventType]).map(([key, value]) => [key, value.replaceAll("ChargeDrops", brand)]));
+  if (!definition) throw new Error("Unsupported client onboarding event.");
   const venueName = text(
       clientProfile?.chargedrops?.location?.venueName,
       160,
@@ -136,17 +143,13 @@ function buildPartnerMessage({
       clientProfile?.chargedrops?.location?.city,
       120,
   ) || "Not specified";
-  const partnerName = text(
-      partnerProfile?.contact?.name || partnerProfile?.username,
-      160,
-  ) || "Partner";
   const scheduledAt = text(details.scheduledAt, 120);
   const scheduleLine = scheduledAt ?
     `\nInstallation schedule: ${scheduledAt}` : "";
-  const subject = `ChargeDrops onboarding update: ${venueName} — ` +
+  const subject = `${brand} onboarding update: ${venueName} — ` +
     definition.stage;
   const body = [
-    `Hi ${partnerName},`,
+    "Hi team,",
     "",
     definition.summary,
     "",
@@ -155,7 +158,7 @@ function buildPartnerMessage({
     `City: ${city}`,
     `Current stage: ${definition.stage}${scheduleLine}`,
     `Next step: ${definition.nextStep}`,
-    "Partner action required: None unless the ChargeDrops team contacts you.",
+    `Partner action required: None unless the ${brand} team contacts you.`,
     "",
     "View your kiosks in the standard Chargerent dashboard:",
     dashboardBaseUrl,
@@ -163,7 +166,7 @@ function buildPartnerMessage({
     "For privacy and security, client credentials, agreement files, verification " +
       "codes, and banking information are never included in partner updates.",
     "",
-    "ChargeDrops",
+    brand,
   ].join("\n");
 
   const rows = [
@@ -173,7 +176,7 @@ function buildPartnerMessage({
     ["Current stage", definition.stage],
     ...(scheduledAt ? [["Installation schedule", scheduledAt]] : []),
     ["Next step", definition.nextStep],
-    ["Partner action", "None unless the ChargeDrops team contacts you"],
+    ["Partner action", `None unless the ${brand} team contacts you`],
   ];
   const rowHtml = rows.map(([label, value]) => [
     "<tr>",
@@ -187,10 +190,10 @@ function buildPartnerMessage({
     "<div style=\"font-family:Inter,Arial,sans-serif;padding:28px 16px;\">",
     "<div style=\"max-width:640px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;\">",
     "<div style=\"background:#312e81;padding:24px;color:#fff;\">",
-    "<img src=\"https://chargerentstations.com/portal/chargedrops-logo.svg\" alt=\"ChargeDrops\" style=\"display:block;width:174px;height:auto;background:#fff;border-radius:8px;padding:8px 10px;\">",
+    brand === "ChargeDrops" ? "<img src=\"https://chargerentstations.com/portal/chargedrops-logo.svg\" alt=\"ChargeDrops\" style=\"display:block;width:174px;height:auto;background:#fff;border-radius:8px;padding:8px 10px;\">" : "<strong style=\"font-size:24px\">Chargerent</strong>",
     `<h1 style="font-size:22px;margin:8px 0 0;">${escapeHtml(definition.stage)}</h1>`,
     "</div><div style=\"padding:24px;\">",
-    `<p style="color:#334155;font-size:15px;line-height:1.6;margin:0 0 12px;">Hi ${escapeHtml(partnerName)},</p>`,
+    `<p style="color:#334155;font-size:15px;line-height:1.6;margin:0 0 12px;">Hi team,</p>`,
     `<p style="color:#334155;font-size:15px;line-height:1.6;">${escapeHtml(definition.summary)}</p>`,
     `<table style="width:100%;border-collapse:collapse;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;">${rowHtml}</table>`,
     `<a href="${escapeHtml(dashboardBaseUrl)}" style="display:inline-block;margin-top:20px;background:#4f46e5;color:#fff;text-decoration:none;padding:12px 18px;border-radius:9px;font-weight:700;">Open Chargerent dashboard</a>`,
@@ -199,6 +202,7 @@ function buildPartnerMessage({
   ].join("");
 
   return {
+    brand,
     subject,
     body,
     html,
@@ -252,151 +256,62 @@ function createChargeDropsPartnerNotifications({
     };
   }
 
-  async function notify({
-    clientUid,
-    clientProfile,
-    eventType,
-    eventKey = "current",
-    actorUid = "system",
-    details = {},
-  }) {
+  const recipients = createClientOnboardingRecipients({db, resolvePrimaryPartner: resolvePartner});
+
+  async function notify({clientUid, clientProfile, eventType, eventKey = "current", actorUid = "system", details = {}}) {
     const normalizedUid = text(clientUid, 160);
-    if (!normalizedUid || !EVENT_DEFINITIONS[eventType]) {
-      return {status: "skipped", reason: "invalid-event"};
-    }
-    const id = notificationId(normalizedUid, eventType, text(eventKey, 240));
+    if (!normalizedUid || !EVENT_DEFINITIONS[eventType]) return {status:"skipped",reason:"invalid-event"};
+    const onboarding = clientProfile?.chargedrops?.onboarding || clientProfile?.clientOnboarding || clientProfile?.onboarding || {};
+    if (onboarding.notificationsDeferred === true) return {status:"skipped",reason:"onboarding-preparation-held"};
+    const id = notificationId(normalizedUid,eventType,text(eventKey,240));
     const ref = db.collection(NOTIFICATIONS_COLLECTION).doc(id);
     const existing = await ref.get();
     const saved = existing.exists ? existing.data() || {} : {};
-    if (["sent", "sending", "unknown", "skipped"].includes(saved.status)) {
-      return {id, status: saved.status, duplicate: true};
+    if (["sent","sending","unknown","skipped"].includes(saved.status)) return {id,status:saved.status,duplicate:true};
+    let routing;
+    try {routing = await recipients.resolve(clientProfile);} catch (error) {
+      return db.runTransaction(async transaction=>{
+        const current=(await transaction.get(ref)).data()||{};
+        if(["sent","sending","unknown","skipped"].includes(current.status))return {id,status:current.status,duplicate:true};
+        transaction.set(ref,{id,clientUid:normalizedUid,clientId:text(clientProfile?.clientId,80),eventType,eventKey:text(eventKey,240),status:"failed",errorCode:"recipient-resolution-failed",updatedAt:serverTimestamp(),createdAt:current.createdAt||serverTimestamp()},{merge:true});
+        return {id,status:"failed",reason:"recipient-resolution-failed"};
+      });
     }
-
-    if (isCompanyManagedChargeDrops(clientProfile)) {
-      await ref.set({
-        id,
-        clientUid: normalizedUid,
-        clientId: text(clientProfile?.clientId, 80).toUpperCase(),
-        eventType,
-        eventKey: text(eventKey, 240),
-        templateVersion: TEMPLATE_VERSION,
-        status: "skipped",
-        reason: "company-managed-location",
-        createdAt: saved.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }, {merge: true});
-      return {id, status: "skipped", reason: "company-managed-location"};
+    const primary = routing.primary;
+    if (!routing.enabled) {
+      const reason = isCompanyManagedChargeDrops(clientProfile) ? "company-managed-location" : !primary ? "partner-email-unavailable" : primary.email === text(clientProfile?.contact?.email,254).toLowerCase() ? "same-as-client-recipient" : "";
+      if (reason) {await ref.set({id,clientUid:normalizedUid,clientId:text(clientProfile?.clientId,80),eventType,eventKey:text(eventKey,240),templateVersion:TEMPLATE_VERSION,status:"skipped",reason,createdAt:saved.createdAt||serverTimestamp(),updatedAt:serverTimestamp()},{merge:true});return {id,status:"skipped",reason};}
+      routing.emails=[primary.email];routing.partners=[primary];routing.unresolvedPartnerIds=[];
     }
-
-    const partner = await resolvePartner(clientProfile);
-    if (!partner) {
-      await ref.set({
-        id,
-        clientUid: normalizedUid,
-        clientId: text(clientProfile?.clientId, 80).toUpperCase(),
-        eventType,
-        eventKey: text(eventKey, 240),
-        templateVersion: TEMPLATE_VERSION,
-        status: "skipped",
-        reason: "partner-email-unavailable",
-        createdAt: saved.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }, {merge: true});
-      return {id, status: "skipped", reason: "partner-email-unavailable"};
-    }
-
-    const clientEmail = text(clientProfile?.contact?.email, 254).toLowerCase();
-    if (clientEmail && clientEmail === partner.email) {
-      await ref.set({
-        id,
-        clientUid: normalizedUid,
-        clientId: text(clientProfile?.clientId, 80).toUpperCase(),
-        partnerUid: partner.uid,
-        partnerClientId: partner.clientId,
-        eventType,
-        eventKey: text(eventKey, 240),
-        templateVersion: TEMPLATE_VERSION,
-        status: "skipped",
-        reason: "same-as-client-recipient",
-        createdAt: saved.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }, {merge: true});
-      return {id, status: "skipped", reason: "same-as-client-recipient"};
-    }
-
-    const message = buildPartnerMessage({
-      eventType,
-      clientProfile,
-      partnerProfile: partner.profile,
-      dashboardBaseUrl,
-      details,
+    const message = buildPartnerMessage({eventType,clientProfile,partnerProfile:primary?.profile||{},dashboardBaseUrl,details});
+    const claim = await db.runTransaction(async (transaction) => {
+      const current = (await transaction.get(ref)).data() || {};
+      if (["sent","sending","unknown","skipped"].includes(current.status)) return {duplicate:true,status:current.status};
+      const delivery = current.recipientDelivery || {};
+      const pending = routing.emails.filter((address) => delivery[address] !== "accepted");
+      if (!pending.length && !routing.unresolvedPartnerIds.length) {transaction.set(ref,{status:"sent",sentAt:serverTimestamp(),updatedAt:serverTimestamp()},{merge:true});return {duplicate:true,status:"sent"};}
+      transaction.set(ref,{id,clientUid:normalizedUid,clientId:message.clientId,venueName:message.venueName,city:message.city,partnerUid:primary?.uid||"",partnerClientId:primary?.clientId||"",partnerClientIds:routing.partners.map((p)=>p.clientId),recipientEmail:routing.emails[0]||"",recipientEmails:routing.emails,unresolvedPartnerIds:routing.unresolvedPartnerIds,recipientDelivery:delivery,eventType,eventKey:text(eventKey,240),stage:message.stage,nextStep:message.nextStep,templateVersion:TEMPLATE_VERSION,status:"sending",attempts:Number(current.attempts||0)+1,actorUid:text(actorUid,160)||"system",createdAt:current.createdAt||serverTimestamp(),updatedAt:serverTimestamp()},{merge:true});
+      return {pending,delivery};
     });
-    const attempts = Number(saved.attempts || 0) + 1;
-    await ref.set({
-      id,
-      clientUid: normalizedUid,
-      clientId: message.clientId,
-      venueName: message.venueName,
-      city: message.city,
-      partnerUid: partner.uid,
-      partnerClientId: partner.clientId,
-      recipientEmail: partner.email,
-      eventType,
-      eventKey: text(eventKey, 240),
-      stage: message.stage,
-      nextStep: message.nextStep,
-      templateVersion: TEMPLATE_VERSION,
-      status: "sending",
-      attempts,
-      actorUid: text(actorUid, 160) || "system",
-      createdAt: saved.createdAt || serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    }, {merge: true});
-
+    if (claim.duplicate) return {id,status:claim.status,duplicate:true};
+    const delivery = {...claim.delivery};
     try {
-      const result = await sendEmail({
-        to: partner.email,
-        fromName: "ChargeDrops",
-        subject: message.subject,
-        body: message.body,
-        html: message.html,
-      });
-      const matchesPartner = (address) => text(
-          typeof address === "object" ? address?.address : address,
-          254,
-      ).toLowerCase() === partner.email;
-      const rejected = Array.isArray(result?.rejected) &&
-        result.rejected.some(matchesPartner);
-      const acceptedKnown = Array.isArray(result?.accepted);
-      const accepted = !acceptedKnown || result.accepted.some(matchesPartner);
-      if (!accepted || rejected) {
-        const error = new Error("Partner email delivery was not confirmed.");
-        error.code = "delivery-unconfirmed";
-        throw error;
-      }
-      await ref.set({
-        status: "sent",
-        messageId: text(result?.messageId, 240),
-        sentAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }, {merge: true});
-      return {id, status: "sent", partnerClientId: partner.clientId};
+      let result = {};
+      if (claim.pending.length) result = await sendEmail({to:claim.pending[0],...(claim.pending.length>1?{cc:claim.pending.slice(1)}:{}),fromName:message.brand,subject:message.subject,body:message.body,html:message.html});
+      const addresses = (values) => (values||[]).map((value)=>text(typeof value==="object"?value.address:value,254).toLowerCase());
+      const accepted=addresses(result?.accepted),rejected=addresses(result?.rejected);
+      for (const address of claim.pending) delivery[address]=accepted.includes(address)&&!rejected.includes(address)?"accepted":rejected.includes(address)?"rejected":"unconfirmed";
+      const allAccepted=routing.emails.every((address)=>delivery[address]==="accepted")&&!routing.unresolvedPartnerIds.length;
+      const uncertain=routing.emails.some((address)=>delivery[address]==="unconfirmed");
+      const status=allAccepted?"sent":uncertain?"unknown":"failed";
+      await ref.set({status,recipientDelivery:delivery,messageId:text(result?.messageId,240),...(allAccepted?{sentAt:serverTimestamp()}:{errorCode:"recipient-delivery-incomplete"}),updatedAt:serverTimestamp()},{merge:true});
+      return {id,status,partnerClientId:primary?.clientId||"",recipientCount:routing.emails.length};
     } catch (error) {
-      const deliveryError = safeDeliveryError(error);
-      const status = deliveryError.definitelyBeforeSend ? "failed" : "unknown";
-      await ref.set({
-        status,
-        errorCode: deliveryError.code,
-        updatedAt: serverTimestamp(),
-      }, {merge: true});
-      logger.error("ChargeDrops partner notification failed", {
-        notificationId: id,
-        clientUid: normalizedUid,
-        eventType,
-        status,
-        code: deliveryError.code,
-      });
-      return {id, status, partnerClientId: partner.clientId};
+      const failure=safeDeliveryError(error);const status=failure.definitelyBeforeSend?"failed":"unknown";
+      for(const address of claim.pending)delivery[address]=failure.definitelyBeforeSend?"failed_before_send":"unconfirmed";
+      await ref.set({status,recipientDelivery:delivery,errorCode:failure.code,updatedAt:serverTimestamp()},{merge:true});
+      logger.error("Client onboarding notification failed",{notificationId:id,eventType,status,code:failure.code});
+      return {id,status,partnerClientId:primary?.clientId||""};
     }
   }
 
@@ -429,7 +344,7 @@ function createChargeDropsPartnerNotifications({
     });
   }
 
-  return {notify, resolvePartner, retry};
+  return {notify, resolvePartner, resolveRecipients: recipients.resolve, notificationPolicy: recipients.policy, retry};
 }
 
 module.exports = {

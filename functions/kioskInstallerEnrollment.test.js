@@ -8,7 +8,7 @@ const setup = {connectionMode: 'direct', hardwareVendor: 'besiter', paymentTermi
 const {database} = require('./testHelpers/kioskSetupDatabase');
 function fixture() {
   const {db,docs}=database();
-  for(const contact of directory.contacts) docs.set(`users/${contact.uid}`,{role:'admin',active:true,username:contact.id});
+  for(const contact of directory.contacts) docs.set(`users/${contact.uid}`,{role:contact.requiredRole || 'admin',active:true,username:contact.id});
   const keys=crypto.generateKeyPairSync('ec',{namedCurve:'prime256v1'});
   const publicKey=keys.publicKey.export({format:'der',type:'spki'}).toString('base64');
   let now=Date.now(), sends=0, checks=0;
@@ -35,11 +35,66 @@ function fixture() {
 function station() {return {stationId:'US8014',info:{country:'US',location:'Test site',address:'123 Test St',city:'Test City',state:'CA',zip:'90001',client:'TEST',account:'TEST',group:'TEST',rep:'TEST'},
   model:'CT8',boardCount:2,slotsPerBoard:4,pricing:{authamount:30,dailyprice:3,buyprice:30,initialperiod:24,overdue:30,taxrate:0}};}
 const inventory={deviceKind:'media_kiosk',packageName:'com.chargerent.media.lab'};
-test('only Arthur and George are selectable; no full phone numbers or account UIDs are returned',async()=>{
+test('verified CA8007 setup can fetch only its own encrypted controller settings', async () => {
+  const f = fixture();
+  const session = await f.verify();
+  const {deviceIdFromPublicKey, encryptCommandSecret} = require('./phoneControl');
+  const deviceId = deviceIdFromPublicKey(f.publicKey), stationId = 'CA8007', provisionId = 'id-1773712543';
+  const moduleId = '867652077228617', enrollmentId = 'already-enrolled';
+  const rsa = crypto.generateKeyPairSync('rsa', {modulusLength: 3072});
+  const commandEncryptionPublicKey = rsa.publicKey.export({format:'der',type:'spki'}).toString('base64');
+  const expiresAt = Date.now() + 60_000;
+  const encryptedCredentials = encryptCommandSecret({username:'fixture-user',password:'fixture-password'},
+    commandEncryptionPublicKey);
+  const savedSession = f.docs.get('kioskSetupSessions/'+f.challengeId);
+  Object.assign(savedSession,{stationId,provisionId,enrollmentId,
+    setup:{paymentTerminal:'none',hardwareVendor:'besiter',connectionMode:'remote'}});
+  const device = {stationId,enrollmentId,publicKey:f.publicKey,enrollmentState:'enrolled',deviceKind:'integrated_kiosk',
+    inventory:{agentStationId:stationId,commandEncryptionPublicKey,stripeTerminal:{configured:false}}};
+  const assignment = {stationId,deviceId};
+  const kiosk = {stationid:stationId,info:{country:'CA'},hardware:{type:'CK48'},
+    modules:[{id:moduleId,slots:Array.from({length:48},(_,i)=>({position:i+1}))}]};
+  f.docs.set('phoneDevices/'+deviceId,device);
+  f.docs.set('phoneKioskAssignments/'+stationId,assignment);
+  f.docs.set('kiosks/'+provisionId,kiosk);
+  const grant = {stationId,deviceId,provisionId,moduleId,boardCount:12,brokerUri:'ssl://mqtt.chargerent.ca:8883',
+    expiresAt,encryptedCredentials,commandKeyHash:crypto.createHash('sha256').update(commandEncryptionPublicKey).digest('hex')};
+  f.docs.set('kioskSetupControllerGrants/'+stationId,grant);
+  const request = {...session,action:'controllerConnection'};
+  const result = await f.call(request);
+  assert.deepEqual(result.encryptedCredentials,encryptedCredentials);
+  assert.equal(result.moduleId,moduleId); assert.equal(result.boardCount,12);
+  assert.ok(!JSON.stringify(result).includes('fixture-password'));
+  await assert.rejects(()=>f.call({...request,sessionToken:'unverified'}),/expired/);
+  assignment.pendingDeviceId='replacement';
+  await assert.rejects(()=>f.call(request),/registration/);
+  delete assignment.pendingDeviceId;
+  device.inventory.stripeTerminal.configured=true;
+  await assert.rejects(()=>f.call(request),/registration/);
+  device.inventory.stripeTerminal.configured=false;
+  grant.commandKeyHash='stale-key';
+  await assert.rejects(()=>f.call(request),/unavailable/);
+  grant.commandKeyHash=crypto.createHash('sha256').update(commandEncryptionPublicKey).digest('hex');
+  f.advance(65_000);
+  await assert.rejects(()=>f.call(request),/unavailable/);
+});
+test('George, Arthur and explicitly approved Wade are selectable without exposing phone numbers or account UIDs',async()=>{
   const f=fixture();const result=await f.call({action:'installers'});
-  assert.deepEqual(result.installers.map(x=>x.name),['George','Arthur']);
+  assert.deepEqual(result.installers.map(x=>x.name),['George','Arthur','Wade']);
   assert.ok(!JSON.stringify(result).includes('18189960996'));assert.ok(!JSON.stringify(result).includes(directory.contacts[0].uid));
   await assert.rejects(()=>f.call({action:'requestCode',installerId:'chargerent',challengeId:f.challengeId}),/approved installer/);
+});
+test('Wade verifies through his exact approved partner account without changing his dashboard role', async()=>{
+  const f=fixture(), wade=directory.contacts.find(c=>c.id==='wade');
+  assert.equal(wade.phoneE164,'+17277105529');
+  await f.call({action:'requestCode',installerId:'wade',challengeId:f.challengeId});
+  const verified=await f.call({action:'verifyCode',challengeId:f.challengeId,code:'123456'});
+  assert.equal(verified.installer,'Wade');
+  assert.equal(f.docs.get(`users/${wade.uid}`).role,'partner');
+  assert.ok(!JSON.stringify(await f.call({action:'installers'})).includes(wade.phoneE164));
+  f.docs.get(`users/${wade.uid}`).disabled=true;
+  await assert.rejects(()=>f.call({...verified,action:'options'}),/not active/);
+  assert.deepEqual((await f.call({action:'installers'})).installers.map(c=>c.name),['George','Arthur']);
 });
 test('signed requests reject altered payloads, replays, wrong key types and stale clocks',async()=>{
   const f=fixture();const req=f.request({action:'installers'});await f.handle(...req);

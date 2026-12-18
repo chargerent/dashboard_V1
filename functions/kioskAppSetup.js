@@ -1,5 +1,6 @@
 /* eslint-env node */
 const {HttpsError} = require("firebase-functions/v2/https");
+const moduleMatches = (a, b) => a === b || `1000${a}` === b || a === `1000${b}`;
 
 function normalizeAppSetup(value) {
   if (value === undefined || value === null) return null;
@@ -37,4 +38,4 @@ function assertAppSetupMatchesKiosk(setup, kiosk, stationId) {
   }
 }
 
-module.exports = {normalizeAppSetup, assertAppSetupMatchesKiosk};
+module.exports = {normalizeAppSetup, assertAppSetupMatchesKiosk, moduleMatches};

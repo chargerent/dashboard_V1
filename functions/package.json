@@ -16,7 +16,8 @@
     "start": "npm run shell",
     "deploy": "firebase deploy --only functions",
     "logs": "firebase functions:log",
-    "test:kiosk-setup": "node --test kioskInstallerEnrollment.test.js kioskAppSetup.test.js phoneAssignmentTransition.test.js stripeTerminalPolicy.test.js"
+    "test:kiosk-setup": "node --test kioskInstallerEnrollment.test.js kioskAppSetup.test.js phoneAssignmentTransition.test.js stripeTerminalPolicy.test.js",
+    "test:client-onboarding": "node --test chargeDropsPartnerNotifications.test.js clientOnboardingProgress.test.js clientOnboardingNotifications.emulator.test.js"
   },
   "engines": {
     "node": "24"

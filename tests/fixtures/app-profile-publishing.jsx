@@ -17,12 +17,23 @@ async function labProfile(suffix='',method='GET',data) {
 }
 let profiles = ['CLIENT', 'OTHER', 'EMPTY', 'LEGACY'].map(createDefaultKioskUiProfile);
 if (params.has('legacyTouch')) profiles.forEach(profile => {profile.applicationProfiles.chargerentMedia.checkout.touch = false;});
-const stations = ['US8012', 'US8013', 'FR8011'].map((stationid, index) => ({stationid, info: {client: index === 2 ? 'OTHER' : 'CLIENT', location: `Location ${index + 1}`}, hardware: {type: 'CK48', screen: '32in'}, ui: {mode: 'UI'}, pricing: {touch: index !== 0}, profileCapabilities: {chargerentApp: !params.has('stale')}}));
+const legacyCheckout = params.has('legacyCheckout');
+const appStationIds = legacyCheckout ? ['US0112', 'US0113', 'FR0111'] : ['US8012', 'US8013', 'FR8011'];
+const stations = appStationIds.map((stationid, index) => ({stationid, info: {client: index === 2 ? 'OTHER' : 'CLIENT', location: `Location ${index + 1}`}, hardware: {type: legacyCheckout ? 'CK50' : 'CK48', screen: '32in'}, ui: {mode: 'UI'}, pricing: {touch: index !== 0}, profileCapabilities: {chargerentApp: !params.has('stale')}}));
+if (params.has('checkoutSamples')) {
+  stations[0].pricing = {checkoutMethods: ['qr']};
+  stations[1].pricing = {checkoutMethods: ['qr']};
+  stations[1].clientSettingsOverrides = {pricing: {checkoutMethods: ['card'], cardTerminal: 'stripe_m2'}};
+}
+if (params.has('mixedGenerations')) {
+  appStationIds.push('US0118');
+  stations.push({stationid: 'US0118', info: {client: 'CLIENT'}, hardware: {type: 'CK50', screen: '32in'}, ui: {mode: 'UI'}, pricing: {checkoutMethods: ['card']}, profileCapabilities: {chargerentApp: true}});
+}
 if (params.has('mixedBrands')) {stations[0].stationBrand = 'eventcharging'; stations[1].stationBrand = 'chargedrops';}
 stations.push({stationid: 'US8014', info: {client: params.get('types') === 'mixed' ? 'CLIENT' : 'LEGACY', location: 'Existing V2 screen'}, hardware: {type: 'CK48', screen: '32in'}, ui: {mode: 'UI'}, profileCapabilities: {chargerentApp: params.has('stale')}});
 stations.push({stationid: 'US8015', info: {client: params.get('types') === 'mixed' ? 'CLIENT' : 'LEGACY', location: 'Screenless'}, hardware: {type: 'CK48', screen: 'NO SCREEN'}});
 if (localAndroid) stations.splice(0,stations.length,{stationid:'LOCAL-KIOSK',info:{client:'CLIENT',location:'Android simulator'},hardware:{type:'CK48',screen:'32in'},ui:{mode:'UI'},pricing:{touch:true},profileCapabilities:{chargerentApp:true}});
-const capabilities = {scopedProfiles: 1, chargerentAppProfiles: 1, chargerentAppKioskPublishing: params.has('old') ? 0 : 1, receiptPages: 1, integratedKioskStationIds: localAndroid ? ['LOCAL-KIOSK'] : ['US8012', 'US8013', 'FR8011']};
+const capabilities = {scopedProfiles: 1, chargerentAppProfiles: 1, chargerentAppKioskPublishing: params.has('old') ? 0 : 1, receiptPages: 1, integratedKioskStationIds: localAndroid ? ['LOCAL-KIOSK'] : appStationIds};
 window.profileWrites = []; window.profileCommands = [];
 const request = async (name, data) => {
   if (name === 'uiProfile_list') {

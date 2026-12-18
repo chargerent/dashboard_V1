@@ -6,7 +6,7 @@ const {hasCommissionRule,rentalCommissionInput,addCommissionCohort,allocateCommi
 const {isShareableChargeDropsRental}=require('./chargeDropsLossCost.mjs');
 const {rentalRevenueBasis,centsToMoney,isCompanyManagedChargeDrops,shouldCreatePartnerPayout,REVENUE_BASIS_VERSION}=require('./chargeDropsRevenue');
 function createPartnerCommissionReports(deps) {
-const {db,functions,cents,normalizePayoutSchedule,shouldRunPayoutSchedule,getPayoutPeriod,getPayoutContactEmail,getPayoutContactName,isValidEmail,getPayoutAdminEmail,streamPayoutRentalsForPeriod}=deps;
+const {db,cents,normalizePayoutSchedule,shouldRunPayoutSchedule,getPayoutPeriod,getPayoutContactEmail,getPayoutContactName,isValidEmail,getPayoutAdminEmail,streamPayoutRentalsForPeriod}=deps;
 function getProfileMaps(users) {
   const byClientId = new Map();
   users.forEach((profile) => {

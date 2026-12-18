@@ -1,0 +1,17 @@
+# Client onboarding stakeholder notifications
+
+Completed onboarding steps notify the client account's assigned active partners and the administrator configured in `systemConfig/clientOnboardingNotifications`. This applies to ChargeDrops and standard Chargerent clients. Partners are resolved from the client regional assignment and authoritative kiosk access assignments; legacy kiosk assignments are the fallback. A venue's own ID and OCHARGELLC are not external partners.
+
+The server policy enables notifications, sets administrator recipients and effective time, and may specify notification co-assignments. The current CynVoe co-assignment includes Marko on all CynVoe clients. It changes notification routing only; it does not grant portal access or activate commission agreements.
+
+`users_notifyClientOnboardingProgress` observes actual profile transitions: account creation, completed profile, pending map publication, agreement signing/countersigning, verified payout readiness, installation schedule, installed kiosk and live location. Standard clients also support `clientOnboarding` milestone state and recorded overall completion. `loginInvites_notifyClientOnboardingInvite` observes confirmed login invitation audit records after recipient SMTP acceptance. It releases a preparation hold after that real invitation and announces the prepared steps. The invitation itself still goes through the existing private invitation flow.
+
+Prepared accounts with `notificationsDeferred: true` remain held in both direct handlers and event triggers. Events predating the policy's effective time are ignored. Activation does not replay historical completions. Routine profile edits do not announce completed stages again.
+
+Notifications include the client/location and completed stage. They contain no passwords, verification codes, agreement attachments or bank details. Client signature emails and George's signed agreement copies remain separate.
+
+Each client/event/key is claimed atomically in `chargeDropsPartnerNotifications`. Direct API handlers and Firestore triggers share the same event keys. Every intended recipient must be accepted by SMTP for status `sent`; partial rejection records `failed` and retries only recipients not previously accepted. Ambiguous delivery records `unknown` and is not automatically resent. An event racing an active sender stays retryable. Missing partner contacts remain auditable delivery failures. SMTP acceptance establishes sender acceptance, not final inbox receipt.
+
+Existing functions are updated from their individual live source archives, changing only the routing helpers (plus the map function's missing sender secret binding). Financial calculations, signed agreements and pending payout state are preserved. New event triggers use a minimal entry point with the exact function target. Verify each new Eventarc service grants `roles/run.invoker` to its event-trigger service account, with no public invoker grant. Verify both `buildConfig.entryPoint` and `serviceConfig.environmentVariables.FUNCTION_TARGET` for every deployed function. Do not deploy an unrelated dirty checkout.
+
+Validation: `functions/package.json` script `test:client-onboarding`; set `FIRESTORE_EMULATOR_HOST` to a loopback Firestore emulator to run its integration test. Tests mock SMTP and use test-only mail addresses. Never create fake onboarding completions or send trial emails to real clients.

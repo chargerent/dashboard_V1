@@ -13,7 +13,9 @@ function database() {
   const read = ref => ref.path ? snapshot(ref) : {docs: [...docs.keys()].filter(path => path.startsWith(ref.name + '/') && !path.slice(ref.name.length + 1).includes('/'))
       .filter(path => ref.filters.every(([key,operator,value]) => {
         const field = key.split('.').reduce((value, part) => value?.[part], docs.get(path));
-        return operator === '==' ? field === value : field <= value;
+        if (operator === '==') return field === value;
+        if (operator === '>=') return field >= value;
+        return field <= value;
       })).slice(0, ref.max || Infinity).map(path => snapshot({id:path.split('/')[1],path})), get empty() {return !this.docs.length;}};
   const db = {collection, batch() {const refs=[];return {delete:ref=>refs.push(ref),commit:async()=>refs.forEach(ref=>docs.delete(ref.path))};}, async runTransaction(fn) {
     const writes=[]; let writing=false;

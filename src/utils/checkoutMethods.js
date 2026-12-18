@@ -1,4 +1,5 @@
 import {CHECKOUT_METHODS, normalizeCheckoutMethods} from '../../functions/checkoutMethods.mjs';
+import {cardTerminalForStation} from '../../functions/cardTerminals.mjs';
 export {CHECKOUT_METHODS, normalizeCheckoutMethods, normalizePricingUids, pricingWithCheckoutMethods} from '../../functions/checkoutMethods.mjs';
 export const PHONE_REMINDER_HOURS = [2, 6, 24];
 
@@ -29,6 +30,41 @@ export function checkoutMethodsForStation(pricing = {}, hardware = {}) {
   if (pricing.phoneCheckout === true) return pricing.cardCheckout === false ? ['phone'] : ['card', 'phone'];
   return pricing.offline === true ? ['button'] : ['card'];
 }
+
+export function stripeCheckoutBadges({pricing, hardware, paymentTerminal, mobileCheckout, ctf7Checkout} = {}) {
+  pricing = pricing || {};
+  hardware = hardware || {};
+  const gateway = String(hardware.gateway || '').toUpperCase();
+  if (gateway && gateway !== 'STRIPE') return [];
+
+  const explicit = pricing.checkoutMethods !== undefined;
+  let methods;
+  try {
+    methods = checkoutMethodsForStation(pricing, hardware);
+  } catch {
+    return gateway === 'STRIPE' ? ['stripe'] : [];
+  }
+  const qr = explicit ? methods.includes('qr') : (
+    pricing.qrCheckout === true || mobileCheckout?.enabled === true ||
+    (ctf7Checkout?.enabled === true && ctf7Checkout.channel === 'web-qr')
+  );
+  const card = methods.includes('card') && (explicit || (pricing.cardCheckout !== false && hardware.scannerOnly !== true));
+  const badges = qr ? ['qr'] : [];
+  if (card) {
+    let terminal;
+    try {
+      terminal = cardTerminalForStation({pricing, hardware, paymentTerminal: paymentTerminal || {}});
+    } catch {
+      terminal = '';
+    }
+    if (terminal === 'stripe_m2' || terminal === 'bbpos_wisepad3') badges.push(terminal);
+    else if (gateway === 'STRIPE') badges.push('stripe');
+  } else if (!explicit && !qr && gateway === 'STRIPE') {
+    badges.push('stripe');
+  }
+  return badges;
+}
+
 export function checkoutPricingDisabled(pricing = {}, hardware = {}) {
   try {return checkoutMethodsForStation(pricing, hardware).every(method => ['button', 'barcode', 'rfid'].includes(method));}
   catch {return false;}

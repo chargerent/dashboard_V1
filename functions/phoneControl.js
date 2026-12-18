@@ -2370,9 +2370,9 @@ async function enrollDevice(data, dependencies) {
       dependencies.db.collection(ENROLLMENTS_COLLECTION).doc(enrollmentHash(normalizedCode)));
 }
 
-// Server-only entry point. The SMS setup service supplies its own verified,
-// device-bound grant; a caller can never select a grant through the HTTP API.
-async function enrollDeviceFromGrant(data, dependencies, enrollmentRef) {
+// Only trusted setup services supply a device-bound grant and an optional
+// transaction finalizer. The HTTP enrollment route cannot select either.
+async function enrollDeviceFromGrant(data, dependencies, enrollmentRef, prepareFinalizer) {
   const {db, admin, privateKeyPem} = dependencies;
 
   const publicKeyBase64 = String(data?.publicKey || "").trim();
@@ -2449,6 +2449,9 @@ async function enrollDeviceFromGrant(data, dependencies, enrollmentRef) {
     if (assignmentSnapshot?.data()?.pendingDeviceId) {
       throw new HttpsError("failed-precondition", `${enrolledStationId} has an assignment in progress.`);
     }
+    const finalize = prepareFinalizer ? await prepareFinalizer(transaction, {
+      deviceId, stationId: enrolledStationId, kiosk: setupKioskSnapshot?.data(),
+    }) : null;
     if (isResume) {
       if (!deviceSnapshot.exists ||
           String(deviceSnapshot.data()?.stationId || "").trim().toUpperCase() !==
@@ -2465,6 +2468,7 @@ async function enrollDeviceFromGrant(data, dependencies, enrollmentRef) {
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         }, {merge: true});
       }
+      if (finalize) finalize();
       return;
     }
     if (deviceSnapshot.exists && normalizeDeviceKind(
@@ -2520,6 +2524,7 @@ async function enrollDeviceFromGrant(data, dependencies, enrollmentRef) {
       usedAt: admin.firestore.FieldValue.serverTimestamp(),
       deviceId,
     }, {merge: true});
+    if (finalize) finalize();
   });
 
   return {

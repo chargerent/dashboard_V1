@@ -41,11 +41,41 @@ const STEPS = [
 ];
 const LAYOUTS = [
   { id: 'full', label: 'Full page', description: 'One uninterrupted media area.', icon: RectangleGroupIcon, zones: [{ id: 'main', label: 'Full-page media', x: 0, y: 0, width: 1, height: 1 }] },
-  { id: 'stack', label: 'Top + instructions', description: '80% media above a 20% instruction area.', icon: RectangleGroupIcon, zones: [
-    { id: 'top', label: 'Top media · 1080 × 1536', x: 0, y: 0, width: 1, height: 0.8 },
-    { id: 'bottom', label: 'Instructions · 1080 × 384', x: 0, y: 0.8, width: 1, height: 0.2 },
+  { id: 'stack', label: 'Top + instructions', description: 'Two sections with an adjustable divider.', icon: RectangleGroupIcon, zones: [
+    { id: 'top', label: 'Top artwork', x: 0, y: 0, width: 1, height: 0.8 },
+    { id: 'bottom', label: 'Instructions', x: 0, y: 0.8, width: 1, height: 0.2 },
   ] },
 ];
+
+function SplitHeightControl({ screenHeight, topHeight, onChange }) {
+  const [entry, setEntry] = useState(null);
+  const min = Math.ceil(screenHeight * .05);
+  const max = screenHeight - min;
+
+  return (
+    <fieldset className="cmw-split-height">
+      <legend>Split height</legend>
+      <label className="cmw-field">
+        <span>Top height (px)</span>
+        <input type="number" min={min} max={max} step={1} value={entry ?? topHeight}
+          onChange={event => {
+            setEntry(event.target.value);
+            const value = event.target.valueAsNumber;
+            if (Number.isInteger(value) && value >= min && value <= max) onChange(value);
+          }}
+          onBlur={() => setEntry(null)}
+          onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}
+        />
+      </label>
+      <input type="range" aria-label="Adjust campaign split height" min={min} max={max} step={1}
+        value={topHeight} onChange={event => { setEntry(null); onChange(event.target.valueAsNumber); }} />
+      <div className="cmw-split-height-details">
+        <span>Top {topHeight.toLocaleString()} px</span>
+        <span>Bottom {(screenHeight - topHeight).toLocaleString()} px</span>
+      </div>
+    </fieldset>
+  );
+}
 
 function campaignFingerprint(value, zones) {
   return JSON.stringify({name:value.name,layout:value.layout,mediaType:value.mediaType,checkoutEnabled:value.checkoutEnabled,stationIds:value.stationIds,zoneMedia:value.zoneMedia,bottomMode:value.bottomMode,sceneDurations:value.sceneDurations,geometry:zones.map(({id,type,x,y,width,height})=>({id,type:type||'playlist',x,y,width,height}))});
@@ -212,6 +242,20 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
   const fileInput = useRef(null);
   const uploadZone = useRef('main');
   const layout = useMemo(() => layoutOverride || LAYOUTS.find((item) => item.id === layoutId) || LAYOUTS[0], [layoutId, layoutOverride]);
+  const screenHeight = baseDraft.orientation === 'landscape' ? 1080 : 1920;
+  const splitTopZone = layoutId === 'stack' && layout.zones.length === 2 && layout.zones.some(zone => zone.id === 'bottom')
+    ? layout.zones.find(zone => zone.id === 'top')
+    : null;
+  const setSplitHeight = pixels => {
+    if (pixels === Math.round(splitTopZone.height * screenHeight)) return;
+    const divider = pixels / screenHeight;
+    setLayoutOverride({
+      ...layout,
+      zones: layout.zones.map(zone => zone.id === 'top'
+        ? {...zone, height: divider}
+        : {...zone, y: divider, height: (screenHeight - pixels) / screenHeight}),
+    });
+  };
   const fingerprint = campaignFingerprint({name:campaignName,layout:layoutId,mediaType,checkoutEnabled,stationIds:selectedKiosks,zoneMedia,bottomMode,sceneDurations},layout.zones);
   const dirty = fingerprint !== savedFingerprint;
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
@@ -251,7 +295,7 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
     setPublished(null);
     setDeliveryByStation({});
     setDeliveryError('');
-  }, [campaignName, layoutId, checkoutEnabled, mediaType, zoneMedia, selectedKiosks,bottomMode,sceneDurations]);
+  }, [campaignName, layout, checkoutEnabled, mediaType, zoneMedia, selectedKiosks,bottomMode,sceneDurations]);
 
   useEffect(() => {
     if (!published?.id) return undefined;
@@ -423,7 +467,12 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
             type="button"
             key={id}
             className={layoutId === id ? 'is-selected' : ''}
-            onClick={() => {setLayoutId(id); setLayoutOverride(null); setZoneMedia({});}}
+            onClick={() => {
+              if (id === layoutId) return;
+              setLayoutId(id);
+              setLayoutOverride(null);
+              setZoneMedia({});
+            }}
           >
             <span className={`cmw-layout-mini ${id}`}>{Array.from({ length: LAYOUTS.find((item) => item.id === id).zones.length }, (_, index) => <i key={index} />)}</span>
             <span><strong>{label}</strong><small>{description}</small></span>
@@ -431,7 +480,8 @@ export default function MediaCampaignWizard({ clientId, initialCampaign = null, 
           </button>
         ))}
       </div>
-      {layoutId==='stack'&&layout.zones.length===2&&<label className="block text-sm font-semibold">Top section height · {Math.round(layout.zones[0].height*100)}%<input aria-label="Top section height percent" type="range" min={20} max={80} step={1} value={Math.round(layout.zones[0].height*100)} onChange={e=>{const height=Number(e.target.value)/100;setLayoutOverride({...layout,zones:layout.zones.map(z=>z.id==='top'?{...z,height}:{...z,y:height,height:1-height})});}}/><span className="block text-xs text-slate-500">YYZ artwork uses 60% top and 40% bottom.</span></label>}
+      {splitTopZone && <SplitHeightControl screenHeight={screenHeight}
+        topHeight={Math.round(splitTopZone.height * screenHeight)} onChange={setSplitHeight} />}
     </div>,
     <div className="cmw-step-body" key="type">
       <span className="cmw-kicker">STEP 3 OF 5</span>

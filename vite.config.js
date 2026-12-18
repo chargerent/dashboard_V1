@@ -5,7 +5,7 @@ import { VitePWA } from 'vite-plugin-pwa'
 import { resolve, dirname } from 'path'
 import { fileURLToPath } from 'url'
 
-export default defineConfig(({ command }) => ({
+export default defineConfig(({ command, mode }) => ({
   // Public base path (your dashboard lives under /portal/)
   base: '/portal/',
 
@@ -89,7 +89,13 @@ export default defineConfig(({ command }) => ({
     watch: {
       ignored: ['**/dist/**', '**/.codex-tmp/**', '**/tmp/**'],
     },
-    proxy: {
+    proxy: mode === 'yyz-enrollment' ? {
+      '/portal/__yyz': {
+        target: 'http://127.0.0.1:8765',
+        changeOrigin: true,
+        rewrite: requestPath => requestPath.replace(/^\/portal\/__yyz/, '/api'),
+      },
+    } : {
       '/__functions': {
         target: 'https://us-central1-node-red-alerts.cloudfunctions.net',
         changeOrigin: true,

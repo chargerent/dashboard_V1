@@ -148,7 +148,7 @@ test("prepares an immutable agreement from the ChargeRent template", async () =>
 
   assert.equal(result.agreement.status, "awaiting_signature");
   assert.match(result.agreement.title, /ChargeRent Revenue Share/);
-  assert.equal(result.agreement.version, "V.12.17.2026-LOSS18");
+  assert.equal(result.agreement.version, "V.12.18.2026-LOSS18-A6");
   assert.match(result.agreement.agreementUrl, /^https:\/\/storage\.example\//);
   assert.equal(bucket.files.size, 1);
   const source = [...bucket.files.values()][0];

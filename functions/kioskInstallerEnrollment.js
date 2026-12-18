@@ -3,16 +3,16 @@
 // An approved SMS session may prepare ONE station for the key that requested it.
 const crypto = require('node:crypto');
 const {HttpsError} = require('firebase-functions/v2/https');
-const {normalizeAppSetup, assertAppSetupMatchesKiosk} = require('./kioskAppSetup');
+const {normalizeAppSetup, assertAppSetupMatchesKiosk, moduleMatches} = require('./kioskAppSetup');
 const {deviceIdFromPublicKey, enrollDeviceFromGrant, assignDevice} = require('./phoneControl');
 const {localHardware, localTopology, OWNER} = require('./localStationBackend');
 const directory = require('./config/kioskSetupInstallers.json');
 const {normalizeSetupPricing} = require('./kioskSetupPricing');
+const {createProfileEnrollment} = require('./kioskProfileEnrollment');
 const fail = (code, message) => {throw new HttpsError(code, message);};
 const hash = value => crypto.createHash('sha256').update(String(value)).digest('hex');
 const text = (value, max = 160) => String(value || '').trim().slice(0, max);
 const equal = (a, b) => {const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y);};
-const moduleMatches = (a, b) => a === b || `1000${a}` === b || a === b.replace(/^1000/, '');
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object' ?
   Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
 // Configuration changes invalidate a review; live inventory/online updates do not.
@@ -159,13 +159,14 @@ function existingStationAppSetup(original, setup, provisionId) {
 function createInstallerEnrollment({db, admin, privateKeyPem, getStripeClient, verify, now = Date.now,
   installers = directory.contacts, createStationBase = () => ({})}) {
   const sessions = db.collection('kioskSetupSessions');
+  const profileEnrollment = createProfileEnrollment({db, admin, privateKeyPem, now, createStationBase});
   const token = (id, deviceId) => crypto.createHmac('sha256', privateKeyPem).update(`kiosk-setup-v1:${id}:${deviceId}`).digest('base64url');
   const put = (ref, values) => db.runTransaction(async tx => {tx.set(ref, values, {merge: true});});
   async function installer(id) {
     const contact = installers.find(item => item.id === id);
     if (!contact) fail('permission-denied', 'Select an approved installer.');
     const profile = (await db.collection('users').doc(contact.uid).get()).data();
-    if (!profile || profile.role !== 'admin' || profile.active === false || profile.disabled === true) fail('permission-denied', 'This installer is not active.');
+    if (!profile || profile.role !== (contact.requiredRole || 'admin') || profile.active === false || profile.disabled === true) fail('permission-denied', 'This installer is not active.');
     return {...contact, profile};
   }
   async function session(data, identity) {
@@ -179,7 +180,7 @@ function createInstallerEnrollment({db, admin, privateKeyPem, getStripeClient, v
   }
   async function requestCode(data, identity, req) {
     const contact = await installer(data.installerId);
-    if (!/^\+[1-9]\d{7,14}$/.test(contact.phoneE164 || '')) fail('failed-precondition', 'This installer does not have an enrollment phone yet. Choose George or Arthur.');
+    if (!/^\+[1-9]\d{7,14}$/.test(contact.phoneE164 || '')) fail('failed-precondition', 'This installer does not have an enrollment phone yet. Choose another approved installer.');
     const id = text(data.challengeId, 80);
     if (!/^[A-Za-z0-9_-]{20,80}$/.test(id)) fail('invalid-argument', 'Start a new verification request.');
     const ref = sessions.doc(id), at = now();
@@ -289,6 +290,50 @@ function createInstallerEnrollment({db, admin, privateKeyPem, getStripeClient, v
       boardCount: h.boardCount || (total ? Math.ceil(total / slotsPerBoard) : 1), slotsPerBoard,
       serialPort: h.serialPort || (vendor === 'lita' ? '/dev/ttyS1' : '/dev/ttySMT7'),
       moduleId: text(k.modules?.[0]?.id || k.modules?.[0]?.moduleid || k.modules?.[0]?.moduleId, 100)}};
+  }
+  async function controllerConnection(s, identity) {
+    const {stationId, provisionId, setup} = s.value;
+    if (stationId !== 'CA8007' || !/^id-\d+$/.test(provisionId || '') ||
+        setup?.paymentTerminal !== 'none' || setup?.hardwareVendor !== 'besiter') {
+      fail('failed-precondition', 'Automatic controller settings are unavailable for this setup.');
+    }
+    return db.runTransaction(async tx => {
+      const read = (collection, id) => tx.get(db.collection(collection).doc(id)).then(snapshot => snapshot.data());
+      const [grant, device, assignment, station, currentSession] = await Promise.all([
+        read('kioskSetupControllerGrants', stationId), read('phoneDevices', identity.deviceId),
+        read('phoneKioskAssignments', stationId), read('kiosks', provisionId), tx.get(s.ref).then(snapshot => snapshot.data()),
+      ]);
+      const inventory = device?.inventory;
+      const key = inventory?.commandEncryptionPublicKey;
+      const terminal = inventory?.stripeTerminal || inventory?.m2Terminal;
+      if (currentSession?.state !== 'verified' || currentSession.expiresAt <= now() ||
+          currentSession.stationId !== stationId || currentSession.provisionId !== provisionId ||
+          currentSession.setup?.paymentTerminal !== 'none' || currentSession.publicKey !== identity.publicKey ||
+          device?.enrollmentState !== 'enrolled' || device.deviceKind !== 'integrated_kiosk' ||
+          device.enrollmentId !== (currentSession.enrollmentId || s.ref.id) ||
+          device.stationId !== stationId || device.publicKey !== identity.publicKey ||
+          device.disabled === true || device.enabled === false || device.pendingAssignment ||
+          device.terminal?.enabled === true || device.terminal?.installationId ||
+          inventory?.agentStationId !== stationId || terminal?.configured !== false ||
+          inventory?.media?.checkoutBusy === true ||
+          assignment?.deviceId !== identity.deviceId || assignment.stationId !== stationId || assignment.pendingDeviceId) {
+        fail('failed-precondition', 'Complete no-terminal registration for this screen first.');
+      }
+      if (!grant || grant.revokedAt || grant.deviceId !== identity.deviceId || grant.stationId !== stationId ||
+          grant.provisionId !== provisionId || !Number.isSafeInteger(grant.expiresAt) || grant.expiresAt <= now() ||
+          typeof key !== 'string' || grant.commandKeyHash !== hash(key) ||
+          station?.stationid !== stationId || station.info?.country !== 'CA' || station.hardware?.type !== 'CK48' ||
+          station.active === false || station.enabled === false ||
+          grant.brokerUri !== 'ssl://mqtt.chargerent.ca:8883' || grant.boardCount !== 12 ||
+          !/^\d{15}$/.test(grant.moduleId || '') || !station.modules?.some(module =>
+            String(module.id || module.moduleid) === grant.moduleId && module.slots?.length === 48) ||
+          grant.encryptedCredentials?.algorithm !== 'RSA-OAEP-256-MGF1-SHA1' ||
+          !/^[A-Za-z0-9+/]{512}$/.test(grant.encryptedCredentials?.ciphertext || '')) {
+        fail('failed-precondition', 'Automatic controller settings are unavailable for this screen.');
+      }
+      return {stationId, deviceId: identity.deviceId, moduleId: grant.moduleId, boardCount: 12,
+        brokerUri: grant.brokerUri, expiresAt: grant.expiresAt, encryptedCredentials: grant.encryptedCredentials};
+    });
   }
   async function saveStation(data, s, identity) {
     const setup = normalizeAppSetup(data.setup);
@@ -447,11 +492,14 @@ function createInstallerEnrollment({db, admin, privateKeyPem, getStripeClient, v
     }
     if (data.action === 'requestCode') return requestCode(data, identity, req);
     if (data.action === 'verifyCode') return verifyCode(data, identity);
+    if (['profileCheckCode', 'profileOptions', 'profileSelect', 'profileFinish'].includes(data.action))
+      return profileEnrollment.kiosk(data, identity, req);
     const s = await session(data, identity);
     if (data.action === 'options') return options(s, identity);
     if (data.action === 'stationDetails') return stationDetails(data, identity);
     if (data.action === 'saveStation') return saveStation(data, s, identity);
     if (!s.value.stationId) fail('failed-precondition', 'Select and review the station first.');
+    if (data.action === 'controllerConnection') return controllerConnection(s, identity);
     if (data.action === 'enroll') return enrollDeviceFromGrant({publicKey: identity.publicKey, inventory: data.inventory},
         {db, admin, privateKeyPem}, db.collection('kioskSetupGrants').doc(s.ref.id));
     if (data.action === 'configure') {

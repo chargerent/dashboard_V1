@@ -41,19 +41,21 @@ export const FormToggle = ({ label, name, checked, section, onDataChange, disabl
     </div>
 );
 
-export const FormMultiSwitch = ({ label, name, options, value, section, onDataChange, isInvalid = false }) => (
+export const FormMultiSwitch = ({ label, name, options, value, section, onDataChange, isInvalid = false, disabled = false, disabledOptions = [], optionLabels = {} }) => (
     <div>
         <label className="block text-sm font-medium text-gray-700 mb-1">{label}</label>
-        <div className={`flex flex-wrap gap-2 ${isInvalid ? 'p-1 border border-red-500 rounded-md' : ''}`}>
+        <div role="group" aria-label={label} className={`flex flex-wrap gap-2 ${isInvalid ? 'p-1 border border-red-500 rounded-md' : ''}`}>
             {options.map((option) => (
                 <button
                     key={option}
                     type="button"
+                    disabled={disabled || disabledOptions.includes(option)}
+                    aria-pressed={value === option}
                     onClick={() => onDataChange(section, name, option)}
-                    className={`px-4 py-2 border border-gray-300 text-sm font-medium rounded-md shadow-sm
+                    className={`px-4 py-2 border border-gray-300 text-sm font-medium rounded-md shadow-sm disabled:opacity-60
                         ${value === option ? 'bg-blue-600 text-white z-10' : 'bg-white text-gray-700 hover:bg-gray-50'}`}
                 >
-                    {option}
+                    {optionLabels[option] ?? option}
                 </button>
             ))}
         </div>

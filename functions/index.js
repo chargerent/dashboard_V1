@@ -12912,6 +12912,7 @@ exports.admin_getChargeDropsPlace = functions.runWith({
 });
 
 exports.admin_syncChargeDropsVenue = functions.runWith({
+  secrets: [GMAIL_APP_PASSWORD],
   serviceAccount: CHARGEDROPS_ONBOARDING_SERVICE_ACCOUNT,
 }).https.onCall(async (data, context) => {
   const authState = await assertAdminFromContext(context);
@@ -13670,6 +13671,23 @@ exports.kioskSetup_action = handleHttpFunction(async (data, req) => {
 
 exports.kioskSetup_pruneExpired = onSchedule({schedule: "every 60 minutes", timeZone: "UTC", region: "us-central1"},
     async () => { await pruneInstallerSetup({db}); });
+
+exports.kioskProfileEnrollment_manage = functions.runWith({secrets: [PHONE_CONTROL_SIGNING_PRIVATE_KEY]})
+    .https.onCall(async (data, context) => {
+      const actor = await assertAdminFromContext(context);
+      const {createProfileEnrollment} = require('./kioskProfileEnrollment');
+      return createProfileEnrollment({
+        db, admin, privateKeyPem: PHONE_CONTROL_SIGNING_PRIVATE_KEY.value(),
+        async verifyCampaign(id) {
+          const authorization = context.rawRequest.get('Authorization');
+          const response = await fetch('https://chargerentstations.com/media-kiosk/api/campaigns/' + id, {
+            headers: {'x-media-authorization': authorization || ''}, signal: AbortSignal.timeout(10000),
+          });
+          if (!response.ok) throw new functions.https.HttpsError('failed-precondition', 'The published campaign could not be verified.');
+          return (await response.json()).campaign;
+        },
+      }).manage(data, actor);
+    });
 
 exports.phoneControl_createEnrollment = functions.runWith({
   secrets: [PHONE_CONTROL_SIGNING_PRIVATE_KEY],
@@ -15097,3 +15115,6 @@ exports.v1Provisioning_httpRetry = handleHttpFunction(async (data, req) => {
   const auth = await assertAdmin(req, data);
   return v1ProvisioningService.retry(data, auth.uid);
 }, null, {noStore: true});
+
+// Status-only onboarding updates for all clients and their assigned partners.
+Object.assign(exports, require("./clientOnboardingNotificationTriggers"));

@@ -231,6 +231,36 @@
 .cmw-checkout-toggle:has(input:focus-visible) {
   box-shadow: 0 0 0 4px #eee8ff;
 }
+.cmw-split-height {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 14px;
+  min-width: 0;
+  border: 1px solid #dce6e2;
+  border-radius: 12px;
+}
+.cmw-split-height legend {
+  padding: 0 6px;
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+.cmw-split-height .cmw-field {
+  max-width: 160px;
+  margin: 0;
+}
+.cmw-split-height input[type="range"] {
+  width: 100%;
+  accent-color: #16654e;
+}
+.cmw-split-height-details {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: #415c52;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
 .cmw-layout-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

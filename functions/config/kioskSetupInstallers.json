@@ -13,6 +13,13 @@
       "id": "arthur",
       "uid": "6QnAkepBF9dCm12FsJSSI3XCUAM2",
       "phoneE164": "+13109939671"
+    },
+    {
+      "id": "wade",
+      "accountName": "Wade",
+      "uid": "pJb85a6E9abAHreluabMAgwwazA3",
+      "phoneE164": "+17277105529",
+      "requiredRole": "partner"
     }
   ]
 }

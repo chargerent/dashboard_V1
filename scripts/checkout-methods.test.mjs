@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {CHECKOUT_METHODS, normalizeCheckoutMethods, normalizePhoneReminders, normalizePricingUids, checkoutPricingDisabled, toggleCheckoutMethod, checkoutMethodsForStation, checkoutMethodsDraftKey, readCheckoutMethodsDraft, saveCheckoutMethodsDraft} from '../src/utils/checkoutMethods.js';
+import {CHECKOUT_METHODS, normalizeCheckoutMethods, normalizePhoneReminders, normalizePricingUids, checkoutPricingDisabled, toggleCheckoutMethod, checkoutMethodsForStation, checkoutMethodsDraftKey, readCheckoutMethodsDraft, saveCheckoutMethodsDraft, stripeCheckoutBadges} from '../src/utils/checkoutMethods.js';
 import {normalizeCheckoutPricing, pricingWithCheckoutMethods} from '../functions/checkoutMethods.mjs';
 import {CARD_TERMINALS, cardTerminalForStation, hardwareForCardTerminal} from '../functions/cardTerminals.mjs';
 
@@ -31,6 +31,37 @@ test('saved checkout selections project consistent station flags and never keep 
   }
   assert.throws(() => normalizeCheckoutPricing({checkoutMethods: ['button', 'phone']}));
   assert.throws(() => normalizeCheckoutPricing({text: 'EVENT - COMP', checkoutMethods: ['card', 'barcode']}), /Event Comp/);
+});
+
+test('Stripe badges distinguish explicit QR, M2 and BBPOS selections', () => {
+  const hardware = {gateway: 'STRIPE'};
+  assert.deepEqual(stripeCheckoutBadges({hardware, pricing: {checkoutMethods: ['qr'], cardTerminal: 'stripe_m2'}}), ['qr']);
+  assert.deepEqual(stripeCheckoutBadges({pricing: {checkoutMethods: ['qr']}}), ['qr']);
+  assert.deepEqual(stripeCheckoutBadges({
+    hardware, pricing: {checkoutMethods: ['card'], cardTerminal: 'stripe_m2', webapp: true},
+    mobileCheckout: {enabled: true}, ctf7Checkout: {enabled: true, channel: 'web-qr'},
+  }), ['stripe_m2']);
+  assert.deepEqual(stripeCheckoutBadges({
+    hardware, pricing: {checkoutMethods: ['card']}, paymentTerminal: {readerType: 'bbpos_wisepad3'},
+  }), ['bbpos_wisepad3']);
+  assert.deepEqual(stripeCheckoutBadges({
+    hardware, pricing: {checkoutMethods: ['card', 'qr'], cardTerminal: 'stripe_m2'},
+  }), ['qr', 'stripe_m2']);
+  for (const methods of [['button'], ['barcode'], ['rfid'], ['phone']]) {
+    assert.deepEqual(stripeCheckoutBadges({hardware, pricing: {checkoutMethods: methods, cardTerminal: 'stripe_m2'}}), []);
+  }
+});
+
+test('Stripe badges keep legacy reader and QR evidence without treating a gateway or webapp flag as QR', () => {
+  const hardware = {gateway: 'STRIPE'};
+  assert.deepEqual(stripeCheckoutBadges({hardware, pricing: {webapp: true}}), ['stripe']);
+  assert.deepEqual(stripeCheckoutBadges({hardware: {...hardware, cardTerminal: 'stripe_m2'}}), ['stripe_m2']);
+  assert.deepEqual(stripeCheckoutBadges({pricing: {qrCheckout: true}}), ['qr']);
+  assert.deepEqual(stripeCheckoutBadges({mobileCheckout: {enabled: true}}), ['qr']);
+  assert.deepEqual(stripeCheckoutBadges({ctf7Checkout: {enabled: true, channel: 'web-qr'}}), ['qr']);
+  assert.deepEqual(stripeCheckoutBadges({hardware, pricing: {checkoutMethods: null}}), ['stripe']);
+  assert.deepEqual(stripeCheckoutBadges({hardware, pricing: {cardTerminal: 'unknown'}}), ['stripe']);
+  assert.deepEqual(stripeCheckoutBadges({hardware: {gateway: 'PAYTERP68'}, pricing: {checkoutMethods: ['card']}}), []);
 });
 
 test('all thirty-two allowed selections are canonical and invalid or mixed Button choices fail', () => {

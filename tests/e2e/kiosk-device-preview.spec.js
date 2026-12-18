@@ -33,9 +33,12 @@ const open = page => page.goto('/portal/tests/fixtures/kiosk-device-preview.html
 test('device-aware cards retain actual phone status, unknown fallback and no-device behavior @desktop', async ({page}) => {
   await service(page); await open(page);
   for (const station of ['US8010', 'US8011', 'US8012', 'US8008']) {
-    const link = page.getByTestId(station).locator('[data-kiosk-device-link]');
+    const card = page.getByTestId(station);
+    const link = card.locator('[data-kiosk-device-link]');
     await expect(link).toHaveAttribute('data-device-kind', 'integrated_kiosk');
-    await expect(link).toHaveText('Kiosk controller');
+    await expect(link).toHaveText('Local managed');
+    await expect(card.locator('[data-checkout-badge="stripe_m2"]')).toHaveText('M2');
+    await expect(card.locator('[data-checkout-badge="qr"]')).toHaveCount(0);
     await expect(link).not.toHaveAttribute('data-phone-power-state');
     await expect(link).not.toContainText('50%');
   }
@@ -50,8 +53,13 @@ test('device-aware cards retain actual phone status, unknown fallback and no-dev
     await expect(link).toHaveText('Managed device');
     await expect(link).not.toHaveAttribute('data-phone-power-state');
   }
-  await expect(page.getByTestId('US8009').locator('[data-kiosk-device-link]')).toHaveCount(0);
-  await page.getByTestId('US8010').getByRole('button', {name: /Kiosk controller/}).click();
+  const localWithoutDevice = page.getByTestId('US8009');
+  await expect(localWithoutDevice.locator('[data-kiosk-device-link]')).toHaveCount(0);
+  await expect(localWithoutDevice.getByText('Local managed', {exact: true})).toBeVisible();
+  const remote = page.getByTestId('CD0001');
+  await expect(remote.getByText('Remote managed', {exact: true})).toBeVisible();
+  await expect(remote.getByRole('img', {name: 'QR checkout'})).toBeVisible();
+  await page.getByTestId('US8010').getByRole('button', {name: /Local managed/}).click();
   await expect(page.getByLabel('Device navigation')).toHaveText('US8010:integrated_kiosk');
   await page.getByTestId('CA0007').getByRole('button', {name: /Phone charging/}).click();
   await expect(page.getByLabel('Device navigation')).toHaveText('CA0007:managed_phone');

@@ -10,11 +10,17 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {previewFingerprint} from './profile-parity-fingerprint.mjs';
 const [snapshot,destination]=process.argv.slice(2).map(x=>path.resolve(x));
-const tag='shared-model-preview-parity-20261216';
+const tag='preview-parity-20261216-r1';
 const evidence=path.dirname(destination);
-const checked=spawnSync(process.execPath,['scripts/verify-model-preview-parity.mjs',evidence],{encoding:'utf8'});
+const checked=spawnSync(process.execPath,['scripts/compare-profile-parity.mjs',evidence],{encoding:'utf8'});
 assert.equal(checked.status,0,checked.stdout+checked.stderr);
-if(process.argv.includes('--check')){console.log(checked.stdout.trim());process.exit(0);}
+const comparison=JSON.parse(await readFile(path.join(evidence,'comparison.json'),'utf8'));
+const signed=JSON.parse(await readFile(path.join(evidence,'build-info.json'),'utf8'));
+assert.equal(comparison.browserSourceFingerprint,await previewFingerprint(process.cwd()),'Preview source changed after local comparison.');
+assert.equal(comparison.nativeSourceFingerprint,signed.rendererSourceFingerprint,'The signed app differs from the tested app.');
+assert.equal(comparison.renderingContract,signed.renderingContract);
+assert.equal(comparison.cards,69);assert(comparison.fields>=278);
+if(process.argv.includes('--check')){console.log('Dashboard release gate passed: exact FR8015 fixture, all 69 cards, matching signed app and tested preview source.');process.exit(0);}
 
 const base=JSON.parse(await readFile(path.join(snapshot,'manifest.json'),'utf8'));
 const sha=x=>createHash('sha256').update(x).digest('hex');
@@ -23,7 +29,7 @@ const single=prefix=>{const found=names.filter(x=>x.startsWith(prefix));assert.e
 const oldPage=single('UiProfilesPage-'),app=single('App-'),vendor=single('react-vendor-');
 for(const [name,hash] of Object.entries(base.files))assert.equal(sha(await readFile(path.join(snapshot,name))),hash,name);
 const appCode=await readFile(path.join(snapshot,'assets',app),'utf8');
-assert(appCode.includes('window.__FIREBASE__={app:'));assert(appCode.includes('"1.120"'));
+assert(appCode.includes('window.__FIREBASE__={app:'));assert(appCode.includes('"1.119"'));
 const vendorCode=await readFile(path.join(snapshot,'assets',vendor),'utf8');assert(vendorCode.includes('vu as a'));assert(vendorCode.includes('u as r'));assert(vendorCode.includes('_n as j'));
 const shims={
  '\0parity-react':`import {r} from '/portal/assets/${vendor}'; export default r; export const {useState,useEffect,useLayoutEffect,useCallback,useMemo,useRef,useContext,createContext,forwardRef,createElement,useId,Fragment,Suspense,lazy,memo,useReducer,useImperativeHandle,useSyncExternalStore,startTransition,useTransition}=r;`,
@@ -55,11 +61,11 @@ const target=path.join(destination,'portal');assert.notEqual(destination,path.pa
 for(const name of names){
  if(name===oldPage)continue;
  let code=await readFile(path.join(snapshot,'assets',name),'utf8');
- if(name===app){assert.equal(code.split('"1.120"').length,2);code=code.replace('"1.120"','"1.121"');}
+ if(name===app){assert.equal(code.split('"1.119"').length,2);code=code.replace('"1.119"','"1.120"');}
  await writeFile(path.join(target,'assets',mapping[name]),rewrite(code));
 }
 for(const name of await readdir(path.join(destination,'compiled/assets'))){const bytes=await readFile(path.join(destination,'compiled/assets',name));await writeFile(path.join(target,'assets',name),name.endsWith('.js')?rewrite(bytes.toString()):bytes);}
 const nextIndex=rewrite(await readFile(path.join(snapshot,'index.html'),'utf8'));await writeFile(path.join(target,'index.html'),nextIndex);
 const files={};for(const name of await readdir(path.join(target,'assets')))files['assets/'+name]=sha(await readFile(path.join(target,'assets',name)));files['index.html']=sha(nextIndex);
-await writeFile(path.join(destination,'portal-manifest.json'),JSON.stringify({version:'1.121',browserSourceFingerprint:await previewFingerprint(process.cwd()),tag,page:mapping[oldPage],expectedIndex:base.files['index.html'],oldPage,oldPageHash:base.files['assets/'+oldPage],files,liveDependencies:Object.keys(base.files).filter(n=>!n.endsWith('.js')&&n!=='index.html').map(n=>n.replace('assets/','')),mapping},null,2));
-console.log(JSON.stringify({files:Object.keys(files).length,page:mapping[oldPage],version:'1.121'}));
+await writeFile(path.join(destination,'portal-manifest.json'),JSON.stringify({version:'1.120',browserSourceFingerprint:await previewFingerprint(process.cwd()),tag,page:mapping[oldPage],expectedIndex:base.files['index.html'],oldPage,oldPageHash:base.files['assets/'+oldPage],files,liveDependencies:Object.keys(base.files).filter(n=>!n.endsWith('.js')&&n!=='index.html').map(n=>n.replace('assets/','')),mapping},null,2));
+console.log(JSON.stringify({files:Object.keys(files).length,page:mapping[oldPage],version:'1.120'}));

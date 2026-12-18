@@ -4,6 +4,29 @@ const pricingTab = async page => page.getByRole('navigation', {name: 'Station se
 const cards = page => page.getByRole('group', {name: 'Checkout options', exact: true});
 const open = async page => {const errors = []; page.on('pageerror', error => errors.push(error.message)); await page.goto(fixture); await pricingTab(page); return errors;};
 
+test('a saved station Pricing override updates the read-only App summary @desktop', async ({page}) => {
+  await page.goto(fixture + '&checkoutPreview=1&section=chargerentApp');
+  const methods = page.getByRole('region', {name: 'V2 checkout methods'});
+  await expect(methods.getByRole('row', {name: 'US8012 Stripe M2'})).toBeVisible();
+  await expect(methods.getByRole('row', {name: 'US8013 QR code'})).toBeVisible();
+  await methods.getByRole('button', {name: 'Open Station settings'}).click();
+  await pricingTab(page);
+  await cards(page).getByRole('checkbox', {name: 'QR code', exact: true}).check();
+  await page.getByRole('button', {name: 'Save Pricing', exact: true}).click();
+  await expect.poll(() => page.evaluate(() => window.stationWrites.length)).toBe(1);
+  await page.getByRole('button', {name: 'Location and pricing for US8012'}).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', {name: 'Pricing override', exact: true}).click();
+  await dialog.getByRole('checkbox', {name: 'Credit card', exact: true}).uncheck();
+  await dialog.getByRole('button', {name: 'Save station pricing override'}).click();
+  await expect(page.getByText('US8012: Pricing override saved.', {exact: true})).toBeVisible();
+  await dialog.getByRole('button', {name: 'Close', exact: true}).click();
+  await page.getByRole('navigation', {name: 'Profile device sections'}).getByRole('button', {name: 'Chargerent app', exact: true}).click();
+  await expect(methods.getByRole('row', {name: 'US8012 QR code'})).toBeVisible();
+  await expect(methods.getByRole('checkbox')).toHaveCount(0);
+  expect(await page.evaluate(() => window.stationWrites.map(item => item.name))).toEqual(['kiosk_saveClientSettings', 'kiosk_saveStationPricing']);
+});
+
 test('client Info retains address defaults and each kiosk can override or restore the latest address @desktop', async ({page}) => {
   const errors = await open(page);
   const infoTab = async () => page.getByRole('navigation', {name: 'Station settings sections'}).getByRole('button', {name: 'Info', exact: true}).click();

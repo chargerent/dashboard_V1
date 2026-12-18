@@ -1,5 +1,6 @@
 import {test, expect} from '@playwright/test';
 const fixture = '/portal/tests/fixtures/app-profile-publishing.html';
+const legacyCheckoutFixture = fixture + '?legacyCheckout=1';
 
 test('10% panel height saves and publishes the exact value @desktop', async ({page}) => {
   await page.goto(fixture);
@@ -108,8 +109,34 @@ test('fresh assignment capabilities override stale station flags for visibility 
   await expect(page.locator('[data-station-card="US8014"]')).toHaveAttribute('data-profile-target', 'kiosk');
 });
 
+test('V2 shows the saved methods for each station and ignores old browser drafts @desktop', async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem('chargerent:checkout-methods:v1:local:dashboard%3Aclient', JSON.stringify({
+    version: 1, methods: ['button'], qrFlow: 'guest_scans_kiosk',
+  })));
+  await page.goto(fixture + '?checkoutSamples=1');
+  const methods = page.getByRole('region', {name: 'V2 checkout methods'});
+  await expect(methods.getByRole('row', {name: 'US8012 QR code'})).toBeVisible();
+  await expect(methods.getByRole('row', {name: 'US8013 Stripe M2'})).toBeVisible();
+  await expect(methods.getByRole('checkbox')).toHaveCount(0);
+  await expect(page.locator('input[data-checkout-method]')).toHaveCount(0);
+  await expect(page.getByRole('checkbox', {name: 'RFID', exact: true})).toBeVisible();
+  expect(await page.evaluate(() => window.profileWrites)).toEqual([]);
+});
+
+test('a mixed client keeps the V1 editor separate from the V2 summary @desktop', async ({page}) => {
+  await page.goto(fixture + '?checkoutSamples=1&mixedGenerations=1');
+  const methods = page.getByRole('region', {name: 'V2 checkout methods'});
+  await expect(methods.getByRole('row', {name: 'US8013 Stripe M2'})).toBeVisible();
+  await expect(methods.getByRole('row', {name: /US0118/})).toHaveCount(0);
+  const legacy = page.getByRole('group', {name: 'V1 checkout methods'});
+  await expect(legacy.getByRole('checkbox', {name: 'Credit card', exact: true})).toBeChecked();
+  await legacy.getByRole('checkbox', {name: 'Phone', exact: true}).check();
+  await expect(methods.getByRole('row', {name: 'US8012 QR code'})).toBeVisible();
+  expect(await page.evaluate(() => window.profileWrites)).toEqual([]);
+});
+
 test('checkout cards combine methods, explain guest QR scanning and save only in this browser @desktop', async ({page}) => {
-  await page.goto(fixture);
+  await page.goto(legacyCheckoutFixture);
   const cards = page.getByRole('group', {name: 'Available checkout methods'});
   await expect(cards.locator('input[data-checkout-method]')).toHaveCount(6);
   await expect(cards.getByRole('checkbox', {name: 'Credit card', exact: true})).toBeChecked();
@@ -150,7 +177,7 @@ test('RFID starts off despite a browser draft and is saved and published with th
 });
 
 test('Button replaces every other method and cannot be combined or leave an empty selection @desktop', async ({page}) => {
-  await page.goto(fixture);
+  await page.goto(legacyCheckoutFixture);
   const cards = page.getByRole('group', {name: 'Available checkout methods'});
   await cards.getByRole('checkbox', {name: 'Phone', exact: true}).check();
   await cards.getByRole('checkbox', {name: 'Barcode', exact: true}).check();
@@ -168,7 +195,7 @@ test('Button replaces every other method and cannot be combined or leave an empt
 });
 
 test('local checkout selections survive client switching and keyboard selection works @desktop', async ({page}) => {
-  await page.goto(fixture);
+  await page.goto(legacyCheckoutFixture);
   const barcode = page.getByRole('checkbox', {name: 'Barcode', exact: true});
   await barcode.focus(); await barcode.press('Space'); await expect(barcode).toBeChecked();
   await page.getByLabel('Client profile', {exact: true}).selectOption('other');
@@ -183,7 +210,7 @@ test('local checkout selections survive client switching and keyboard selection 
 });
 
 test('draft saves and app publication never send the local checkout selection to the backend @desktop', async ({page}) => {
-  await page.goto(fixture);
+  await page.goto(legacyCheckoutFixture);
   await page.getByRole('checkbox', {name: 'QR code', exact: true}).check();
   await page.getByRole('checkbox', {name: 'Phone', exact: true}).check();
   await page.getByRole('checkbox', {name: '6 hrs', exact: true}).check();
@@ -192,14 +219,14 @@ test('draft saves and app publication never send the local checkout selection to
   await expect(page.getByText(/draft saved.*No devices updated/)).toBeVisible();
   await expect(page.getByRole('checkbox', {name: 'QR code', exact: true})).toBeChecked();
   await page.getByRole('button', {name: 'Publish all (2)', exact: true}).click();
-  await expect(page.getByText(/published to US8012, US8013/)).toBeVisible();
+  await expect(page.getByText(/published to US0112, US0113/)).toBeVisible();
   const writes = await page.evaluate(() => window.profileWrites);
   expect(JSON.stringify(writes)).not.toContain('phoneReminders');
   for (const write of writes.filter(item => item.name === 'uiProfile_upsert')) {
     expect(write.data.profile.applicationProfiles.chargerentMedia.checkout).toEqual({enabled: false, height: .32});
   }
   expect(writes.filter(item => item.name === 'uiProfile_apply').map(item => item.data)).toEqual([
-    {profileId: 'client', expectedVersion: 3, section: 'chargerentApp', stationids: ['US8012', 'US8013']},
+    {profileId: 'client', expectedVersion: 3, section: 'chargerentApp', stationids: ['US0112', 'US0113']},
   ]);
   expect(await page.evaluate(() => window.profileCommands)).toEqual([]);
 });
@@ -216,7 +243,7 @@ test('checkout cards remain usable when browser storage is unavailable @desktop'
       return setItem.call(this, key, value);
     };
   });
-  await page.goto(fixture);
+  await page.goto(legacyCheckoutFixture);
   await page.getByRole('checkbox', {name: 'Button', exact: true}).check();
   await expect(page.getByRole('checkbox', {name: 'Button', exact: true})).toBeChecked();
   await expect(page.getByText('The local draft could not be loaded or saved.', {exact: false})).toBeVisible();
@@ -225,7 +252,7 @@ test('checkout cards remain usable when browser storage is unavailable @desktop'
 });
 
 test('Phone contains reminder defaults, multiple times and gated controls without the old SMS panel @desktop', async ({page}) => {
-  await page.goto(fixture);
+  await page.goto(legacyCheckoutFixture);
   await expect(page.getByRole('region', {name: 'Rental text messages', exact: true})).toHaveCount(0);
   await expect(page.getByText('First reminder after (minutes)', {exact: true})).toHaveCount(0);
   const reminders = page.getByRole('group', {name: 'Phone reminders', exact: true});
@@ -260,7 +287,7 @@ test('Phone contains reminder defaults, multiple times and gated controls withou
 });
 
 test('reminder toggles and times stay scoped to the client and retain at least one timing @desktop', async ({page}) => {
-  await page.goto(fixture);
+  await page.goto(legacyCheckoutFixture);
   await page.getByRole('checkbox', {name: 'Phone', exact: true}).check();
   const twoHours = page.getByRole('checkbox', {name: '2 hrs', exact: true});
   await twoHours.click();

@@ -4,7 +4,7 @@ import {isClientWorkspaceStation} from '../../utils/clientStationWorkspace.js';
 import { memo, useMemo, useCallback, useState } from 'react';
 import { BoltIcon, HeartIcon } from '@heroicons/react/24/solid';
 import { ComputerDesktopIcon, CpuChipIcon, DevicePhoneMobileIcon } from '@heroicons/react/24/outline';
-import { isKioskOnline, getKioskPowerThreshold, isModuleOnline, isNewSchemaKiosk, isSlotActivelyCharging } from '../../utils/helpers';
+import { isKioskOnline, getKioskPowerThreshold, isModuleOnline, isNewSchemaKiosk, isSlotActivelyCharging, isV2Kiosk as isV2Station } from '../../utils/helpers';
 import { getPhonePowerState, phoneTimestampToMillis } from '../../utils/phoneControl';
 import { managedDeviceKind } from '../../utils/kioskManagedDevice.js';
 import RentalStats from '../Dashboard/RentalStats';
@@ -94,8 +94,12 @@ function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rental
         ? phoneDevice?.inventory?.batteryCharging === true ? 'charging' : 'connected to power'
         : phonePowerState === 'unplugged' ? 'unplugged' : 'offline';
     const phoneTitle = `Phone ${phonePowerDescription}${phoneBatteryLabel ? ` · ${phoneBatteryLabel}` : ''}`;
-    const deviceLabel = deviceKind === 'integrated_kiosk' ? 'Kiosk controller' : 'Managed device';
-    const DeviceIcon = isPhone ? DevicePhoneMobileIcon : deviceKind === 'integrated_kiosk' ? ComputerDesktopIcon : CpuChipIcon;
+    const checkoutExecution = isV2Station(kiosk) ? kiosk.hardware?.checkoutExecution : undefined;
+    const controlLabel = checkoutExecution === 'local' ? 'Local managed'
+        : checkoutExecution === 'backend' ? 'Remote managed' : '';
+    const isIntegratedKiosk = deviceKind === 'integrated_kiosk';
+    const deviceLabel = isIntegratedKiosk ? controlLabel || 'Kiosk controller' : 'Managed device';
+    const DeviceIcon = isPhone ? DevicePhoneMobileIcon : isIntegratedKiosk ? ComputerDesktopIcon : CpuChipIcon;
     const deviceTitle = isPhone ? `${phoneTitle}. Open phone assigned to ${kiosk.stationid}` : `${deviceLabel}. Open device management for ${kiosk.stationid}`;
     const deviceLink = managedDevice && typeof onNavigateToPhoneControl === 'function' ? (
         <button
@@ -109,6 +113,7 @@ function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rental
             aria-label={deviceTitle}
             data-kiosk-device-link={kiosk.stationid}
             data-device-kind={deviceKind}
+            data-kiosk-control-mode={isIntegratedKiosk && controlLabel ? checkoutExecution : undefined}
             data-kiosk-phone-link={isPhone ? kiosk.stationid : undefined}
             data-phone-power-state={isPhone ? phonePowerState : undefined}
         >
@@ -116,6 +121,14 @@ function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rental
             {isPhone ? phoneBatteryLabel && <span>{phoneBatteryLabel}</span> : <span>{deviceLabel}</span>}
         </button>
     ) : null;
+    const stationControls = controlLabel && (!deviceLink || !isIntegratedKiosk) ? (
+        <>
+            <span className="px-1 py-0.5 text-[10px] font-bold text-slate-600" data-kiosk-control-mode={checkoutExecution}>
+                {controlLabel}
+            </span>
+            {deviceLink}
+        </>
+    ) : deviceLink;
     
     const stats = useMemo(() => {
         let total = 0;
@@ -199,7 +212,7 @@ function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rental
                         ) : cardLocationText ? (
                             <h3 className="font-bold text-lg text-gray-800">{cardLocationText}</h3>
                         ) : null}
-                        {!clientInfo.features.stationid && deviceLink}
+                        {!clientInfo.features.stationid && stationControls}
                         {isPending && (
                             <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800">
                                 {t('pending')}
@@ -224,11 +237,11 @@ function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rental
                                 aria-label={`Show scanner admin barcodes for ${kiosk.stationid}`}
                                 data-scanner-barcode-trigger={kiosk.stationid}
                             >
-                                <GatewayIcon gateway={kiosk.hardware?.gateway} t={t} />
+                                <GatewayIcon kiosk={kiosk} />
                             </button>
                         ) : (
                             <div className="flex items-center gap-1.5" title={t('gateway_type')}>
-                                <GatewayIcon gateway={kiosk.hardware?.gateway} t={t} />
+                                <GatewayIcon kiosk={kiosk} />
                             </div>
                         )}
                         <div className="flex items-center gap-1.5" title={t('module_output_status')}>
@@ -305,14 +318,14 @@ function KioskPanel({ kiosk, isExpanded, onToggle, onToggleEdit, mockNow, rental
                         )}
                     </div>
                 </div>
-                {clientInfo.features.stationid && (cardLocationText || deviceLink) && (
+                {clientInfo.features.stationid && (cardLocationText || stationControls) && (
                     <div
                         className="-mt-2 mb-2 flex flex-wrap items-center gap-1"
                         data-kiosk-location-row={showCardLocation ? kiosk.stationid : undefined}
                         data-kiosk-place-row={kiosk.stationid}
                     >
                         {cardLocationText && <p className="min-w-0 break-words text-sm text-gray-500">{cardLocationText}</p>}
-                        {clientInfo.features.stationid && deviceLink}
+                        {stationControls}
                     </div>
                 )}
                 <div className={`grid ${clientInfo.commands.lock ? 'grid-cols-3' : 'grid-cols-3'} gap-2 text-center my-4`}>

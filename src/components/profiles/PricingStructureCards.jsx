@@ -1,7 +1,7 @@
 import {useId} from 'react';
 import {pricingStructureExample} from '../../utils/kioskPricingExamples.js';
 
-const structures = [
+export const pricingStructures = [
   {value: 'PURCHASE - HOURLY', label: 'Purchase · hourly', description: 'Hourly totals increase to the rental cap.'},
   {value: 'PURCHASE - SIMPLE DAILY', label: 'Purchase · daily', description: 'Daily totals increase every 24 hours.'},
   {value: 'PURCHASE - MIXED DAILY', label: 'Purchase · mixed daily', description: 'An initial priced period, then daily totals.'},
@@ -15,7 +15,7 @@ const structures = [
 
 export default function PricingStructureCards({pricing, onChange, allowEventComp = false}) {
   const group = useId();
-  const options = structures.filter(option => (allowEventComp || option.value !== 'EVENT - COMP') &&
+  const options = pricingStructures.filter(option => (allowEventComp || option.value !== 'EVENT - COMP') &&
     (option.value !== 'PURCHASE - HOURLY' || pricing.hourlyprice != null || pricing.text === 'PURCHASE - HOURLY'));
   const selected = options.find(option => option.value.startsWith(`${pricing.text} `))?.value || pricing.text || '';
   return <fieldset aria-label="Pricing structure" className="my-3 min-w-0">

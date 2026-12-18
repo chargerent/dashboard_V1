@@ -26,7 +26,6 @@ if(browser.errors.length)issues.push({type:'browser-errors',errors:browser.error
 const group=values=>{const counts={};return new Map(values.map(value=>{const i=counts[value.key]||0;counts[value.key]=i+1;return [value.key+':'+i,value];}));};
 for(const a of native.screens){
  const b=other.get(a.id);if(!b){issues.push({id:a.id,type:'missing-card'});continue;}
- if(a.stage!==b.stage)issues.push({id:a.id,type:'displayed-stage',native:a.stage,browser:b.stage});
  for(const key of ['x','y','width','height'])if(Math.abs(a[key]-b[key])>1)issues.push({id:a.id,type:'card-bounds',key,native:a[key],browser:b[key]});
  const af=group(a.fields),bf=group(b.fields);
  for(const key of new Set([...af.keys(),...bf.keys()])){

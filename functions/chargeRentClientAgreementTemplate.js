@@ -4,7 +4,7 @@ const {PDFDocument, StandardFonts, rgb} = require("pdf-lib");
 const {drawChargeDropsLogo} = require("./chargeDropsPdfBrand");
 
 const TEMPLATE_ID = "chargerent-revenue-share";
-const TEMPLATE_VERSION = "V.12.17.2026-LOSS18";
+const TEMPLATE_VERSION = "V.12.18.2026-LOSS18-A6";
 const STANDARD_PRICING = {
   currency: "USD",
   hourlyRate: 3,
@@ -95,7 +95,7 @@ const ARTICLES = [
       "PATRON PAYMENT METHOD",
       "Operator will provide vending machines that accept major debit and " +
         "credit cards. Cash will not be accepted as a form of payment. " +
-        "Operator my enable to patrons the use of other cashless payments methods.",
+        "Operator may enable to patrons the use of other cashless payments methods.",
     ],
   },
   {

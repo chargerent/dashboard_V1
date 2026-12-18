@@ -14,6 +14,7 @@ import '../../src/index.css';
 const params = new URLSearchParams(location.search);
 const v1P68Only = params.has('v1P68Only');
 const activeFilterScenario = params.has('activeFilter');
+const checkoutPreview = params.has('checkoutPreview') && !v1P68Only;
 const role = params.get('role') || 'admin';
 const user = role === 'admin' ? {isAdmin: true, username: 'test-admin'} : role === 'viewer'
   ? {clientId: 'CLIENT', features: {ui_editor: true}} : {clientId: role === 'partner' ? 'PARTNER' : 'CLIENT', role, commands: {edit: true}};
@@ -26,6 +27,12 @@ const records = v1P68Only ? [
   {stationid: 'US8014', info: {client: '', place: 'WAREHOUSE'}, hardware: {type: 'CK48'}},
   {stationid: 'US0118', info: {client: 'CLIENT', place: 'LEGACY V1'}, hardware: {type: 'CK50', screen: '7IN'}},
 ];
+if (checkoutPreview) {
+  records[0].pricing = normalizeCheckoutPricing({...records[0].pricing, checkoutMethods: ['card'], cardTerminal: 'stripe_m2'});
+  records[1].hardware.screen = '32IN';
+  records[1].profileCapabilities = {chargerentApp: true};
+  records[1].pricing = normalizeCheckoutPricing({...records[1].pricing, checkoutMethods: ['qr']});
+}
 if (activeFilterScenario) {
   records.push(
     {stationid: 'US8090', active: true, timestamp: new Date().toISOString(), info: {client: 'CLIENT', place: 'IAAPA CURRENT', location: 'CONVENTION CENTER'}, hardware: {type: 'CK50', screen: '7IN'}},
@@ -177,12 +184,14 @@ function Fixture() {
       onNavigateToUiProfiles={navigation => {window.workspaceNavigation.push(navigation); if (params.has('roundtrip')) {setProfileNavigation(navigation); setScreen('profiles');}}} onNavigateToDashboard={noop} onNavigateToAdmin={noop} onLogout={noop}
       manageIgnoredKiosk={noop} onCommand={noop} setEjectingSlots={noop} setCommandStatus={noop} pendingSlots={[]} ejectingSlots={[]} failedEjectSlots={[]} lockingSlots={[]} />;
   }
-  return <UiProfilesPage currentUser={user} profileApi={request}
+  return <>{checkoutPreview && <p role="status" className="bg-cyan-100 p-3 text-center text-sm text-slate-900">Local preview with sample kiosks and simulated Pricing saves.</p>}
+    <UiProfilesPage currentUser={user} profileApi={request}
     campaignApi={async route => route.startsWith('/campaigns') ? {campaigns: [], capabilities: {clientCampaigns: 0}} : route === '/assets' ? {assets: []} : Promise.reject(new Error('Campaign operations are disabled in this local sample.'))}
     campaignDevices={async () => ({devices: []})} {...profileNavigation} initialSection={params.get('section') || 'stationSettings'}
     allStationsData={visible} referenceTime={new Date().toISOString()} t={key => ({lease_amount: 'Lease amount'}[key] || key)}
     onStationUpdated={kiosk => setStations(previous => previous.map(station => station.stationid === kiosk.stationid ? {...station, ...kiosk} : station))}
-    onNavigateToDashboard={(stationId = '') => {window.workspaceNavigation.push('dashboard'); window.workspaceDashboardSearch = stationId; if (params.has('roundtrip')) {setDashboardSearch(stationId); setScreen('dashboard');}}} onNavigateToAdmin={() => window.workspaceNavigation.push('admin')} onLogout={() => window.workspaceNavigation.push('logout')} />;
+    onNavigateToDashboard={(stationId = '') => {window.workspaceNavigation.push('dashboard'); window.workspaceDashboardSearch = stationId; if (params.has('roundtrip')) {setDashboardSearch(stationId); setScreen('dashboard');}}} onNavigateToAdmin={() => window.workspaceNavigation.push('admin')} onLogout={() => window.workspaceNavigation.push('logout')} />
+  </>;
 }
 window.workspaceEligibleIds = records.filter(isClientWorkspaceStation).map(station => station.stationid);
 createRoot(document.getElementById('root')).render(<Fixture />);

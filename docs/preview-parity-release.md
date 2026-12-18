@@ -16,9 +16,3 @@ Before packaging:
 6. Build UI Profiles with `scripts/build-preview-parity-release.mjs LIVE_SNAPSHOT OUTPUT`; this preserves the deployed dashboard module graph and replaces UI Profiles. Run `scripts/verify-preview-release.mjs EVIDENCE` against the compiled release, and verify the running site after deployment.
 
 A successful emulator comparison does not prove that a physical station has installed that app version. Confirm the device version and rendering fingerprint after installation. Preserve the immutable fixture when a station profile is later edited; add a new explicit fixture instead of silently substituting a different station or screen.
-
-## Fixed-fraction cards
-
-For CK40 and CTS12, the dashboard uses the Android column weights, integer insets, button dimensions and Roboto line metrics in `nativeCardLayout.js`. The profile owns the wording, card height and overrides. Template rules are shared across stations and never write a profile.
-
-Before publishing the UI Profiles module, run the matrix against the signed kiosk build. It covers the immutable FR8015, IAAPA CK40, WYNN CK40 and LITA CTS12 test configurations. Keep evidence in per-station subdirectories with `exact-fixture.json`, `native.json` and `browser.json`. The reader-only matrix checks its listening and setup screens. Map, terms and information controls are unavailable in that mode. Also save the signed Android build record as `build-info.json` and the local cross-profile test result as `profile-isolation.json`. Run `node scripts/verify-model-preview-parity.mjs EVIDENCE` from the dashboard checkout. The targeted dashboard build runs the same check and stops on a failed card comparison, stale browser source, a different Android build or failed isolation.

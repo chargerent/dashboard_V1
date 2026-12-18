@@ -2,6 +2,7 @@ import ClientStationEditor, {StationPlaceEditor} from '../components/profiles/Cl
 import StationLocationEditor from '../components/profiles/StationLocationEditor.jsx';
 import {applyKioskPricingOverride, hasPricingTouchSetting} from '../../functions/clientStationSettings.mjs';
 import AssignClientStationModal from '../components/profiles/AssignClientStationModal.jsx';
+import ProfileEnrollmentCodes from '../components/profiles/ProfileEnrollmentCodes.jsx';
 import {isClientWorkspaceStation, canEditClientStation} from '../utils/clientStationWorkspace.js';
 import ClientCampaigns from '../components/media/ClientCampaigns.jsx';
 import ClientCampaignWorkspace from './ClientCampaignWorkspace.jsx';
@@ -34,9 +35,9 @@ import {createProfilePreviewApi, PROFILE_PREVIEW_KIOSKS} from '../utils/profileP
 import LoadingSpinner from '../components/UI/LoadingSpinner.jsx';
 import { callFunctionWithAuth } from '../utils/callableRequest.js';
 import { formatDateTime } from '../utils/dateFormatter.js';
-import { isKioskOnline } from '../utils/helpers.js';
+import { isKioskOnline, isV2Kiosk } from '../utils/helpers.js';
 import {normalizeChargerentAppProfile, chargerentAppProfileForService, readChargerentAppProfile, writeChargerentAppProfile} from '../utils/chargerentAppProfile.js';
-import CheckoutMethodCards from '../components/profiles/CheckoutMethodCards.jsx';
+import CheckoutMethodCards, {V2CheckoutSummary} from '../components/profiles/CheckoutMethodCards.jsx';
 import SierraIntegrationToggle from '../components/profiles/SierraIntegrationToggle.jsx';
 import LibrarySierraSettings from '../components/profiles/LibrarySierraSettings.jsx';
 import useLibrarySierra from '../hooks/useLibrarySierra.js';
@@ -642,14 +643,16 @@ export default function UiProfilesPage({
   const deviceSections = [
     ...(canUseStationEditor && editableKiosks.length ? [{key: 'stationSettings', label: 'Station settings'}] : []),
     ...(canUseProfileEditor && (isAdmin || profileClientId === userClientId) ? PROFILE_SECTIONS.filter(({key}) => (
-      isProfileDeviceSectionAvailable(key, capabilities, matchingKiosks)
+      isProfileDeviceSectionAvailable(key, capabilities, matchingKiosks) ||
+      key === 'chargerentApp' && isAdmin && capabilities.chargerentAppProfiles === 1
     )) : []), ...(canManageCampaigns ? [{key:'campaigns',label:'Campaigns'}] : []),
     ...(canUseProfileEditor && (isAdmin || profileClientId === userClientId) ? [{key: 'branding', label: 'Brand'}] : []),
+    ...(isAdmin && !previewMode && savedProfile?.version > 0 ? [{key: 'enrollment', label: 'Enrollment'}] : []),
     ...(libraryIntegration.value?.selected ? [{key: 'sierra', label: 'Sierra SIP2'}] : [])];
   const activeDevice = deviceSections.find(({key}) => key === deviceSection)?.key || deviceSections[0]?.key || '';
   const deviceLabel = deviceSections.find(({key}) => key === activeDevice)?.label || 'No compatible profile';
   const targetKiosks = activeDevice === 'stationSettings' ? editableKiosks : ['campaigns', 'branding', 'sierra'].includes(activeDevice) ? matchingKiosks : activeDevice ? matchingKiosks.filter((kiosk) => isProfileSectionTarget(kiosk, activeDevice)) : [];
-  const isProfileSection = Boolean(activeDevice) && !['campaigns', 'stationSettings', 'branding', 'sierra'].includes(activeDevice);
+  const isProfileSection = Boolean(activeDevice) && !['campaigns', 'stationSettings', 'branding', 'enrollment', 'sierra'].includes(activeDevice);
   const isTerminal = ['apollo', 'p68'].includes(activeDevice);
   const isClientWide = ['apollo', 'p68'].includes(activeDevice);
   const appKioskPublishing = capabilities.chargerentAppKioskPublishing === 1;
@@ -699,7 +702,7 @@ export default function UiProfilesPage({
     if (!profile) return;
     setSelectedProfileId(id);
     setDraftProfile(cloneProfileValue(draftCache.current.get(id) || profile));
-    setDeviceSection(deviceSection === 'campaigns' ? 'campaigns' : '');
+    setDeviceSection(['campaigns', 'enrollment'].includes(deviceSection) ? deviceSection : '');
     setApolloTestStationId('');
     setApolloTestSession(null);
     setSaveStatus(null);
@@ -1064,7 +1067,7 @@ export default function UiProfilesPage({
           <div className="border-b border-slate-200 p-4 sm:p-5">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div><h2 className="text-lg font-bold text-slate-900">{profileClientId || 'Loading profile'} <span className="text-sm font-normal text-slate-500">· {deviceLabel}</span></h2>
-                <p className="mt-1 text-sm text-slate-500">{targetKiosks.length} {activeDevice === 'stationSettings' ? 'editable station' : 'matching kiosk'}{targetKiosks.length === 1 ? '' : 's'} · {(activeDevice === 'campaigns' ? campaignDirty : dirty) ? 'Unsaved changes' : 'No unsaved changes'}</p>
+                {activeDevice !== 'enrollment' && <p className="mt-1 text-sm text-slate-500">{targetKiosks.length} {activeDevice === 'stationSettings' ? 'editable station' : 'matching kiosk'}{targetKiosks.length === 1 ? '' : 's'} · {(activeDevice === 'campaigns' ? campaignDirty : dirty) ? 'Unsaved changes' : 'No unsaved changes'}</p>}
               </div>
               {isProfileSection && <div className="flex flex-wrap gap-2">
                 <button type="button" onClick={saveProfile} disabled={!canSave || busy || !dirty || Boolean(apolloFlowError)} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 disabled:opacity-40">{saving ? 'Saving…' : 'Save draft'}</button>
@@ -1111,6 +1114,7 @@ export default function UiProfilesPage({
             {activeDevice === 'stationSettings' && <ClientStationEditor readOnly={capabilities.clientStationSettings !== 1} fallbackKiosks={editableKiosks} clientId={profileClientId} membershipKey={editableKiosks.map(kiosk => `${kiosk.stationid}:${kiosk.clientAssignment?.version || 0}`).sort().join('|')} request={profileRequest} onUpdate={updateStation} onStatus={setSaveStatus} cache={stationDrafts} onDirty={markStationDirty} onBusy={setStationBusy} currentUser={currentUser} t={t} barcodeIntegrationControl={barcodeIntegrationControl} />}
             {activeDevice === 'sierra' && (libraryIntegration.loading ? <p role="status">Loading Sierra settings…</p> : libraryIntegration.value && <LibrarySierraSettings key={`${profileClientId}:${libraryIntegration.loadSequence}`} clientId={profileClientId} integration={libraryIntegration} cache={sierraDrafts} onDirty={markStationDirty} />)}
             {activeDevice === 'branding' && <StationBrandControl clientId={profileClientId} kiosks={matchingKiosks} value={selectedOwnerBrand} savedLocally={Boolean(clientBrandDraft.value)} error={clientBrandDraft.error} onChange={changeClientBrand} disabled={busy || !sectionAllowed} />}
+            {activeDevice === 'enrollment' && <ProfileEnrollmentCodes key={savedProfile.id} profile={savedProfile} request={profileRequest} mediaRequest={campaignApi} />}
             {activeDevice === 'campaigns' && profileClientId && (previewMode && !campaignApi ? <p>Campaign preview uses local sample data. Live campaign access is disabled in this preview.</p> : <ClientCampaigns key={profileClientId} clientId={profileClientId} kiosks={matchingKiosks} referenceTime={referenceTime} onStatus={setSaveStatus} onDirtyChange={setCampaignDirty} request={campaignApi} listDevices={campaignDevices} previewMode={previewMode}/>)}
             {!loading && !activeDevice && <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center">
               <h2 className="font-bold text-slate-900">No compatible profile sections</h2>
@@ -1122,6 +1126,9 @@ export default function UiProfilesPage({
                 const checkout = {...value.checkout}; delete checkout.touch;
                 setDraftProfile((previous) => writeChargerentAppProfile(previous, {...value, checkout}));
               };
+              const v2Kiosks = targetKiosks.filter(isV2Kiosk);
+              const otherKiosks = targetKiosks.filter(kiosk => !isV2Kiosk(kiosk));
+              const updateRfid = rfidEnabled => updateAppProfile({...appProfile, checkout: {...appProfile.checkout, rfidEnabled}});
               return <div>
                 <div className="mb-5 rounded-xl border border-cyan-100 bg-cyan-50 p-4">
                   <h2 className="text-lg font-bold text-cyan-950">Chargerent integrated app</h2>
@@ -1132,10 +1139,20 @@ export default function UiProfilesPage({
                       <input type="checkbox" role="switch" aria-label="Checkout visibility" checked={appProfile.checkout.enabled} disabled={!appKioskPublishing} onChange={event => updateAppProfile({...appProfile, checkout: {...appProfile.checkout, enabled: event.target.checked}})} className="mt-1 h-5 w-5 accent-cyan-700" />
                     </label>
                   </div>
-                  <CheckoutMethodCards key={checkoutDraftKey} storageKey={checkoutDraftKey} kiosks={targetKiosks}
-                    rfidEnabled={appProfile.checkout.rfidEnabled === true}
-                    onRfidChange={rfidEnabled => updateAppProfile({...appProfile, checkout: {...appProfile.checkout, rfidEnabled}})}
-                    disabled={busy || !sectionAllowed} />
+                  {v2Kiosks.length > 0 && <V2CheckoutSummary kiosks={v2Kiosks}
+                    onOpenStationSettings={canUseStationEditor && editableKiosks.length ? () => setDeviceSection('stationSettings') : undefined} />}
+                  {(!v2Kiosks.length || otherKiosks.length > 0) ? (
+                    <CheckoutMethodCards key={checkoutDraftKey} storageKey={checkoutDraftKey} kiosks={otherKiosks}
+                      heading={v2Kiosks.length ? 'V1 checkout methods' : undefined}
+                      rfidEnabled={appProfile.checkout.rfidEnabled === true} onRfidChange={updateRfid} disabled={busy || !sectionAllowed} />
+                  ) : (
+                    <label className="mt-3 flex items-start gap-3 rounded-lg border border-cyan-200 bg-white p-3 text-sm text-slate-700">
+                      <input type="checkbox" aria-label="RFID" checked={appProfile.checkout.rfidEnabled === true}
+                        onChange={event => updateRfid(event.target.checked)} disabled={busy || !sectionAllowed}
+                        className="mt-1 h-4 w-4 shrink-0 accent-cyan-700" />
+                      <span><strong className="block">RFID app setting</strong><span className="text-xs text-slate-600">The existing library RFID reader uses this setting. Save and publish the app profile to apply it.</span></span>
+                    </label>
+                  )}
                   {!appKioskPublishing && <p role="status" className="mt-3 text-sm text-amber-900">Checkout controls and individual kiosk publishing require the updated app profile service.</p>}
                 </div>
                 <StripeProfileEditor hasAppDraft={Boolean(draftProfile.applicationProfiles?.chargerentMedia)} value={appProfile.stripeUi} checkout={appProfile.checkout} onCheckoutChange={(checkout) => updateAppProfile({...appProfile, checkout})}

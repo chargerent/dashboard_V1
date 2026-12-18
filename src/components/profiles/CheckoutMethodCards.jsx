@@ -1,6 +1,8 @@
 import {useState} from 'react';
 import {CreditCardIcon, PhoneIcon, QrCodeIcon, CursorArrowRaysIcon, SignalIcon} from '@heroicons/react/24/outline';
 import {PHONE_REMINDER_HOURS, checkoutMethodsForStation, normalizePhoneReminders, readCheckoutMethodsDraft, saveCheckoutMethodsDraft, toggleCheckoutMethod} from '../../utils/checkoutMethods.js';
+import {CARD_TERMINALS, cardTerminalForStation} from '../../../functions/cardTerminals.mjs';
+import {applyKioskPricingOverride} from '../../../functions/clientStationSettings.mjs';
 
 const OPTIONS = [
   {key: 'card', label: 'Credit card', description: 'Guests use a credit card to check out a charger.', Icon: CreditCardIcon},
@@ -15,7 +17,46 @@ function BarcodeIcon(props) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" {...props}><path d="M3 5v14M6 5v14M10 5v14M12 5v14M16 5v14M18 5v14M21 5v14" /></svg>;
 }
 
-export default function CheckoutMethodCards({storageKey, kiosks = [], rfidEnabled = false, onRfidChange, disabled = false}) {
+function savedCheckoutLabels(station) {
+  try {
+    const kiosk = applyKioskPricingOverride(station);
+    const methods = checkoutMethodsForStation(kiosk.pricing, kiosk.hardware);
+    const terminal = methods.includes('card') ? cardTerminalForStation(kiosk) : '';
+    const reader = CARD_TERMINALS.find(option => option.id === terminal);
+    return OPTIONS.filter(option => methods.includes(option.key))
+      .map(option => option.key === 'card' && reader ? reader.label : option.label)
+      .join(', ');
+  } catch {
+    return 'Check Station Pricing';
+  }
+}
+
+export function V2CheckoutSummary({kiosks, onOpenStationSettings}) {
+  return <section className="mt-5" aria-label="V2 checkout methods">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="text-sm font-bold text-cyan-950">V2 checkout methods</h3>
+      {onOpenStationSettings && <button type="button" className="text-xs font-semibold text-cyan-800 underline" onClick={onOpenStationSettings}>
+        Open Station settings
+      </button>}
+    </div>
+    <p className="mt-1 text-xs text-slate-600">Edit these selections in Station settings → Pricing.</p>
+    <div className="mt-2 max-h-64 overflow-auto rounded-lg border border-cyan-200 bg-white">
+      <table className="w-full text-left text-xs text-slate-700">
+        <thead>
+          <tr className="border-b border-cyan-100"><th scope="col" className="px-3 py-2">Station</th><th scope="col" className="px-3 py-2">Saved in Pricing</th></tr>
+        </thead>
+        <tbody className="divide-y divide-cyan-100">
+          {kiosks.map(kiosk => <tr key={kiosk.stationid}>
+            <th scope="row" className="px-3 py-2 font-semibold">{kiosk.stationid}</th>
+            <td className="px-3 py-2">{savedCheckoutLabels(kiosk)}</td>
+          </tr>)}
+        </tbody>
+      </table>
+    </div>
+  </section>;
+}
+
+export default function CheckoutMethodCards({storageKey, kiosks = [], rfidEnabled = false, onRfidChange, disabled = false, heading = 'Available checkout methods'}) {
   const [draft, setDraft] = useState(() => {
     try {return {phoneReminders: normalizePhoneReminders(), ...readCheckoutMethodsDraft(window.localStorage, storageKey), error: false};}
     catch {return {methods: undefined, phoneReminders: normalizePhoneReminders(), error: true};}
@@ -46,7 +87,7 @@ export default function CheckoutMethodCards({storageKey, kiosks = [], rfidEnable
     updateDraft({phoneReminders: {...draft.phoneReminders, hours: hours.includes(hour) ? hours.filter(value => value !== hour) : [...hours, hour]}});
   };
   return <fieldset disabled={disabled} className="mt-5 min-w-0">
-    <legend className="text-sm font-bold text-cyan-950">Available checkout methods</legend>
+    <legend className="text-sm font-bold text-cyan-950">{heading}</legend>
     <p className="mt-1 text-xs leading-5 text-slate-600">Choose one or more methods. Button must be selected by itself. Keep at least one method selected.</p>
     <div className="mt-3 grid gap-3 sm:grid-cols-2">
       {OPTIONS.map(({key, label, description, Icon}) => {
