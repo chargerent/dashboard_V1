@@ -7,6 +7,8 @@ import ReceiptLogoField from '../components/ReceiptLogoField.jsx';
 import ClientLoginMfa from '../components/profiles/ClientLoginMfa.jsx';
 import EventChargingAffiliate from '../components/profiles/EventChargingAffiliate.jsx';
 import PartnerRevenueShares from '../components/profiles/PartnerRevenueShares.jsx';
+import PartnerSupportAccess from '../components/profiles/PartnerSupportAccess.jsx';
+import { supportAccessLabel } from '../utils/supportAccess.js';
 
 const REVENUE_MODEL_OPTIONS = [
     { value: 'lease', label: 'Lease' },
@@ -195,17 +197,8 @@ const ClientAdminCard = ({ client, allStationsData = [], onPermissionChange, fea
                             </select>
                         </div>
                         {isPartnerRole && (
-                            <div>
-                                <label className="block text-sm font-medium text-gray-700">Subscribed support phone number(s)</label>
-                                <input
-                                    type="text"
-                                    value={formatSupportPhoneNumbers(editedData.supportPhoneNumbers)}
-                                    onChange={(e) => onDataChange('supportPhoneNumbers', e.target.value)}
-                                    placeholder="+1 917 993 9355"
-                                    className="mt-1 block w-full rounded-md border border-gray-300 p-2 font-mono shadow-sm"
-                                />
-                                <p className="mt-1 text-xs text-gray-500">Separate multiple numbers with commas. These lines control call routing and all Support app visibility.</p>
-                            </div>
+                            <PartnerSupportAccess value={editedData.supportPhoneNumbers}
+                                onChange={(value) => onDataChange('supportPhoneNumbers', value)} />
                         )}
                         <div>
                             <label className="block text-sm font-medium text-gray-700">Password (leave blank to keep unchanged)</label>
@@ -394,7 +387,10 @@ const ClientAdminCard = ({ client, allStationsData = [], onPermissionChange, fea
                             <p><strong>Revenue Model:</strong> Purchase + Lease</p>
                         )}
                         {isPartnerRole && (
-                            <p><strong>Support lines:</strong> {formatSupportPhoneNumbers(client.supportPhoneNumbers) || 'None assigned'}</p>
+                            <>
+                                <p><strong>Customer service:</strong> {supportAccessLabel(client.supportPhoneNumbers)}</p>
+                                <p><strong>Support lines:</strong> {formatSupportPhoneNumbers(client.supportPhoneNumbers) || 'None assigned'}</p>
+                            </>
                         )}
                         {showPayoutFields && (
                             <>

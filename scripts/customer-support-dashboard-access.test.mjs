@@ -120,7 +120,7 @@ test('Customer Service supports Twilio SMS replies and editable call routing', a
   assert.match(telephonyBackend, /function staffSupportNumbers/);
   assert.match(telephonyBackend, /function isSupportAppProfile/);
   assert.match(telephonyBackend, /db\.collection\("users"\)\.get\(\)/);
-  assert.match(telephonyBackend, /async function listActiveCases\(requestedLimit = 100, supportNumbers = undefined\)/);
+  assert.match(telephonyBackend, /async function listActiveCases\(requestedLimit = 100, supportNumbers = undefined(?:,|\))/);
   assert.match(functionExports, /function supportScopeForStaff/);
   assert.match(functionExports, /memberCanReceiveSupportNumber\(member, supportNumber, defaultSupportNumber\)/);
   assert.match(functionExports, /exports\.support_twilioSms/);
