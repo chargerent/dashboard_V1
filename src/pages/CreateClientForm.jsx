@@ -3,6 +3,7 @@ import { useState, useMemo, useRef } from 'react';
 import { EyeIcon, EyeSlashIcon } from '@heroicons/react/24/outline';
 import MultiSwitch from "../utils/MultiSwitch";
 import ReceiptLogoField from '../components/ReceiptLogoField.jsx';
+import PartnerSupportAccess from '../components/profiles/PartnerSupportAccess.jsx';
 import {
   DEFAULT_WORKSPACE_DOMAIN,
   buildWorkspaceMailboxRequest,
@@ -394,16 +395,8 @@ const CreateClientForm = ({ clients, onCreate, onCancel, t, featuresList, comman
 
           {isPartnerRole && (
             <div className="md:col-span-2">
-              <label className="block text-sm font-medium text-gray-700">Subscribed support phone number(s)</label>
-              <input
-                type="text"
-                name="supportPhoneNumbers"
-                value={newClient.supportPhoneNumbers}
-                onChange={handleInputChange}
-                placeholder="+1 917 993 9355"
-                className="mt-1 block w-full rounded-md border border-gray-300 p-2 font-mono shadow-sm"
-              />
-              <p className="mt-1 text-xs text-gray-500">Optional. Separate multiple E.164 numbers with commas. With no assigned line, the partner can sign in but sees no customer activity and receives no routed calls.</p>
+              <PartnerSupportAccess value={newClient.supportPhoneNumbers}
+                onChange={(value) => setNewClient(current => ({ ...current, supportPhoneNumbers: value }))} />
             </div>
           )}
 

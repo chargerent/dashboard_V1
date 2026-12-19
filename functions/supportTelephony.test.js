@@ -374,6 +374,36 @@ test("profile subscriptions override a legacy partner staff line", async () => {
   assert.equal(member.available, true);
 });
 
+test("changing WADE's profile to Canada isolates routing, cases, calls and alerts immediately", async () => {
+  const {eligibleNotificationRecipients} = require("./supportNotifications");
+  const store = createFakeStore();
+  const ca = "+13655443855", us = "+19179939355";
+  store.users.set("wade", {username: "wade", role: "partner", active: true, supportPhoneNumbers: [us, ca]});
+  store.staff.set("legacy-wade", {userUid: "wade", deliveryMode: "app", available: true,
+    supportNumbers: [us, ca], allSupportNumbers: true, routingGroup: "primary"});
+  const service = createSupportTelephonyService({db: store.db, admin: store.admin});
+  const canadian = await service.importInboundCall({CallSid: "CA-canadian", From: "+18185550123", To: ca});
+  const american = await service.importInboundCall({CallSid: "CA-american", From: "+14165550123", To: us});
+  store.users.get("wade").supportPhoneNumbers = [ca];
+  const member = await service.voiceStaffForUser("wade");
+  assert.deepEqual(member.supportNumbers, [ca]);
+  assert.equal(member.available, true);
+  assert.equal(member.allSupportNumbers, false);
+  assert.equal(eligibleNotificationRecipients([member], ca).length, 1);
+  assert.equal(eligibleNotificationRecipients([member], us).length, 0);
+  const calls = await service.listCallLogs(50, member.supportNumbers);
+  assert.equal(calls.length, 1);
+  assert.equal(supportLineForCall(calls[0]), ca);
+  assert.deepEqual((await service.listActiveCases(50, member.supportNumbers)).map(row => row.id), [canadian.ticketId]);
+  await assert.rejects(service.assertCaseAccess(american.ticketId, member.supportNumbers), /not assigned/);
+  store.users.get("wade").supportPhoneNumbers = [];
+  const revoked = await service.voiceStaffForUser("wade");
+  assert.deepEqual(revoked.supportNumbers, []);
+  assert.equal((await service.listCallLogs(50, revoked.supportNumbers)).length, 0);
+  assert.equal((await service.listActiveCases(50, revoked.supportNumbers)).length, 0);
+  assert.equal(eligibleNotificationRecipients([revoked], ca).length, 0);
+});
+
 test("routing staff can be added, edited, disabled, and protected from duplicates", async () => {
   const store = createFakeStore();
   const service = createSupportTelephonyService({db: store.db, admin: store.admin});
