@@ -1,4 +1,4 @@
-import {nativeCardLayout} from './nativeCardLayout.js';
+import {nativeCardLayout,ck24CardLayout} from './nativeCardLayout.js';
 import {useAndroidTextMetrics} from './useAndroidTextMetrics.js';
 import {checkoutRenderingStyle,CHECKOUT_RENDERING_HASH} from './checkoutRendering.generated.js';
 import {checkoutWording} from './checkoutWording.js';
@@ -272,8 +272,9 @@ export function CheckoutPanel({checkout={},previewOnly=false,previewStage,previe
   const planCode=offer?.planCode || offer?.pricing?.planCode;
   const useRentReturnCopy=['ready','touch_ready'].includes(stage) || directTap && stage==='waiting_for_card';
   const wording=value=>checkoutWording(value,language,offer);
-  const text=key=>wording(useRentReturnCopy || RETURN_INSTRUCTION_FIELDS.includes(key)?stripeRentReturnText(profile,language,key,planCode,!directTap,{...values,eventCharge,overdueDays:eventDeadline.days ?? '—'}):stripeText(profile,language,key,{...values,eventCharge,overdueDays:eventDeadline.days ?? '—'}));
-  const pageText=key=>wording(stripePageText(profile,currentPage,language,key,{...values,eventCharge,overdueDays:eventDeadline.days ?? '—'}));
+  // Profile copy is already chosen by the editor and must remain exact.
+  const text=key=>useRentReturnCopy || RETURN_INSTRUCTION_FIELDS.includes(key)?stripeRentReturnText(profile,language,key,planCode,!directTap,{...values,eventCharge,overdueDays:eventDeadline.days ?? '—'}):stripeText(profile,language,key,{...values,eventCharge,overdueDays:eventDeadline.days ?? '—'});
+  const pageText=key=>stripePageText(profile,currentPage,language,key,{...values,eventCharge,overdueDays:eventDeadline.days ?? '—'});
   const liveTerminalEnabled=checkout.liveTerminalEnabled===true;
   const presentationStage=stage;
   const eventSimple=['EVENT_SIMPLE','EVENT_COMP'].includes(offer?.planCode || offer?.pricing?.planCode);
@@ -324,7 +325,7 @@ export function CheckoutPanel({checkout={},previewOnly=false,previewStage,previe
   const modelLayout = sharedCardStyle && !idle ? nativeCardLayout(geometry, {
     stage, directTap, sectioned:sectionedQr, centered:showHelpQr || rentalReturnColumn,
     singleDivider:singleDividerQr, fontScale, typeScale,
-  }) : undefined;
+  }) : !idle ? ck24CardLayout(geometry,{stage,directTap}) : undefined;
   useEffect(()=>{let active=true;setQrImage(null);setQrOpen(false);if(link)stripeQrDataUrl(link).then(value=>{if(active)setQrImage(value);}).catch(()=>{});return()=>{active=false;};},[link]);
   useEffect(()=>{let active=true;setHelpQrImage(null);if(helpLink)(directTap?stripeQrDataUrl(helpLink):customerHelpQrDataUrl(helpTemplate,helpStationId)).then(value=>{if(active)setHelpQrImage(value);}).catch(()=>{});return()=>{active=false;};},[helpLink,helpTemplate,helpStationId,directTap]);
   function selectFlow(value){if(controlled){previewStageChange?.(value.step,value.pageId);return;}setFlow(value);}
@@ -359,11 +360,11 @@ export function CheckoutPanel({checkout={},previewOnly=false,previewStage,previe
   const button=(key,onClick,options={})=>action(text(key),onClick,{...options,key});
   const busyMessage=key=><div className="ms-checkout-progress" role="status"><span {...cardField(key)}>{text(key)}</span><i/></div>;
   const rawInstructions=checkoutHowItWorks(checkout,language,{title:text('information.chargeTitle'),body:text('information.chargeBody')});
-  const instructions={...rawInstructions,cards:rawInstructions.cards.map(card=>({...card,title:wording(card.title),lines:card.lines.map(wording)})),footer:wording(rawInstructions.footer)};
+  const instructions={...rawInstructions,cards:rawInstructions.cards.map(card=>({...card,title:card.title,lines:card.lines})),footer:wording(rawInstructions.footer)};
   const rateLines=offer?.pricingLines?.length?offer.pricingLines:instructions.cards[0].lines;
   const rentReturnPricing=rentReturnOverrides(profile,language,planCode,!directTap).pricing;
   const tapPricingLines=(rentReturnPricing!==undefined?stripeRentReturnText(profile,language,'pricing',planCode,!directTap,{...values,eventCharge,overdueDays:eventDeadline.days ?? '—',rateSummary:rateLines.join('\n')}).split('\n')
-    :eventSimple?[freeDay,text(eventDeadline.key)]:rateLines).map(wording);
+    :eventSimple?[freeDay,text(eventDeadline.key)]:rateLines).map(line=>rentReturnPricing!==undefined?line:wording(line));
   const rowCopyKey=JSON.stringify([title,tapPricingLines,text('returnAnySlot'),text('returnInstructions'),text('returnConfirmationHint')]);
   useLayoutEffect(()=>{
     const card=panel.current;

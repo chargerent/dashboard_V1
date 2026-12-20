@@ -1,3 +1,4 @@
+import {RenderedCardMetrics} from './RenderedCardMetrics.jsx';
 import {createRoot} from 'react-dom/client';
 import {CheckoutPanel} from '../../src/integrated-media/CheckoutPreview.jsx';
 import {selectScreenTemplate} from '../../src/integrated-media/screenTemplates.js';
@@ -22,9 +23,9 @@ const interaction={phase:stage==='returned'?'succeeded':stage,moneyStatus:stage=
   amountCents:offer.amountCents,currency:offer.currency,slot:2,returnSlot:2,transactionId:'PARITY-FIXTURE',receiptUrl:receipt};
 window.parityFixture={releaseId:fixture.releaseId,stage,language,screen:fixture.screen};
 createRoot(document.getElementById('root')).render(
-  <div style={{position:'relative',width,height,background:'#fff','--ms-preview-pixel':'1px',fontFamily:'Roboto,Arial,sans-serif'}}>
+  <><div style={{position:'relative',width,height,background:'#fff','--ms-preview-pixel':'1px',fontFamily:'Roboto,Arial,sans-serif'}}>
     <CheckoutPanel checkout={{stationId:fixture.stationId,stationBrand:fixture.stationBrand,kioskModel,offer,connected:true,liveTerminalEnabled:true,interaction}}
       previewOnly previewStage={previewStage} previewLanguage={language} stripeUi={fixture.profile.stripeUi}
       height={fixture.profile.checkout.height} viewportWidth={width} viewportHeight={height} fontScale={fontScale}
       screenTemplate={selectScreenTemplate(width,height,{kioskModel})}/>
-  </div>);
+  </div><RenderedCardMetrics/></>);

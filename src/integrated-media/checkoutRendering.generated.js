@@ -22,9 +22,17 @@ export const CHECKOUT_RENDERING={
     "utilityHeight": 60,
     "consentSize": 48,
     "consentInset": 20,
-    "consentGap": 16
+    "consentGap": 16,
+    "ck24ReadyHorizontalPadding": 38,
+    "ck24ReadyVerticalPadding": 32,
+    "ck24ReadyCopyWeight": 96,
+    "ck24ReadyActionWeight": 112,
+    "ck24ReadyDividerMargin": 12,
+    "ck24ReadyTitleSize": 34,
+    "ck24ReadyRowSize": 22,
+    "ck24ReadyButtonGap": 12
   },
-  "minimumAppVersion": 157,
+  "minimumAppVersion": 177,
   "lineBreaking": "simple",
   "fontMetrics": {
     "unitsPerEm": 2048,
@@ -36,5 +44,5 @@ export const CHECKOUT_RENDERING={
   "subpixelText": true,
   "linearText": true
 };
-export const CHECKOUT_RENDERING_HASH="04ed696a34b0d4fef4c1c526ed26aaa4f7d9cd6135a9814d8e3e3ea43b4d7f91";
+export const CHECKOUT_RENDERING_HASH="5b3cf27173ad30a225b81a7c2643aac84aa7825e33c4877b34e9dec187c17d52";
 export function checkoutRenderingStyle(){return Object.fromEntries(Object.entries(CHECKOUT_RENDERING.legacy).map(([key,value])=>['--native-'+key.replace(/[A-Z]/g,letter=>'-'+letter.toLowerCase()),value]).concat([['--native-copy-fraction',(CHECKOUT_RENDERING.legacy.copyWeight/100)+'fr'],['--native-action-fraction',(CHECKOUT_RENDERING.legacy.actionWeight/100)+'fr']]));}

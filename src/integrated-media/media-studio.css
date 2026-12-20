@@ -760,3 +760,37 @@ body:has(.ms-app){margin:0}
   margin-top:var(--nd-info-step-header-gap);
   line-height:var(--nd-body-line) !important;
 }
+
+/* CK24 Rent / Return: preserve all three utility positions and align the columns. */
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready.compact.help-column:not(.direct-tap){grid-template-columns:minmax(0,.96fr) calc(var(--checkout-pixel) * 220) minmax(0,1.12fr);gap:calc(var(--checkout-pixel) * 26);padding:calc(var(--checkout-pixel) * var(--native-ck24-ready-vertical-padding)) calc(var(--checkout-pixel) * var(--native-ck24-ready-horizontal-padding))}
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready:not(.direct-tap) .ms-checkout-main h2{font-size:calc(var(--checkout-pixel) * var(--native-ck24-ready-title-size));margin:0}
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready:not(.direct-tap) .ms-checkout-actions{align-self:start;align-items:stretch;gap:calc(var(--checkout-pixel) * var(--native-ck24-ready-button-gap));padding:0;overflow:visible}
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready:not(.direct-tap) .ms-checkout-actions>*{width:100%}
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready:not(.direct-tap)>.ms-checkout-help-zone{align-self:start}
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready:not(.direct-tap) .ms-checkout-help{box-shadow:none}
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready:not(.direct-tap) .ms-checkout-row>button{font-size:calc(var(--checkout-pixel) * var(--native-ck24-ready-row-size));padding:calc(var(--checkout-pixel) * 8) calc(var(--checkout-pixel) * 10)}
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready:not(.direct-tap) .ms-checkout-utilities{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-flow:row;gap:calc(var(--checkout-pixel) * 12);width:100%}
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready:not(.direct-tap) .ms-checkout-utilities>button{font-size:calc(var(--checkout-pixel) * 18);grid-column:auto;padding:calc(var(--checkout-pixel) * 8) calc(var(--checkout-pixel) * 10)}
+.ms-checkout-panel[data-screen-template="ck24-v1"]>.ms-checkout-main{scrollbar-width:none}
+.ms-checkout-panel[data-screen-template="ck24-v1"]>.ms-checkout-main::-webkit-scrollbar{display:none}
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready.centered-help.sectioned-choices:not(.portrait-tap)>.ms-checkout-main,
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready.centered-help.sectioned-choices:not(.portrait-tap)>.ms-checkout-actions{padding:0}
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready.centered-help.sectioned-choices:not(.portrait-tap)>.ms-checkout-help-zone{position:relative;align-self:stretch;align-items:flex-start;height:100%;margin:0;padding:0;border:0}
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready.centered-help.sectioned-choices:not(.portrait-tap)>.ms-checkout-help-zone::before,
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready.centered-help.sectioned-choices:not(.portrait-tap)>.ms-checkout-help-zone::after{content:"";position:absolute;top:0;bottom:0;width:calc(var(--checkout-pixel) * 2);background:var(--checkout-surface)}
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready.centered-help.sectioned-choices:not(.portrait-tap)>.ms-checkout-help-zone::before{left:calc(var(--checkout-pixel) * -14)}
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready.centered-help.sectioned-choices:not(.portrait-tap)>.ms-checkout-help-zone::after{right:calc(var(--checkout-pixel) * -14)}
+
+/* Keep CK24 dashboard columns at Android's rounded physical-pixel positions. */
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready.compact.help-column:not(.direct-tap){grid-template-columns:var(--ck24-first) var(--ck24-qr) var(--ck24-last);gap:var(--ck24-separator);padding:var(--ck24-y) var(--ck24-x)}
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready:not(.direct-tap) .ms-checkout-actions{gap:var(--ck24-button-gap)}
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready:not(.direct-tap) .ms-checkout-row,
+.ms-checkout-panel[data-screen-template="ck24-v1"].ready:not(.direct-tap) .ms-checkout-utilities{gap:var(--ck24-row-gap)}
+.ms-checkout-panel[data-screen-template="ck24-v1"]:not(.direct-tap) .ms-checkout-help{width:var(--ck24-qr);min-width:var(--ck24-qr);padding:var(--ck24-help-y) var(--ck24-help-x);gap:var(--ck24-help-gap)}
+.ms-checkout-panel[data-screen-template="ck24-v1"]:not(.direct-tap) :is(.ms-checkout-help-qr,.ms-checkout-help-pending){width:var(--ck24-help-qr);min-width:var(--ck24-help-qr);height:var(--ck24-help-qr)}
+.ms-checkout-panel[data-screen-template="ck24-v1"].review.compact:not(.direct-tap),
+.ms-checkout-panel[data-screen-template="ck24-v1"]:is(.returned,.succeeded):not(.direct-tap){grid-template-columns:var(--ck24-first) var(--ck24-last);gap:var(--ck24-gap);padding:var(--ck24-y) var(--ck24-x)}
+.ms-checkout-panel[data-screen-template="ck24-v1"]:is(.returned,.succeeded):not(.direct-tap) .ms-return-receipt{gap:var(--ck24-receipt-gap)}
+.ms-checkout-panel[data-screen-template="ck24-v1"]:is(.sold_out,.out_of_order).centered-help.sectioned-choices:not(.direct-tap){grid-template-columns:var(--ck24-first) var(--ck24-help-section) var(--ck24-last);padding:var(--ck24-y) var(--ck24-x)}
+.ms-checkout-panel[data-screen-template="ck24-v1"]:is(.sold_out,.out_of_order).centered-help.sectioned-choices:not(.direct-tap)>.ms-checkout-main,
+.ms-checkout-panel[data-screen-template="ck24-v1"]:is(.sold_out,.out_of_order).centered-help.sectioned-choices:not(.direct-tap)>.ms-checkout-actions{padding:0}

@@ -67,3 +67,29 @@ export function nativeCardLayout(geometry, {stage, directTap, sectioned, centere
     'body-line': bodyLine,
   }).map(([name, value]) => ['--nd-'+name, px(value)]));
 }
+
+/** CK24's legacy layouts mix screen-pixel receipt insets and rounded dp columns. */
+export function ck24CardLayout(geometry,{stage,directTap}) {
+  if(geometry.template.model!=='CK24')return undefined;
+  if(directTap)return {'--ck24-receipt-label-pad':`calc(var(--ms-preview-pixel) * ${Math.round(6*geometry.scale)})`};
+  const dp=value=>Math.floor(value*geometry.scale*geometry.contentScale*2);
+  const physical=value=>Math.round(value*geometry.scale);
+  const ready=stage==='ready',receipt=['returned','succeeded'].includes(stage);
+  const centered=['sold_out','out_of_order'].includes(stage);
+  const x=receipt?physical(32):dp(ready?19:22),y=receipt?physical(20):dp(ready?16:10);
+  const gap=receipt?physical(32):dp(stage==='review'?16:12);
+  const separator=2*dp(ready?6:12)+dp(1),qr=dp(110);
+  const content=geometry.expandedWidth-2*x-(ready||centered?qr+2*separator:gap);
+  const weight=ready?.96:centered?1:1.15,lastWeight=ready?1.12:1;
+  const first=Math.trunc(content*weight/(weight+lastWeight));
+  const px=value=>`calc(var(--ms-preview-pixel) * ${value})`;
+  const style=Object.fromEntries(Object.entries({x,y,gap,first,last:content-first,qr,separator,
+    'help-section':qr+2*separator,'help-x':dp(8),'help-y':dp(5),'help-gap':dp(2),'help-qr':dp(80),
+    'button-gap':dp(6),'row-gap':dp(6),'receipt-gap':physical(16),'receipt-label-pad':physical(6),
+  }).map(([key,value])=>['--ck24-'+key,px(value)]));
+  if(stage==='review'){
+    style.gridTemplateColumns=`${px(first)} ${px(content-first)}`;
+    style.columnGap=px(gap);
+  }
+  return style;
+}

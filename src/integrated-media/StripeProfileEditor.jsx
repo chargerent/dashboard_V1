@@ -345,7 +345,7 @@ export default function StripeProfileEditor({value, checkout, onCheckoutChange, 
       {onCheckoutChange && <label className="block min-w-0 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 lg:col-start-2 lg:row-start-2">
         <span className="flex items-center justify-between gap-4 font-semibold"><span>Expanded panel height</span><output>{Math.round(checkout.height * 100)}%</output></span>
         <input type="range" aria-label="Expanded panel height" min="10" max="50" step="1" value={Math.round(checkout.height * 100)} disabled={disabled} onChange={event=>onCheckoutChange({...checkout,height:Number(event.target.value)/100})} className="mt-3 w-full accent-cyan-700 disabled:opacity-50"/>
-        <span className="mt-2 block text-xs leading-5 text-slate-500">Install the latest kiosk app before publishing height changes. Compact screens grow the card when text needs more room.</span>
+        <span className="mt-2 block text-xs leading-5 text-slate-500">On CK24, this sets the height of every opened page. Longer content scrolls inside the card. Install the latest kiosk app before publishing height changes.</span>
       </label>}
       <label className="block min-w-0 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 lg:col-start-1 lg:row-start-2">
         <span className="flex items-center justify-between gap-4 font-semibold"><span>Card opacity</span><output aria-label="Selected card opacity">{draft.cardOpacityPercent}%</output></span>

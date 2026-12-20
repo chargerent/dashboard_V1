@@ -23,7 +23,7 @@ test('the dashboard preserves readable cards across Android viewport sizes', () 
 test('the dashboard How it works preview reflects CK24 popup height changes',()=>{
   const width=1080,height=1920;
   const template=selectScreenTemplate(width,height,{kioskModel:'CK24'});
-  for(const [fraction,pixels] of [[.10,384],[.16,384],[.25,480]]){
+  for(const [fraction,pixels] of [[.10,192],[.16,307],[.25,480]]){
     const base=floatingCheckoutGeometry(width,height,fraction,1,template);
     const geometry=checkoutHowItWorksGeometry(base,width,height,'information');
     assert.equal(geometry.expandedHeight,pixels);

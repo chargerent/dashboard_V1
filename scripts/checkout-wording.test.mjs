@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {checkoutWording} from '../src/integrated-media/checkoutWording.js';
 import {previewScreenTemplate,reportedPreviewScreen} from '../src/integrated-media/previewScreen.js';
-import {CHECKOUT_RENDERING_HASH} from '../src/integrated-media/checkoutRendering.generated.js';
+import {CHECKOUT_RENDERING,CHECKOUT_RENDERING_HASH} from '../src/integrated-media/checkoutRendering.generated.js';
 test('lease wording matches Android, respects word boundaries, case, mode and links',()=>{
  const lease={kioskMode:'LEASE'};
  assert.equal(checkoutWording('Rental complete','en',lease),'Borrowing complete');
@@ -17,7 +17,7 @@ test('renderer compatibility includes actual device build and full contract',()=
  const device={stationId:'FR8015',inventory:{agentVersionCode:154,media:{screenTemplate:report}}};
  const screen=reportedPreviewScreen([device],'FR8015');
  assert.equal(previewScreenTemplate(screen,'portrait','CK24').rendererMismatch,true);
- assert.equal(previewScreenTemplate({...screen,appVersionCode:157},'portrait','CK24').rendererMismatch,false);
+ assert.equal(previewScreenTemplate({...screen,appVersionCode:CHECKOUT_RENDERING.minimumAppVersion},'portrait','CK24').rendererMismatch,false);
  assert.equal(previewScreenTemplate({...screen,renderingContract:CHECKOUT_RENDERING_HASH},'portrait','CK24').rendererMismatch,false);
  assert.equal(previewScreenTemplate({...screen,appVersionCode:200,renderingContract:'old'},'portrait','CK24').rendererMismatch,true);
 });

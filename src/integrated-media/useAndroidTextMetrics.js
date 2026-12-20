@@ -28,10 +28,11 @@ export function useAndroidTextMetrics(panel) {
         const basePadding=standard
           ? (caption || help || key.startsWith('information.') && key!=='information.title' ? '0px'
             : receipt && key!=='information.title' ? 'var(--nd-receipt-label-pad)' : 'var(--nd-label-pad)')
+          : card.matches('.returned,.succeeded') ? 'var(--ck24-receipt-label-pad)'
           : `${card.classList.contains('information') && key!=='information.title'?0:copy?Math.floor((card.classList.contains('compact')?6:10)*parseFloat(getComputedStyle(card).getPropertyValue('--native-content-scale')||1)):progress?6:0}px`;
         const fontPadding=padded?bottom-descent:0;
         const defaultLineHeight=ascent+descent;
-        const usesExplicitLineHeight=standard && (receipt || caption || node.hasAttribute('data-card-font'));
+        const usesExplicitLineHeight=standard && (receipt || caption || node.hasAttribute('data-card-font')) || !standard && card.matches('.returned,.succeeded');
         const lineHeight=usesExplicitLineHeight
           ? Math.round(size*(caption?1.25:1.2)) : defaultLineHeight;
         const lastLine=usesExplicitLineHeight ? defaultLineHeight-lineHeight : 0;
