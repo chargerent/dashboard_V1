@@ -32,6 +32,43 @@ test('an explicitly selected Button ignores retained inactive Event Comp pricing
   const config = await f.service.configuration(f.installation, f.kiosk);
   assert.equal(config.pricing.offline, true); assert.equal(config.pricing.checkoutMethod, 'offline'); assert.equal(config.pricing.paymentMode, 'offline');
 });
+test('Besiter and Lita free Button rentals keep their cabinet topology, durable return time and zero payment', async () => {
+  const cabinets = [
+    ...[2,3,6,10,12].map(boards => ({vendor:'besiter',boards,slots:4})),
+    ...[12,18].map(slots => ({vendor:'lita',boards:1,slots})),
+  ];
+  for (const {vendor,boards,slots} of cabinets) {
+    const f = fixture();
+    f.installation.hardwareVendor = vendor;
+    f.kiosk.hardware = {...f.kiosk.hardware,vendor,boardCount:boards,slotsPerBoard:slots};
+    f.kiosk.modules[0].slots = Array.from({length:boards*slots},(_,i)=>({position:i+1}));
+    f.kiosk.pricing = {...f.kiosk.pricing,checkoutMethods:['button'],offline:true,cardCheckout:false,touch:true};
+    const config = await f.service.configuration(f.installation,f.kiosk);
+    assert.equal(config.hardware.vendor,vendor);
+    assert.equal(config.hardware.boardCount,boards); assert.equal(config.hardware.slotsPerBoard,slots);
+    assert.deepEqual(config.checkoutMethods,['offline']);
+    assert.equal(config.pricing.paymentAmountCents,0); assert.equal(config.pricing.paymentMode,'offline');
+    const chargerId = vendor==='besiter' ? '12345678' : 'LITA_FREE_18';
+    const rental = await f.event({vendor,board:boards,slot:slots,chargerId,paymentMode:'offline',paymentIntentId:null,
+      attempts:[{status:'succeeded',board:boards,slot:slots,chargerId,requestId:'free-button-motor'}]});
+    await f.service.ingest(f.installation,f.kiosk,rental);
+    f.advance(15*60*1000);
+    const physicalTime = new Date(f.clock()).toISOString();
+    f.advance(25*60*60*1000);
+    const returned = {eventId:'free-button-return',type:'return',stationId:f.installation.stationId,
+      provisionId:f.installation.provisionId,vendor,chargerId,board:boards,slot:slots,occurredAt:physicalTime};
+    await f.service.ingest(f.installation,f.kiosk,returned);
+    await f.service.ingest(f.installation,f.kiosk,returned);
+    await f.service.tick(); await f.service.tick();
+    const records = [...f.db.rows.entries()].filter(([key])=>key.startsWith('rentals/'));
+    assert.equal(records.length,1);
+    const saved = records[0][1];
+    assert.equal(saved.paymentMode,'offline'); assert.equal(saved.returnTime,physicalTime);
+    assert.equal(saved.returnSlotid,boards*slots);
+    assert.equal(saved.localSettlement.state,'completed'); assert.equal(saved.totalCharged,0);
+    assert.deepEqual(f.calls,[]);
+  }
+});
 function fixture(option = 'FULLPRICE', scope = {}) {
   const db = new FakeDb(), calls = [], annotations = [], intents = new Map(), refunds = new Map();
   let clock = Date.parse('2026-10-11T10:00:00Z');

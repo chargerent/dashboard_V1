@@ -13651,6 +13651,10 @@ exports.support_renewGmailWatch = functions.runWith({timeoutSeconds: 540}).https
   return runSupportAdminAction(() => runGmailInboxOperation("renewWatch"));
 });
 
+// Existing enrolled kiosks migrate using their registered device identity.
+const automaticLocalController = require('./automaticLocalController').createAutomaticLocalController({db});
+exports.phoneControl_deviceLocalController = handleHttpFunction((data,req) => automaticLocalController(data,req));
+
 // SMS verification grants only the device-bound setup operations in this service.
 // No Firebase admin token or Twilio credential is returned to the kiosk.
 exports.kioskSetup_action = handleHttpFunction(async (data, req) => {

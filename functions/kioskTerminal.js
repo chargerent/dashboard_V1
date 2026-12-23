@@ -119,6 +119,7 @@ function normalizePricingPlan(value) {
     "PURCHASE - SIMPLE DAILY": "PURCHASE_SIMPLE_DAILY",
     "PURCHASE - MIXED DAILY": "PURCHASE_MIXED_DAILY",
     "PURCHASE SIMPLE 24 HRS": "PURCHASE_SIMPLE_24_HRS",
+    "PURCHASE - SIMPLE 24 HRS": "PURCHASE_SIMPLE_24_HRS",
     "PURCHASE - MIXED DAY": "PURCHASE_MIXED_DAY",
     "LEASE - SIMPLE DAILY": "LEASE_SIMPLE_DAILY",
     "LEASE - MIXED DAILY": "LEASE_MIXED_DAILY",
@@ -182,6 +183,8 @@ function terminalPaymentCurrency(installation, configuredCurrency) {
 }
 
 function resolveKioskOffer(installation, kiosk, {allowComp = false} = {}) {
+  if (kiosk?.hardware?.localControllerMigration?.state === 'prepared')
+    fail(503, 'controller-migrating', 'The station is connecting its local controller. Try again shortly.');
   const pricing = kiosk && typeof kiosk.pricing === "object" ? kiosk.pricing : {};
   const hardware = kiosk && typeof kiosk.hardware === "object" ? kiosk.hardware : {};
   if ((hardware.type === "CTF7" || hardware.protocol === "lm-tcp-v1") && !ctf7Rental.stationReady(kiosk)) {
@@ -437,6 +440,13 @@ function validateInstallation(installation) {
     fail(503, "stripe-mode-mismatch", "The Stripe Terminal mode is not configured.");
   }
   const stripeAccountCountry = normalizeStripeAccountCountry(installation.stripeAccountCountry);
+  if (installation.controllerOnly === true) {
+    if (installation.checkoutExecution !== 'local' || installation.billingOwner !== 'local_station_v1' ||
+      installation.packageName !== 'com.chargerent.media.lab' || !installation.deviceId)
+      fail(403, 'controller-installation', 'A device-bound local controller is required.');
+    normalizeSlotNumbers(installation);
+    return installation;
+  }
   if (stripeMode === "live" && (
     !approvedLiveReader(stripeAccountCountry, cleanString(installation.stripeReaderType, 40).toLowerCase()) ||
     cleanString(installation.packageName, 160) !== "com.chargerent.media.lab"
@@ -482,7 +492,18 @@ function assertReturnOwner(session, installation) {
 }
 
 function assertManagedInstallationAuthority(installation, device) {
-  if (!device) return;
+  if (!device) {
+    if (installation.controllerOnly === true) fail(403,'installation-reassigned','The local controller device is no longer enrolled.');
+    return;
+  }
+  if (installation.controllerOnly === true) {
+    if (device.enrollmentState !== 'enrolled' || device.disabled === true || device.enabled === false ||
+      device.terminal?.enabled === true || device.pendingAssignment || device.assignmentTransitionOutcome ||
+      device.stationId !== installation.stationId || device.localController?.installationId !== installation.id ||
+      device.localController?.provisionId !== installation.provisionId || device.localController?.moduleId !== installation.moduleId)
+      fail(409, 'installation-reassigned', 'The local controller is no longer assigned to this device.');
+    return;
+  }
   if (device.pendingAssignment || device.assignmentTransitionOutcome) {
     fail(409, "assignment-pending", "This kiosk is updating its station assignment. Try again shortly.");
   }
@@ -658,10 +679,18 @@ function createFirestoreKioskTerminalStore(db) {
       ));
 
       return db.runTransaction(async (transaction) => {
-        const [deviceSnapshot, snapshot] = await Promise.all([
+        const [deviceSnapshot, snapshot, stationSnapshot] = await Promise.all([
           deviceRef ? transaction.get(deviceRef) : Promise.resolve(null),
           transaction.get(lockRef),
+          interaction.provisionId ? transaction.get(db.collection("kiosks").doc(interaction.provisionId)) : Promise.resolve(null),
         ]);
+        // Serialize admission with handover. An offer read before preparation
+        // cannot reserve a charger after the station has changed controller.
+        const stationHardware = stationSnapshot?.data()?.hardware;
+        if (stationHardware?.localControllerMigration?.state === "prepared" ||
+            stationHardware?.checkoutExecution === "local") {
+          fail(503, "controller-migrating", "The station uses its local controller. Refresh the kiosk configuration.");
+        }
         // Recheck inside the reservation transaction so a newly staged move
         // cannot race the initial token authorization.
         assertManagedInstallationAuthority({id: interaction.installationId,

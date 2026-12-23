@@ -222,7 +222,10 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
       accounts.set(key, value.id); }
     return accounts.get(key);
   }
-  const stripe = value => getStripeClient({mode: value.stripeMode, accountCountry: value.stripeAccountCountry});
+  const stripe = value => {
+    if (value.controllerOnly === true) fail(409,'payment-reader-required','Configure this station’s payment reader before card payments.');
+    return getStripeClient({mode:value.stripeMode,accountCountry:value.stripeAccountCountry});
+  };
   async function authorize(req) {
     const token = /^Bearer ([A-Za-z0-9_-]{32,512})$/.exec(req.headers?.authorization || '')?.[1];
     if (!token) fail(401, 'unauthorized', 'A station installation token is required.');
@@ -244,6 +247,8 @@ function createLocalStationBackend({db, getStripeClient, receiptService = null, 
     if (kiosk.enabled === false || kiosk.disabled === true) fail(409, 'disabled', 'This station is disabled for new rentals.');
     const messagingPolicy = kiosk.pricing?.phoneCheckout === true && kiosk.pricing?.text !== 'EVENT - COMP' ? await readClientMessagingPolicy(db, kiosk.info?.client || kiosk.info?.clientId) : {};
     const pricing = resolveLocalOffer(installation, kiosk, messagingPolicy);
+    if (installation.controllerOnly === true && !paymentFree(pricing))
+      fail(409,'payment-reader-required','Configure this station’s payment reader before card payments.');
     // Validate the immutable rate table before accepting paid rentals.
     if (!paymentFree(pricing)) returnCharge(pricing.pricingSnapshot, 1);
     if (pricing.stripeOfflinePayments) {
